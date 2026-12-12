@@ -1,0 +1,125 @@
+import { randomUUID } from 'node:crypto';
+import { open, readdir, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { summarizeTool } from './tools.ts';
+import type { AgentAdapter, HookSignal, LaunchRequest, LaunchSpec, SessionSummary, TranscriptItem } from './types.ts';
+
+type Json = Record<string, any>;
+
+/** Claude Code stores transcripts under ~/.claude/projects/<cwd with non-alphanumerics as '-'>. */
+export const projectDir = (cwd: string) => join(homedir(), '.claude/projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
+
+/** Prompts Claude records for slash commands, hooks and other machinery rather than the user. */
+const SYNTHETIC_PROMPT =
+  /^\s*<(task-notification|command-name|command-message|command-args|local-command-caveat|local-command-stdout|local-command-stderr|bash-input|bash-stdout|bash-stderr|system-reminder|user-memory-input)[\s>]/i;
+
+/** Notification types that mean "blocked until someone answers". */
+const ATTENTION = new Set(['permission_prompt', 'elicitation_dialog']);
+
+export const claude: AgentAdapter = {
+  kind: 'claude',
+  modes: ['default', 'acceptEdits', 'auto', 'plan', 'bypassPermissions'],
+  systemPrompt: true,
+  attentionHook: true,
+
+  launch({ record, resume, hookCommand, stateDir, instructions }: LaunchRequest): LaunchSpec {
+    const hook = [{ hooks: [{ type: 'command', command: hookCommand, timeout: 10 }] }];
+    const settings = { hooks: { SessionStart: hook, UserPromptSubmit: hook, Stop: hook, Notification: hook } };
+    const settingsFile = join(stateDir, 'claude-settings.json');
+    const sessionId = resume ? undefined : randomUUID();
+    const argv = ['--settings', settingsFile, '--append-system-prompt', instructions];
+    if (record.model) argv.push('--model', record.model);
+    if (record.mode) argv.push('--permission-mode', record.mode);
+    argv.push(...(resume ? ['--resume', resume] : ['--session-id', sessionId!]));
+    return { argv, files: [{ path: settingsFile, content: JSON.stringify(settings, null, 2) }], sessionId };
+  },
+
+  parseHook(payload): HookSignal | null {
+    const p = payload as Json;
+    switch (p?.hook_event_name) {
+      case 'SessionStart':
+        return { type: 'session', sessionId: p.session_id, transcript: p.transcript_path, source: p.source ?? '' };
+      case 'UserPromptSubmit':
+        return { type: 'turn-start' };
+      case 'Stop':
+        return { type: 'turn-end' };
+      case 'Notification':
+        return ATTENTION.has(p.notification_type) ? { type: 'attention', message: p.message ?? 'Claude needs your input' } : null;
+      default:
+        return null;
+    }
+  },
+
+  parseTranscript(record): TranscriptItem[] {
+    const o = record as Json;
+    if ((o?.type !== 'user' && o?.type !== 'assistant') || o.isSidechain || o.isMeta || o.isCompactSummary) return [];
+    const content = o.message?.content;
+    const cwd = o.cwd ?? '';
+
+    if (o.type === 'user') {
+      if (o.isVisibleInTranscriptOnly) return [];
+      const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter((b: Json) => b.type === 'text').map((b: Json) => b.text).join('\n') : '';
+      if (!text.trim() || SYNTHETIC_PROMPT.test(text)) return [];
+      return [{ type: 'prompt', text: text.trim() }];
+    }
+
+    if (!Array.isArray(content)) return [];
+    if (o.isApiErrorMessage) {
+      const text = content.filter((b: Json) => b.type === 'text').map((b: Json) => b.text).join('\n');
+      return [{ type: 'error', text: text || 'API error' }];
+    }
+    const items: TranscriptItem[] = [];
+    for (const block of content as Json[]) {
+      if (block.type === 'text' && block.text?.trim() && block.text.trim() !== 'No response requested.') {
+        items.push({ type: 'text', text: block.text.trim() });
+      } else if (block.type === 'tool_use') {
+        if (block.name === 'AskUserQuestion') items.push({ type: 'question' });
+        else items.push({ type: 'tool', summary: summarizeTool(block.name, block.input, cwd) });
+      }
+    }
+    return items;
+  },
+
+  async listSessions(cwd): Promise<SessionSummary[]> {
+    const dir = projectDir(cwd);
+    const names = (await readdir(dir).catch(() => [] as string[])).filter((n) => n.endsWith('.jsonl'));
+    const files = await Promise.all(
+      names.map(async (name) => ({ name, mtime: (await stat(join(dir, name)).catch(() => ({ mtimeMs: 0 }))).mtimeMs })),
+    );
+    files.sort((a, b) => b.mtime - a.mtime);
+    return Promise.all(
+      files.slice(0, 25).map(async ({ name, mtime }) => {
+        const id = name.slice(0, -'.jsonl'.length);
+        return { id, mtime, label: (await sessionTitle(join(dir, name))) ?? id };
+      }),
+    );
+  },
+};
+
+/** Title of a transcript: its AI-generated title, else its first real prompt. */
+async function sessionTitle(file: string): Promise<string | undefined> {
+  const handle = await open(file, 'r').catch(() => null);
+  if (!handle) return undefined;
+  try {
+    const buffer = Buffer.alloc(256 * 1024);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    let prompt: string | undefined;
+    for (const line of buffer.subarray(0, bytesRead).toString('utf8').split('\n')) {
+      let o: Json;
+      try {
+        o = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (o.type === 'ai-title' && typeof o.aiTitle === 'string') return o.aiTitle;
+      if (!prompt) {
+        const item = claude.parseTranscript(o).find((i) => i.type === 'prompt');
+        if (item?.type === 'prompt') prompt = item.text.replace(/\s+/g, ' ');
+      }
+    }
+    return prompt;
+  } finally {
+    await handle.close();
+  }
+}

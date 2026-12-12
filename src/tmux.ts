@@ -1,0 +1,70 @@
+import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { promisify } from 'node:util';
+
+const exec = promisify(execFile);
+
+async function tmux(...args: string[]): Promise<string> {
+  const { stdout } = await exec('tmux', args, { maxBuffer: 8 * 1024 * 1024, timeout: 10_000 });
+  return stdout;
+}
+
+export interface NewSessionOptions {
+  name: string;
+  cwd: string;
+  command: string[];
+  env: Record<string, string>;
+  width: number;
+  height: number;
+}
+
+/** Start a detached session that runs `command` directly (no shell quoting involved). */
+export async function newSession(o: NewSessionOptions): Promise<void> {
+  const env = Object.entries(o.env).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
+  await tmux('new-session', '-d', '-s', o.name, '-c', o.cwd, '-x', String(o.width), '-y', String(o.height), ...env, '--', ...o.command);
+}
+
+export async function hasSession(name: string): Promise<boolean> {
+  try {
+    await tmux('has-session', '-t', `=${name}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function killSession(name: string): Promise<void> {
+  await tmux('kill-session', '-t', `=${name}`).catch(() => {});
+}
+
+/** Target the active pane of a session; `=` forces an exact session-name match. */
+const pane = (session: string) => `=${session}:`;
+
+/** Visible screen as plain text, trailing blank lines removed. */
+export async function capture(session: string): Promise<string> {
+  const text = await tmux('capture-pane', '-p', '-t', pane(session));
+  return text.replace(/\s+$/, '');
+}
+
+/** Send tmux key names (`Enter`, `Escape`, `C-c`, `1`, ...). */
+export async function sendKeys(session: string, ...keys: string[]): Promise<void> {
+  await tmux('send-keys', '-t', pane(session), ...keys);
+}
+
+/** Paste text as one bracketed paste, then optionally press Enter. */
+export async function paste(session: string, text: string, submit = true): Promise<void> {
+  const buffer = `relay-${randomUUID()}`;
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn('tmux', ['load-buffer', '-b', buffer, '-'], { stdio: ['pipe', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => (stderr += chunk));
+    child.on('error', reject);
+    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(stderr.trim() || `tmux exited ${code}`))));
+    child.stdin.end(text);
+  });
+  await tmux('paste-buffer', '-p', '-d', '-b', buffer, '-t', pane(session));
+  if (!submit) return;
+  // Give the TUI a moment to absorb a large paste before submitting it.
+  await new Promise((r) => setTimeout(r, Math.min(1500, 200 + text.length / 50)));
+  await sendKeys(session, 'Enter');
+}

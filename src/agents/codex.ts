@@ -1,0 +1,127 @@
+// Codex CLI adapter. UNTESTED against a logged-in Codex: the rollout format was
+// read from existing ~/.codex/sessions files (codex-cli 0.17x).
+//
+// Codex hooks live in a global hooks.json, so the relay does not inject them.
+// Instead it discovers the rollout file after launch, takes turn boundaries
+// from the rollout itself, and watches the screen for approval prompts.
+import { open, readdir, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { summarizeTool } from './tools.ts';
+import type { AgentAdapter, LaunchRequest, LaunchSpec, SessionSummary, TranscriptItem } from './types.ts';
+
+type Json = Record<string, any>;
+
+const sessionsRoot = () => join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'sessions');
+
+/** User-role messages Codex injects itself. */
+const SYNTHETIC_PROMPT = /^\s*(?:<environment_context>|<permissions instructions>|<turn_aborted>|<user_instructions>|# AGENTS\.md)/;
+
+export const codex: AgentAdapter = {
+  kind: 'codex',
+  modes: ['untrusted', 'on-request', 'never', 'bypass'],
+  systemPrompt: false,
+  attentionHook: false,
+
+  launch({ record, resume }: LaunchRequest): LaunchSpec {
+    const argv = resume ? ['resume', resume] : [];
+    argv.push('-C', record.cwd);
+    if (record.model) argv.push('-m', record.model);
+    if (record.mode === 'bypass') argv.push('--dangerously-bypass-approvals-and-sandbox');
+    else if (record.mode) argv.push('-a', record.mode);
+    return { argv };
+  },
+
+  parseHook: () => null,
+
+  parseTranscript(record): TranscriptItem[] {
+    const o = record as Json;
+    const p = o?.payload as Json | undefined;
+    if (!p) return [];
+    if (o.type === 'event_msg') {
+      if (p.type === 'task_started') return [{ type: 'turn-start' }];
+      if (p.type === 'task_complete' || p.type === 'turn_aborted') return [{ type: 'turn-end' }];
+      return [];
+    }
+    if (o.type !== 'response_item') return [];
+    if (p.type === 'message') {
+      const text = (p.content ?? [])
+        .filter((c: Json) => ['input_text', 'output_text', 'text'].includes(c.type))
+        .map((c: Json) => c.text ?? '')
+        .join('\n')
+        .trim();
+      if (!text) return [];
+      if (p.role === 'assistant') return [{ type: 'text', text }];
+      if (p.role === 'user' && !SYNTHETIC_PROMPT.test(text)) return [{ type: 'prompt', text }];
+      return [];
+    }
+    if (p.type === 'function_call') {
+      let args: unknown = p.arguments;
+      try {
+        args = JSON.parse(p.arguments);
+      } catch {}
+      return [{ type: 'tool', summary: summarizeTool(p.name, args, '') }];
+    }
+    if (p.type === 'custom_tool_call') return [{ type: 'tool', summary: summarizeTool(p.name, p.input, '') }];
+    return [];
+  },
+
+  async discover(record, claimed) {
+    // Rollouts live in sessions/YYYY/MM/DD/; check the launch day and today.
+    const days = new Set([new Date(record.launchedAt), new Date()].map((d) => d.toISOString().slice(0, 10).replaceAll('-', '/')));
+    const candidates: { file: string; id: string; started: number }[] = [];
+    for (const day of days) {
+      const dir = join(sessionsRoot(), day);
+      for (const name of await readdir(dir).catch(() => [] as string[])) {
+        const file = join(dir, name);
+        if (!name.endsWith('.jsonl') || claimed.has(file)) continue;
+        if ((await stat(file)).mtimeMs < record.launchedAt - 2000) continue;
+        const meta = await firstRecord(file);
+        const m = meta?.payload;
+        if (meta?.type !== 'session_meta' || m?.cwd !== record.cwd || m?.source?.subagent) continue;
+        candidates.push({ file, id: m.id, started: Date.parse(m.timestamp) });
+      }
+    }
+    // A resumed session keeps its old rollout; a new one starts after launch.
+    const match =
+      (record.sessionId && candidates.find((c) => c.id === record.sessionId)) ||
+      candidates.filter((c) => c.started >= record.launchedAt - 5000).sort((a, b) => a.started - b.started)[0];
+    return match ? { sessionId: match.id, transcript: match.file } : null;
+  },
+
+  async listSessions(cwd): Promise<SessionSummary[]> {
+    const out: SessionSummary[] = [];
+    // Walk the most recent day directories until we have enough sessions.
+    const years = (await readdir(sessionsRoot()).catch(() => [] as string[])).sort().reverse();
+    for (const y of years) {
+      for (const m of (await readdir(join(sessionsRoot(), y)).catch(() => [] as string[])).sort().reverse()) {
+        for (const d of (await readdir(join(sessionsRoot(), y, m)).catch(() => [] as string[])).sort().reverse()) {
+          const dir = join(sessionsRoot(), y, m, d);
+          for (const name of (await readdir(dir)).filter((n) => n.endsWith('.jsonl'))) {
+            const meta = (await firstRecord(join(dir, name)))?.payload;
+            if (meta?.cwd !== cwd || meta?.source?.subagent) continue;
+            const mtime = (await stat(join(dir, name))).mtimeMs;
+            out.push({ id: meta.id, mtime, label: `${new Date(mtime).toISOString().slice(0, 16).replace('T', ' ')} ${meta.id}` });
+          }
+          if (out.length >= 25) return out.sort((a, b) => b.mtime - a.mtime);
+        }
+      }
+    }
+    return out.sort((a, b) => b.mtime - a.mtime);
+  },
+};
+
+async function firstRecord(file: string): Promise<Json | undefined> {
+  const handle = await open(file, 'r').catch(() => null);
+  if (!handle) return undefined;
+  try {
+    const buffer = Buffer.alloc(64 * 1024);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    const line = buffer.subarray(0, bytesRead).toString('utf8').split('\n')[0];
+    return line ? JSON.parse(line) : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    await handle.close();
+  }
+}

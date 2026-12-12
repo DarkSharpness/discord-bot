@@ -1,0 +1,376 @@
+import { access, constants, mkdir, writeFile } from 'node:fs/promises';
+import { delimiter, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { AgentAdapter } from './agents/index.ts';
+import type { HookSignal, TranscriptItem } from './agents/types.ts';
+import type { AgentLaunchConfig } from './config.ts';
+import { fileSize, readJsonl } from './jsonl.ts';
+import { findMenu, type MenuOption } from './screen.ts';
+import type { AgentRecord } from './store.ts';
+import * as tmux from './tmux.ts';
+
+/** Where an agent's output goes. Implemented by the Discord room. */
+export interface AgentSink {
+  text(text: string): Promise<void>;
+  tool(summary: string): Promise<void>;
+  /** A prompt that did not come from the relay (typed in the terminal). */
+  terminalPrompt(text: string): Promise<void>;
+  error(text: string): Promise<void>;
+  busy(busy: boolean): void;
+  attention(reason: string, menu: MenuOption[] | null, screen: string): Promise<void>;
+  sessionChanged(source: string): Promise<void>;
+  exited(): Promise<void>;
+}
+
+export interface SessionContext {
+  dataDir: string;
+  terminal: { width: number; height: number };
+  launch: AgentLaunchConfig;
+  instructions: string;
+  save(): Promise<void>;
+  /** Transcripts already owned by other agents (for discovery). */
+  claimedTranscripts(): Set<string>;
+  log(message: string): void;
+}
+
+/** Error whose message is meant for the Discord user. */
+export class UserError extends Error {}
+
+const HOOK_SCRIPT = fileURLToPath(new URL('./hooks/hook.ts', import.meta.url));
+const POLL_MS = 700;
+const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+const normalize = (s: string) => s.replace(/\s+/g, ' ').trim();
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function resolveCommand(command: string): Promise<string> {
+  if (command.includes('/')) return command;
+  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+    const candidate = join(dir, command);
+    if (await access(candidate, constants.X_OK).then(() => true, () => false)) return candidate;
+  }
+  throw new UserError(`\`${command}\` was not found on the relay's PATH.`);
+}
+
+/**
+ * One agent CLI running in its own tmux session. Feeds it input, and turns its
+ * hook events and transcript into calls on an AgentSink.
+ */
+export class AgentSession {
+  busy = false;
+  private readonly sent: string[] = [];
+  private timer: NodeJS.Timeout | undefined;
+  private ticking = false;
+  private lastAliveCheck = 0;
+  private lastDiscover = 0;
+  private lastMenuCheck = 0;
+  private reportedMenu: string | null = null;
+  /** Reported a dialog and not yet seen the agent continue. */
+  private awaitingAnswer = false;
+  /** A turn-end is applied a moment late: agents may flush the final text after signalling it. */
+  private turnEndAt = 0;
+  private lastError = '';
+  readonly record: AgentRecord;
+  readonly adapter: AgentAdapter;
+  private readonly sink: AgentSink;
+  private readonly ctx: SessionContext;
+
+  constructor(record: AgentRecord, adapter: AgentAdapter, sink: AgentSink, ctx: SessionContext) {
+    this.record = record;
+    this.adapter = adapter;
+    this.sink = sink;
+    this.ctx = ctx;
+  }
+
+  get stateDir(): string {
+    return join(this.ctx.dataDir, 'agents', this.record.id);
+  }
+
+  private get eventsFile(): string {
+    return join(this.stateDir, 'events.jsonl');
+  }
+
+  /** Start the CLI in a fresh tmux session, optionally resuming a native session. */
+  async start(resume?: string): Promise<void> {
+    const r = this.record;
+    if (await tmux.hasSession(r.tmux)) throw new UserError(`tmux session \`${r.tmux}\` already exists.`);
+    await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
+    const spec = this.adapter.launch({
+      record: r,
+      resume,
+      stateDir: this.stateDir,
+      hookCommand: [process.execPath, HOOK_SCRIPT, this.eventsFile].map(quote).join(' '),
+      instructions: this.ctx.instructions,
+    });
+    for (const file of spec.files ?? []) await writeFile(file.path, file.content, { mode: 0o600 });
+    const binary = await resolveCommand(this.ctx.launch.command);
+
+    Object.assign(r, {
+      status: 'running',
+      launchedAt: Date.now(),
+      resumed: Boolean(resume),
+      sessionId: spec.sessionId ?? resume,
+      transcript: undefined,
+      transcriptOffset: 0,
+      eventsOffset: await fileSize(this.eventsFile),
+    } satisfies Partial<AgentRecord>);
+    await this.ctx.save();
+
+    await tmux.newSession({
+      name: r.tmux,
+      cwd: r.cwd,
+      command: [binary, ...spec.argv, ...this.ctx.launch.args],
+      env: { PATH: process.env.PATH ?? '', RELAY_AGENT: r.handle },
+      ...this.ctx.terminal,
+    });
+    this.watch();
+  }
+
+  /** Begin polling (also used to reattach after a relay restart). */
+  watch(): void {
+    this.stopWatching();
+    this.timer = setInterval(() => void this.tick(), POLL_MS);
+  }
+
+  stopWatching(): void {
+    clearInterval(this.timer);
+    this.timer = undefined;
+  }
+
+  async alive(): Promise<boolean> {
+    return this.record.status === 'running' && (await tmux.hasSession(this.record.tmux));
+  }
+
+  async screen(): Promise<string> {
+    return tmux.capture(this.record.tmux);
+  }
+
+  async keys(...keys: string[]): Promise<void> {
+    if (!(await this.alive())) throw new UserError(`@${this.record.handle} is not running.`);
+    await tmux.sendKeys(this.record.tmux, ...keys);
+  }
+
+  /** Type a message into the agent's input and submit it. */
+  async send(text: string): Promise<void> {
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) throw new UserError('Message contains terminal control characters.');
+    if (!(await this.alive())) throw new UserError(`@${this.record.handle} is not running. Use /restart to resume it.`);
+    if (findMenu(await this.screen())) {
+      throw new UserError(`@${this.record.handle} is waiting on a menu in its terminal. Answer it first (/screen), then resend.`);
+    }
+    let prompt = text;
+    if (!this.adapter.systemPrompt && !this.record.introduced) {
+      prompt = `${this.ctx.instructions}\n\n---\n\n${text}`;
+      this.record.introduced = true;
+      await this.ctx.save();
+    }
+    this.sent.push(normalize(prompt));
+    if (this.sent.length > 50) this.sent.shift();
+    await tmux.paste(this.record.tmux, prompt);
+  }
+
+  /**
+   * Wait for the TUI to settle after launch. Returns 'menu' if it stopped on a
+   * dialog (e.g. workspace trust), which is then reported as attention.
+   */
+  async waitUntilReady(timeoutMs = 30_000): Promise<'ready' | 'menu' | 'timeout'> {
+    const deadline = Date.now() + timeoutMs;
+    let previous = '';
+    await sleep(1500);
+    while (Date.now() < deadline) {
+      if (!(await this.alive())) return 'timeout';
+      const screen = await this.screen();
+      if (findMenu(screen)) {
+        await this.reportAttention(`@${this.record.handle} needs an answer before it can start`);
+        return 'menu';
+      }
+      if (screen.trim() && screen === previous) return 'ready';
+      previous = screen;
+      await sleep(700);
+    }
+    return 'timeout';
+  }
+
+  async kill(): Promise<void> {
+    this.stopWatching();
+    await tmux.killSession(this.record.tmux);
+    await this.markExited();
+  }
+
+  private async markExited(): Promise<void> {
+    if (this.record.status === 'exited') return;
+    this.stopWatching();
+    this.record.status = 'exited';
+    this.setBusy(false);
+    await this.ctx.save();
+    await this.sink.exited();
+  }
+
+  private setBusy(busy: boolean): void {
+    if (this.busy === busy) return;
+    this.busy = busy;
+    this.sink.busy(busy);
+  }
+
+  private async tick(): Promise<void> {
+    if (this.ticking || this.record.status !== 'running') return;
+    this.ticking = true;
+    try {
+      // Transcript first, so a turn's text is delivered before its turn-end event.
+      await this.pollTranscript();
+      const before = this.record.transcript;
+      await this.pollEvents();
+      await this.discover();
+      if (this.record.transcript !== before) await this.pollTranscript();
+      this.finishTurn();
+      await this.watchScreen();
+      await this.checkAlive();
+      this.lastError = '';
+    } catch (error) {
+      const message = (error as Error).message;
+      if (message !== this.lastError) this.ctx.log(`@${this.record.handle}: ${message}`);
+      this.lastError = message;
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  private async pollEvents(): Promise<void> {
+    const { records, offset } = await readJsonl(this.eventsFile, this.record.eventsOffset);
+    if (offset === this.record.eventsOffset) return;
+    for (const event of records) {
+      const signal = this.adapter.parseHook(event);
+      const receivedAt = (event as { relay_received_at?: number }).relay_received_at ?? Date.now();
+      if (signal) await this.onSignal(signal, Date.now() - receivedAt);
+    }
+    this.record.eventsOffset = offset;
+    await this.ctx.save();
+  }
+
+  private async onSignal(signal: HookSignal, age: number): Promise<void> {
+    const r = this.record;
+    switch (signal.type) {
+      case 'session': {
+        if (signal.transcript === r.transcript) return; // e.g. compaction
+        if (r.transcript) await this.pollTranscript(Infinity); // finish the old one first
+        const skipHistory = signal.source === 'resume' || (signal.source === 'startup' && r.resumed);
+        Object.assign(r, {
+          sessionId: signal.sessionId,
+          transcript: signal.transcript,
+          transcriptOffset: skipHistory ? await fileSize(signal.transcript) : 0,
+        });
+        await this.ctx.save();
+        if (signal.source !== 'startup') await this.sink.sessionChanged(signal.source);
+        return;
+      }
+      case 'turn-start':
+        this.turnEndAt = 0;
+        return this.setBusy(true);
+      case 'turn-end':
+        this.turnEndAt = Date.now() + 1000;
+        return;
+      case 'attention':
+        if (age > 120_000) return; // stale, from before a relay restart
+        await sleep(400); // let the dialog finish drawing
+        return this.reportAttention(signal.message);
+    }
+  }
+
+  private async reportAttention(reason: string): Promise<void> {
+    const screen = await this.screen();
+    const menu = findMenu(screen);
+    const signature = menu ? JSON.stringify(menu) : null;
+    // A question can be reported by both the transcript and a hook; show it once.
+    if (signature && signature === this.reportedMenu) return;
+    this.reportedMenu = signature;
+    this.awaitingAnswer = true;
+    this.setBusy(false);
+    await this.sink.attention(reason, menu, screen);
+  }
+
+  private async discover(): Promise<void> {
+    const r = this.record;
+    if (r.transcript || !this.adapter.discover || Date.now() - this.lastDiscover < 2000) return;
+    this.lastDiscover = Date.now();
+    const found = await this.adapter.discover(r, this.ctx.claimedTranscripts());
+    if (!found) return;
+    Object.assign(r, {
+      sessionId: found.sessionId,
+      transcript: found.transcript,
+      transcriptOffset: r.resumed ? await fileSize(found.transcript) : 0,
+    });
+    await this.ctx.save();
+  }
+
+  private async pollTranscript(maxRounds = 1): Promise<void> {
+    const r = this.record;
+    for (let round = 0; r.transcript && round < maxRounds; round++) {
+      const { records, offset } = await readJsonl(r.transcript, r.transcriptOffset);
+      if (offset === r.transcriptOffset) return;
+      for (const record of records) {
+        for (const item of this.adapter.parseTranscript(record)) await this.onItem(item);
+      }
+      r.transcriptOffset = offset;
+      await this.ctx.save();
+    }
+  }
+
+  private async onItem(item: TranscriptItem): Promise<void> {
+    // Output after a dialog means it was answered and the turn goes on.
+    if (this.awaitingAnswer && (item.type === 'text' || item.type === 'tool')) {
+      this.awaitingAnswer = false;
+      this.setBusy(true);
+    }
+    switch (item.type) {
+      case 'text':
+        return this.sink.text(item.text);
+      case 'tool':
+        return this.sink.tool(item.summary);
+      case 'error':
+        return this.sink.error(item.text);
+      case 'prompt': {
+        const i = this.sent.indexOf(normalize(item.text));
+        if (i >= 0) this.sent.splice(i, 1);
+        else await this.sink.terminalPrompt(item.text);
+        return;
+      }
+      case 'question':
+        await sleep(800);
+        return this.reportAttention(`@${this.record.handle} is asking a question`);
+      case 'turn-start':
+        this.turnEndAt = 0;
+        return this.setBusy(true);
+      case 'turn-end':
+        this.turnEndAt = Date.now() + 1000;
+        return;
+    }
+  }
+
+  private finishTurn(): void {
+    if (!this.turnEndAt || Date.now() < this.turnEndAt) return;
+    this.turnEndAt = 0;
+    this.reportedMenu = null;
+    this.awaitingAnswer = false;
+    this.setBusy(false);
+  }
+
+  /** For agents without an attention hook: notice a menu appearing while busy. */
+  private async watchScreen(): Promise<void> {
+    if (this.adapter.attentionHook || !this.busy || Date.now() - this.lastMenuCheck < 1500) return;
+    this.lastMenuCheck = Date.now();
+    const screen = await this.screen();
+    const menu = findMenu(screen);
+    const signature = menu ? JSON.stringify(menu) : null;
+    if (signature && signature !== this.reportedMenu) {
+      this.reportedMenu = signature;
+      await this.sink.attention(`@${this.record.handle} is waiting for an answer`, menu, screen);
+    }
+  }
+
+  private async checkAlive(): Promise<void> {
+    if (Date.now() - this.lastAliveCheck < 3000) return;
+    this.lastAliveCheck = Date.now();
+    if (!(await tmux.hasSession(this.record.tmux))) {
+      await this.pollTranscript(Infinity); // deliver any last words
+      await this.markExited();
+    }
+  }
+}

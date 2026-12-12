@@ -1,0 +1,31 @@
+import { relative, isAbsolute } from 'node:path';
+
+const clip = (s: string, n = 120) => {
+  const line = s.split('\n').find((l) => l.trim()) ?? '';
+  const more = s.trim().includes('\n') || line.length > n;
+  return (line.length > n ? line.slice(0, n - 1) : line).trim() + (more ? '…' : '');
+};
+
+const shortPath = (p: string, cwd: string) => {
+  if (!isAbsolute(p)) return p;
+  const r = relative(cwd, p);
+  return r && !r.startsWith('..') ? r : p;
+};
+
+/** One-line, human-readable description of a tool call. */
+export function summarizeTool(name: string, input: unknown, cwd: string): string {
+  const args = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const str = (key: string) => (typeof args[key] === 'string' ? (args[key] as string) : undefined);
+  const cmd = str('command') ?? str('cmd') ?? (Array.isArray(args.command) ? args.command.join(' ') : undefined);
+  const path = str('file_path') ?? str('path') ?? str('notebook_path');
+  const detail =
+    cmd ??
+    (path && shortPath(path, cwd)) ??
+    str('pattern') ??
+    str('url') ??
+    str('query') ??
+    str('description') ??
+    str('prompt') ??
+    (typeof input === 'string' ? input : undefined);
+  return detail ? `${name} · ${clip(detail)}` : name;
+}

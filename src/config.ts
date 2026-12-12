@@ -1,0 +1,83 @@
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+export interface AgentLaunchConfig {
+  /** Executable name or absolute path. */
+  command: string;
+  /** Extra arguments appended to every launch. */
+  args: string[];
+  /** Default model, if any. */
+  model?: string;
+  /** Default permission/approval mode, if any. */
+  mode?: string;
+}
+
+export interface Config {
+  dataDir: string;
+  token: string;
+  /** Discord user ids allowed to talk to agents and press buttons. */
+  allowedUsers: string[];
+  /** Guild ids to serve; empty means every guild the bot has joined. */
+  guilds: string[];
+  /** Only react to messages that @mention the bot (or reply to a relay message). */
+  requireMention: boolean;
+  /** Roots offered by `dir` autocomplete. */
+  workspaceRoots: string[];
+  defaultAgent: string;
+  agents: Record<string, AgentLaunchConfig>;
+  /** Show tool calls as a compact, edited "activity" message. */
+  showTools: boolean;
+  /** Post agent replies through a webhook so each agent has its own name. */
+  agentIdentities: boolean;
+  /** Consecutive agent→agent hand-offs before the relay waits for a human. */
+  maxAgentTurns: number;
+  /** Replies longer than this many Discord messages are sent as a file. */
+  maxReplyParts: number;
+  maxUploadBytes: number;
+  terminal: { width: number; height: number };
+}
+
+const DEFAULTS: Omit<Config, 'dataDir' | 'token' | 'allowedUsers'> = {
+  guilds: [],
+  requireMention: true,
+  workspaceRoots: [homedir()],
+  defaultAgent: 'claude',
+  agents: {
+    claude: { command: 'claude', args: [] },
+    codex: { command: 'codex', args: [] },
+  },
+  showTools: true,
+  agentIdentities: true,
+  maxAgentTurns: 6,
+  maxReplyParts: 4,
+  maxUploadBytes: 10 * 1024 * 1024,
+  terminal: { width: 120, height: 40 },
+};
+
+export function defaultDataDir(): string {
+  return resolve(process.env.RELAY_HOME ?? join(homedir(), '.local/share/discord-agent-relay'));
+}
+
+export async function loadConfig(dataDir = defaultDataDir()): Promise<Config> {
+  const file = join(dataDir, 'config.json');
+  const raw = JSON.parse(await readFile(file, 'utf8')) as Partial<Config>;
+  const token = (process.env.DISCORD_TOKEN ?? (await readFile(join(dataDir, 'token'), 'utf8'))).trim();
+  if (!token) throw new Error(`No Discord token: set DISCORD_TOKEN or write ${join(dataDir, 'token')}`);
+  if (!Array.isArray(raw.allowedUsers) || raw.allowedUsers.length === 0) {
+    throw new Error(`${file}: "allowedUsers" must list at least one Discord user id`);
+  }
+  const agents = { ...DEFAULTS.agents };
+  for (const [name, agent] of Object.entries(raw.agents ?? {})) {
+    agents[name] = { ...agents[name], ...agent } as AgentLaunchConfig;
+  }
+  return {
+    ...DEFAULTS,
+    ...raw,
+    agents,
+    terminal: { ...DEFAULTS.terminal, ...raw.terminal },
+    dataDir,
+    token,
+    allowedUsers: raw.allowedUsers.map(String),
+  };
+}

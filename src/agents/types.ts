@@ -1,0 +1,66 @@
+import type { AgentRecord } from '../store.ts';
+
+/** Something worth showing in Discord, decoded from a native transcript record. */
+export type TranscriptItem =
+  | { type: 'text'; text: string }
+  | { type: 'tool'; summary: string }
+  /** A user prompt as recorded by the agent (may have been typed in the terminal). */
+  | { type: 'prompt'; text: string }
+  | { type: 'error'; text: string }
+  /** The agent is asking a multiple-choice question in its TUI. */
+  | { type: 'question' }
+  /** Turn boundaries, for agents that record them in the transcript instead of hooks. */
+  | { type: 'turn-start' }
+  | { type: 'turn-end' };
+
+/** Normalized lifecycle signal from an agent's hook. */
+export type HookSignal =
+  | { type: 'session'; sessionId: string; transcript: string; source: string }
+  | { type: 'turn-start' }
+  | { type: 'turn-end' }
+  /** The agent is blocked on the user (permission dialog, question, ...). */
+  | { type: 'attention'; message: string };
+
+export interface LaunchRequest {
+  record: AgentRecord;
+  /** Native session to resume instead of starting fresh. */
+  resume?: string;
+  /** Shell command that appends a hook payload (stdin) to this agent's event log. */
+  hookCommand: string;
+  /** Directory private to this agent, for generated settings files. */
+  stateDir: string;
+  /** Relay context for the agent's system prompt. */
+  instructions: string;
+}
+
+export interface LaunchSpec {
+  argv: string[];
+  /** Files to write before launching (e.g. generated settings). */
+  files?: { path: string; content: string }[];
+  /** Session id known up front, if the agent accepts one. */
+  sessionId?: string;
+}
+
+export interface SessionSummary {
+  id: string;
+  label: string;
+  mtime: number;
+}
+
+export interface AgentAdapter {
+  readonly kind: string;
+  /** Values accepted by the `mode` option (permission / approval policy). */
+  readonly modes: readonly string[];
+  /** True if relay instructions can go into a system prompt; otherwise they precede the first message. */
+  readonly systemPrompt: boolean;
+  /** True if the agent reports permission prompts by hook; otherwise the relay watches the screen. */
+  readonly attentionHook: boolean;
+
+  launch(request: LaunchRequest): LaunchSpec;
+  parseHook(payload: unknown): HookSignal | null;
+  parseTranscript(record: unknown): TranscriptItem[];
+  /** Find the transcript when no hook announced it. */
+  discover?(record: AgentRecord, claimed: ReadonlySet<string>): Promise<{ sessionId: string; transcript: string } | null>;
+  /** Recent native sessions in `cwd`, newest first, for `resume` autocomplete. */
+  listSessions?(cwd: string): Promise<SessionSummary[]>;
+}
