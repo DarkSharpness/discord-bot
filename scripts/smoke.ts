@@ -38,6 +38,7 @@ const sink: AgentSink = {
   terminalPrompt: async (t) => emit('terminal-prompt', t),
   error: async (t) => emit('error', t),
   busy: (b) => emit(b ? 'busy' : 'idle'),
+  turnEnded: () => emit('turn-ended'),
   attention: async (reason, menu) => emit('attention', reason, menu),
   sessionChanged: async (source) => emit(`session:${source}`),
   exited: async () => emit('exited'),

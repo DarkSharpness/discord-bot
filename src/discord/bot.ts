@@ -85,8 +85,9 @@ export class Relay {
     return !!id && (this.config.guilds.length === 0 || this.config.guilds.includes(id));
   }
 
-  private allowed(userId: string): boolean {
-    return this.config.allowedUsers.includes(userId);
+  /** Whitelisted by user id, or a member of an allowed guild (we only see members of guilds we act in). */
+  private allowed(userId: string, guildId: string | null): boolean {
+    return this.config.allowedUsers.includes(userId) || (!!guildId && this.config.allowedGuilds.includes(guildId));
   }
 
   private async registerCommands(guild: Guild): Promise<void> {
@@ -102,12 +103,16 @@ export class Relay {
 
   private async onMessage(m: Message): Promise<void> {
     if (m.author.bot || m.webhookId || !m.inGuild() || !this.servesGuild(m.guildId)) return;
+    if (!this.allowed(m.author.id, m.guildId)) return;
     const room = this.rooms.get(m.channelId);
-    if (!room || !this.allowed(m.author.id)) return;
-
     const me = this.client.user!.id;
     const botRole = m.guild.members.me?.roles.botRole?.id;
     const stripped = stripBotMention(m.content, me, botRole ? [botRole] : []);
+    if (!room) {
+      if (stripped.mentioned || m.mentions.users.has(me)) await this.hintNoAgent(m);
+      return;
+    }
+
     const replyTo = m.reference?.messageId ? room.record.authorship[m.reference.messageId] : undefined;
     const addressed = stripped.mentioned || m.mentions.users.has(me) || replyTo !== undefined;
     if (this.config.requireMention && !addressed) return;
@@ -118,17 +123,33 @@ export class Relay {
     const prompt = [text || 'See the attached file(s).', ...(files.length ? ['', 'Attached files:', ...files.map((f) => `- ${f}`)] : [])].join('\n');
 
     room.record.agentTurns = 0; // a human spoke: agent hand-offs may continue
+    room.lastSpeaker = m.author.id;
+    // A slash command for the agent (e.g. /compact) may not start a turn, so it is not tracked.
+    const track = text.startsWith('/') ? undefined : m;
     const targets = handle === 'all' ? room.handles.filter((h) => room.sessions.get(h)?.record.status === 'running') : [handle || replyTo || room.record.defaultHandle];
     const failures: string[] = [];
     for (const target of targets) {
       try {
-        await room.deliver(target, prompt);
+        await room.deliver(target, prompt, track);
       } catch (error) {
         failures.push(error instanceof UserError ? error.message : `@${target}: ${(error as Error).message}`);
       }
     }
     if (failures.length) await m.reply({ content: `⚠️ ${failures.join('\n')}`, allowedMentions: { repliedUser: false } });
-    else await m.react('✅').catch(() => {});
+    else if (!track) await m.react('✅').catch(() => {});
+  }
+
+  private readonly lastHint = new Map<string, number>();
+
+  /** Someone mentioned the bot where no agent lives: explain how to start one (at most every 30 s per channel). */
+  private async hintNoAgent(m: Message<true>): Promise<void> {
+    if (Date.now() - (this.lastHint.get(m.channelId) ?? 0) < 30_000) return;
+    this.lastHint.set(m.channelId, Date.now());
+    const root = this.config.workspaceRoots[0] ?? '/path/to/project';
+    const content = m.channel.isThread()
+      ? `There is no agent in this thread. Run \`/new dir:${root}/…\` here to start one in it.`
+      : `There is no agent in this channel. Run \`/new dir:${root}/…\` to start one; it opens a thread, and you talk to the agent by mentioning me there.`;
+    await m.reply({ content, allowedMentions: { repliedUser: false } }).catch(() => {});
   }
 
   /** Save a message's attachments locally so the agent can read them. */
@@ -154,7 +175,7 @@ export class Relay {
     if (!this.servesGuild(i.guildId)) return;
     try {
       if (i.isAutocomplete()) return await this.autocomplete(i);
-      if (!this.allowed(i.user.id)) {
+      if (!this.allowed(i.user.id, i.guildId)) {
         if (i.isRepliable()) await i.reply({ content: 'You are not allowed to control agents here.', flags: EPHEMERAL });
         return;
       }
@@ -363,7 +384,7 @@ export class Relay {
   // ---- autocomplete ------------------------------------------------------------
 
   private async autocomplete(i: AutocompleteInteraction): Promise<void> {
-    if (!this.allowed(i.user.id)) return i.respond([]);
+    if (!this.allowed(i.user.id, i.guildId)) return i.respond([]);
     const focused = i.options.getFocused(true);
     const value = String(focused.value);
     const room = this.rooms.get(i.channelId);

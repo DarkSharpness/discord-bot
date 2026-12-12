@@ -30,11 +30,12 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 
 ### Configuration
 
-`config.json` keys (all optional except `allowedUsers`):
+`config.json` keys (all optional, but at least one of `allowedUsers` / `allowedGuilds` is required):
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `allowedUsers` | — | Discord user ids that may talk to agents and press buttons. Everyone else is ignored. |
+| `allowedUsers` | `[]` | Discord user ids that may talk to agents and press buttons. |
+| `allowedGuilds` | `[]` | Server ids whose members are all allowed (including people who join later). Everyone not covered by either list is ignored. |
 | `guilds` | `[]` (all) | Servers to serve. |
 | `requireMention` | `true` | Only act on messages that mention the bot or reply to a relay message. |
 | `workspaceRoots` | `[$HOME]` | Suggestions for the `dir` option; a missing `dir` inside one of these is created. |
@@ -61,7 +62,7 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 | `/default to` | Which agent gets messages that do not name one. |
 | `/close` | Stop every agent in the thread and archive it. |
 
-**Talking.** In an agent thread, `@Bot fix the failing test`. Replying to an agent's message also counts as addressing it. Text starting with `/` goes to the agent as a slash command (`@Bot /compact`). Attachments are saved locally and their paths appended to the prompt, so agents can read images and files you send.
+**Talking.** In an agent thread, `@Bot fix the failing test`. The message gets 👀 once it is typed into the agent, and ✅ when the agent finishes that turn. A message sent while the agent is still working joins the current turn (Claude reads it at its next step), so its ✅ comes with that turn's end. Mentioning the bot where there is no agent gets a short hint on how to start one. Replying to an agent's message also counts as addressing it. Text starting with `/` goes to the agent as a slash command (`@Bot /compact`). Attachments are saved locally and their paths appended to the prompt, so agents can read images and files you send.
 
 **Output.**
 - Replies are converted for Discord. Long text is split without breaking code blocks (a split block is closed and reopened with its language), and pipe tables become aligned monospace blocks. Very long replies are sent as a preview plus the full text as `reply.md`.

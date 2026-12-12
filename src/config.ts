@@ -18,6 +18,8 @@ export interface Config {
   token: string;
   /** Discord user ids allowed to talk to agents and press buttons. */
   allowedUsers: string[];
+  /** Every (human) member of these guilds is allowed as well. */
+  allowedGuilds: string[];
   /** Guild ids to serve; empty means every guild the bot has joined. */
   guilds: string[];
   /** Only react to messages that @mention the bot (or reply to a relay message). */
@@ -38,7 +40,9 @@ export interface Config {
   terminal: { width: number; height: number };
 }
 
-const DEFAULTS: Omit<Config, 'dataDir' | 'token' | 'allowedUsers'> = {
+const DEFAULTS: Omit<Config, 'dataDir' | 'token'> = {
+  allowedUsers: [],
+  allowedGuilds: [],
   guilds: [],
   requireMention: true,
   workspaceRoots: [homedir()],
@@ -64,8 +68,8 @@ export async function loadConfig(dataDir = defaultDataDir()): Promise<Config> {
   const raw = JSON.parse(await readFile(file, 'utf8')) as Partial<Config>;
   const token = (process.env.DISCORD_TOKEN ?? (await readFile(join(dataDir, 'token'), 'utf8'))).trim();
   if (!token) throw new Error(`No Discord token: set DISCORD_TOKEN or write ${join(dataDir, 'token')}`);
-  if (!Array.isArray(raw.allowedUsers) || raw.allowedUsers.length === 0) {
-    throw new Error(`${file}: "allowedUsers" must list at least one Discord user id`);
+  if (!raw.allowedUsers?.length && !raw.allowedGuilds?.length) {
+    throw new Error(`${file}: set "allowedUsers" (Discord user ids) and/or "allowedGuilds" (server ids)`);
   }
   const agents = { ...DEFAULTS.agents };
   for (const [name, agent] of Object.entries(raw.agents ?? {})) {
@@ -78,6 +82,7 @@ export async function loadConfig(dataDir = defaultDataDir()): Promise<Config> {
     terminal: { ...DEFAULTS.terminal, ...raw.terminal },
     dataDir,
     token,
-    allowedUsers: raw.allowedUsers.map(String),
+    allowedUsers: (raw.allowedUsers ?? []).map(String),
+    allowedGuilds: (raw.allowedGuilds ?? []).map(String),
   };
 }

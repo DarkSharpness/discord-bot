@@ -38,6 +38,9 @@ interface Activity {
   timer?: NodeJS.Timeout;
 }
 
+/** Reaction on a delivered message while the agent works on it; replaced by ✅ when its turn ends. */
+const WORKING = '👀';
+const DONE = '✅';
 const ACTIVITY_DEBOUNCE_MS = 1200;
 const TYPING_REFRESH_MS = 8000;
 const TYPING_MAX_MS = 60 * 60 * 1000;
@@ -52,6 +55,10 @@ export class Room {
   private readonly activity = new Map<string, Activity>();
   private typing: NodeJS.Timeout | undefined;
   private typingSince = 0;
+  /** Delivered messages awaiting a turn end, with the agents still working on them. */
+  private readonly inFlight = new Map<string, { message: Message; agents: Set<string> }>();
+  /** Last human who addressed an agent here; pinged on permission prompts. */
+  lastSpeaker: string | undefined;
 
   constructor(record: RoomRecord, ctx: RelayContext) {
     this.record = record;
@@ -177,9 +184,30 @@ export class Room {
     if (ids.length > 300) for (const id of ids.slice(0, ids.length - 300)) delete map[id];
   }
 
-  /** Deliver text from a human (or another agent) to an agent. */
-  async deliver(handle: string, text: string): Promise<void> {
-    await this.session(handle).send(text);
+  /**
+   * Deliver text from a human (or another agent) to an agent. With `message`,
+   * the Discord message shows 👀 until the agent's turn ends, then ✅. A message
+   * sent mid-turn joins that turn, so "the next turn end" covers both cases.
+   */
+  async deliver(handle: string, text: string, message?: Message): Promise<void> {
+    const session = this.session(handle);
+    await session.send(text);
+    if (!message) return;
+    const tracked = this.inFlight.get(message.id) ?? { message, agents: new Set<string>() };
+    tracked.agents.add(session.record.handle);
+    this.inFlight.set(message.id, tracked);
+    await message.react(WORKING).catch(() => {});
+  }
+
+  /** The agent finished a turn (done = true) or exited: settle the messages it was working on. */
+  private async settle(handle: string, done: boolean): Promise<void> {
+    for (const [id, tracked] of this.inFlight) {
+      if (!tracked.agents.delete(handle) || tracked.agents.size) continue;
+      this.inFlight.delete(id);
+      const me = this.ctx.client.user?.id;
+      await tracked.message.reactions.cache.get(WORKING)?.users.remove(me).catch(() => {});
+      if (done) await tracked.message.react(DONE).catch(() => {});
+    }
   }
 
   async close(): Promise<void> {
@@ -201,21 +229,28 @@ export class Room {
         await this.notice(`⚠️ **@${handle}**: ${text.slice(0, 1800)}`);
       },
       busy: () => this.updateTyping(),
+      turnEnded: () => void this.settle(handle, true),
       attention: async (reason, menu, screen) => {
         await this.closeActivity(handle);
         await this.post(
-          terminalPanel({ channelId: this.id, handle, screen, menu, title: `🔐 **@${handle}** — ${reason}`, ping: this.ctx.config.allowedUsers.slice(0, 1) }),
+          terminalPanel({ channelId: this.id, handle, screen, menu, title: `🔐 **@${handle}** — ${reason}`, ping: this.pingTarget() }),
         );
       },
       sessionChanged: async (source) => {
         await this.notice(`-# ↪️ @${handle} switched to a new session (${source}).`);
       },
       exited: async () => {
+        await this.settle(handle, false);
         await this.closeActivity(handle);
         this.updateTyping();
         await this.notice(`⏹️ **@${handle}** exited.`, { components: [restartButton(this.id, handle)] });
       },
     };
+  }
+
+  private pingTarget(): string[] {
+    const who = this.lastSpeaker ?? this.ctx.config.allowedUsers[0];
+    return who ? [who] : [];
   }
 
   private async agentText(handle: string, text: string): Promise<void> {

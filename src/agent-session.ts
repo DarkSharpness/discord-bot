@@ -17,6 +17,8 @@ export interface AgentSink {
   terminalPrompt(text: string): Promise<void>;
   error(text: string): Promise<void>;
   busy(busy: boolean): void;
+  /** The agent finished a turn and is waiting for input. */
+  turnEnded(): void;
   attention(reason: string, menu: MenuOption[] | null, screen: string): Promise<void>;
   sessionChanged(source: string): Promise<void>;
   exited(): Promise<void>;
@@ -350,6 +352,7 @@ export class AgentSession {
     this.reportedMenu = null;
     this.awaitingAnswer = false;
     this.setBusy(false);
+    this.sink.turnEnded();
   }
 
   /** For agents without an attention hook: notice a menu appearing while busy. */
