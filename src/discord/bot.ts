@@ -396,6 +396,15 @@ export class Relay {
     } else if (focused.name === 'mode') {
       const kind = i.options.getString('agent') ?? room?.session().record.kind ?? this.config.defaultAgent;
       choices = (adapters[kind]?.modes ?? []).filter((m) => m.startsWith(value)).map((m) => ({ name: m, value: m }));
+    } else if (focused.name === 'model') {
+      const kind = i.options.getString('agent') ?? room?.session().record.kind ?? this.config.defaultAgent;
+      const models = (await adapters[kind]?.models?.()) ?? [];
+      const typed = value.trim();
+      choices = models
+        .filter((m) => !typed || m.value.includes(typed) || m.label.toLowerCase().includes(typed.toLowerCase()))
+        .map((m) => ({ name: m.label.slice(0, 100), value: m.value }));
+      // Any model name works; offer exactly what was typed when it is not in the list.
+      if (typed && !models.some((m) => m.value === typed)) choices.push({ name: typed, value: typed });
     } else if (focused.name === 'resume') {
       const kind = i.options.getString('agent') ?? room?.session().record.kind ?? this.config.defaultAgent;
       const dir = i.options.getString('dir') ?? room?.session().record.cwd;

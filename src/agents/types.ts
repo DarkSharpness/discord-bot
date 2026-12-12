@@ -41,6 +41,11 @@ export interface LaunchSpec {
   sessionId?: string;
 }
 
+export interface ModelChoice {
+  value: string;
+  label: string;
+}
+
 export interface SessionSummary {
   id: string;
   label: string;
@@ -61,6 +66,8 @@ export interface AgentAdapter {
   parseTranscript(record: unknown): TranscriptItem[];
   /** Find the transcript when no hook announced it. */
   discover?(record: AgentRecord, claimed: ReadonlySet<string>): Promise<{ sessionId: string; transcript: string } | null>;
+  /** Models offered by `model` autocomplete (any other name can still be typed). */
+  models?(): Promise<ModelChoice[]>;
   /** Recent native sessions in `cwd`, newest first, for `resume` autocomplete. */
   listSessions?(cwd: string): Promise<SessionSummary[]>;
 }

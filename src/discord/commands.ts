@@ -4,7 +4,7 @@ const agentKind = (o: SlashCommandStringOption, kinds: string[]) =>
   o.setName('agent').setDescription('Which CLI to run').addChoices(...kinds.map((k) => ({ name: k, value: k })));
 const dir = (o: SlashCommandStringOption) => o.setName('dir').setDescription('Working directory').setAutocomplete(true);
 const name = (o: SlashCommandStringOption) => o.setName('name').setDescription('Handle used to address it, e.g. reviewer');
-const model = (o: SlashCommandStringOption) => o.setName('model').setDescription('Model override');
+const model = (o: SlashCommandStringOption) => o.setName('model').setDescription('Model (alias or full name)').setAutocomplete(true);
 const mode = (o: SlashCommandStringOption) => o.setName('mode').setDescription('Permission / approval mode').setAutocomplete(true);
 const resume = (o: SlashCommandStringOption) => o.setName('resume').setDescription('Resume a previous session in that directory').setAutocomplete(true);
 const target = (o: SlashCommandStringOption) => o.setName('to').setDescription('Agent in this thread (default: the thread default)').setAutocomplete(true);

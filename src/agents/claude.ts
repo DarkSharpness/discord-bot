@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { open, readdir, stat } from 'node:fs/promises';
+import { open, readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { summarizeTool } from './tools.ts';
-import type { AgentAdapter, HookSignal, LaunchRequest, LaunchSpec, SessionSummary, TranscriptItem } from './types.ts';
+import type { AgentAdapter, HookSignal, LaunchRequest, LaunchSpec, ModelChoice, SessionSummary, TranscriptItem } from './types.ts';
 
 type Json = Record<string, any>;
 
@@ -13,6 +13,14 @@ export const projectDir = (cwd: string) => join(homedir(), '.claude/projects', c
 /** Prompts Claude records for slash commands, hooks and other machinery rather than the user. */
 const SYNTHETIC_PROMPT =
   /^\s*<(task-notification|command-name|command-message|command-args|local-command-caveat|local-command-stdout|local-command-stderr|bash-input|bash-stdout|bash-stderr|system-reminder|user-memory-input)[\s>]/i;
+
+/** Aliases that always point at the latest model of each family. */
+const MODEL_ALIASES: [string, string][] = [
+  ['fable', 'latest Fable'],
+  ['opus', 'latest Opus'],
+  ['sonnet', 'latest Sonnet'],
+  ['haiku', 'latest Haiku (fast, cheap)'],
+];
 
 /** Notification types that mean "blocked until someone answers". */
 const ATTENTION = new Set(['permission_prompt', 'elicitation_dialog']);
@@ -79,6 +87,12 @@ export const claude: AgentAdapter = {
       }
     }
     return items;
+  },
+
+  async models(): Promise<ModelChoice[]> {
+    const settings = await readFile(join(homedir(), '.claude/settings.json'), 'utf8').then(JSON.parse, () => ({}));
+    const current = typeof settings.model === 'string' ? settings.model : undefined;
+    return MODEL_ALIASES.map(([value, label]) => ({ value, label: `${value} — ${label}${value === current ? ' (your default)' : ''}` }));
   },
 
   async listSessions(cwd): Promise<SessionSummary[]> {

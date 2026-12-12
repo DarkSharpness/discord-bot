@@ -4,15 +4,16 @@
 // Codex hooks live in a global hooks.json, so the relay does not inject them.
 // Instead it discovers the rollout file after launch, takes turn boundaries
 // from the rollout itself, and watches the screen for approval prompts.
-import { open, readdir, stat } from 'node:fs/promises';
+import { open, readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { summarizeTool } from './tools.ts';
-import type { AgentAdapter, LaunchRequest, LaunchSpec, SessionSummary, TranscriptItem } from './types.ts';
+import type { AgentAdapter, LaunchRequest, LaunchSpec, ModelChoice, SessionSummary, TranscriptItem } from './types.ts';
 
 type Json = Record<string, any>;
 
-const sessionsRoot = () => join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'sessions');
+const codexHome = () => process.env.CODEX_HOME ?? join(homedir(), '.codex');
+const sessionsRoot = () => join(codexHome(), 'sessions');
 
 /** User-role messages Codex injects itself. */
 const SYNTHETIC_PROMPT = /^\s*(?:<environment_context>|<permissions instructions>|<turn_aborted>|<user_instructions>|# AGENTS\.md)/;
@@ -87,6 +88,14 @@ export const codex: AgentAdapter = {
       (record.sessionId && candidates.find((c) => c.id === record.sessionId)) ||
       candidates.filter((c) => c.started >= record.launchedAt - 5000).sort((a, b) => a.started - b.started)[0];
     return match ? { sessionId: match.id, transcript: match.file } : null;
+  },
+
+  /** Models from the CLI's own cache of the server's model list, as shown in its picker. */
+  async models(): Promise<ModelChoice[]> {
+    const cache = await readFile(join(codexHome(), 'models_cache.json'), 'utf8').then(JSON.parse, () => null);
+    return ((cache?.models ?? []) as Json[])
+      .filter((m) => m.visibility === 'list' && typeof m.slug === 'string')
+      .map((m) => ({ value: m.slug, label: `${m.slug} — ${m.description ?? m.display_name ?? ''}`.trim() }));
   },
 
   async listSessions(cwd): Promise<SessionSummary[]> {
