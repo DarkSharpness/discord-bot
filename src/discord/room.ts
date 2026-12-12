@@ -8,6 +8,7 @@ import type { Config } from '../config.ts';
 import { renderReply } from '../format/render.ts';
 import { handoffMessage, relayInstructions } from '../instructions.ts';
 import type { AgentRecord, RoomRecord, Store } from '../store.ts';
+import { withinRoots } from './files.ts';
 import { restartButton, terminalPanel } from './panels.ts';
 import type { Post, Poster } from './poster.ts';
 import { parseHandoff } from './routing.ts';
@@ -257,7 +258,12 @@ export class Room {
     await this.closeActivity(handle);
     const record = this.session(handle).record;
     const { config } = this.ctx;
-    const messages = await renderReply(text, { cwd: record.cwd, maxParts: config.maxReplyParts, maxUploadBytes: config.maxUploadBytes });
+    const messages = await renderReply(text, {
+      cwd: record.cwd,
+      maxParts: config.maxReplyParts,
+      maxUploadBytes: config.maxUploadBytes,
+      allowEmbed: async (path) => !(await withinRoots(path, [config.dataDir], [])), // the relay's token lives there
+    });
     for (const message of messages) await this.post(message, handle);
     await this.handoff(handle, text);
   }

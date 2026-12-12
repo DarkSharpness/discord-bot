@@ -61,6 +61,7 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 | `/kill [to]` · `/restart [to]` | Stop an agent, or resume its session in a new tmux session. |
 | `/default to` | Which agent gets messages that do not name one. |
 | `/close` | Stop every agent in the thread and archive it. |
+| `/file path [private]` | Show a local file or directory without involving an agent. Images are attached, Markdown is rendered (with its local images), code is shown highlighted, and long or binary files are attached. Paths may be relative to the thread's agent directory, and they autocomplete. Only paths under `workspaceRoots` or an agent's directory are allowed; the relay's data directory is always refused. |
 
 **Talking.** In an agent thread, `@Bot fix the failing test`. The message gets 👀 once it is typed into the agent, and ✅ when the agent finishes that turn. A message sent while the agent is still working joins the current turn (Claude reads it at its next step), so its ✅ comes with that turn's end. Mentioning the bot where there is no agent gets a short hint on how to start one. Replying to an agent's message also counts as addressing it. Text starting with `/` goes to the agent as a slash command (`@Bot /compact`). Attachments are saved locally and their paths appended to the prompt, so agents can read images and files you send.
 
@@ -129,4 +130,4 @@ npm run smoke   # real Claude (haiku) in tmux: reply, permission prompt, /clear,
 
 - Only `allowedUsers` can drive agents, but anyone who can read the thread sees the output. Use a private server or channel.
 - Agents run with your user's permissions. The `mode` you choose (e.g. `bypassPermissions`) is the only guard on what they do.
-- The token lives in `token` (mode 600) or `$DISCORD_TOKEN`; nothing secret is written to the repo.
+- The token lives in `token` (mode 600) or `$DISCORD_TOKEN`; nothing secret is written to the repo. Neither `/file` nor `![](path)` embeds will upload anything from the relay's data directory.

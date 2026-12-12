@@ -1,4 +1,4 @@
-import { mkdir, readdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import {
@@ -22,6 +22,7 @@ import type { Config } from '../config.ts';
 import { findMenu } from '../screen.ts';
 import { Store, type RoomRecord } from '../store.ts';
 import { commandDefinitions } from './commands.ts';
+import { completePath, viewPath, withinRoots } from './files.ts';
 import { CONTROL_KEYS, parseButtonId, terminalPanel } from './panels.ts';
 import { Poster } from './poster.ts';
 import { Room, type RelayContext } from './room.ts';
@@ -249,6 +250,8 @@ export class Relay {
         await this.store.save();
         return void (await i.reply(`Messages that name no agent now go to **@${handle}**.`));
       }
+      case 'file':
+        return this.cmdFile(i, opt('path')!, i.options.getBoolean('private') ?? false);
       case 'close': {
         const room = this.roomFor(i);
         await i.reply('Closing: stopping every agent in this thread.');
@@ -296,6 +299,40 @@ export class Relay {
       await this.store.save();
       throw error;
     }
+  }
+
+  /** Directory that relative /file paths start from: the thread's agent, else the first workspace root. */
+  private fileBase(channelId: string | null): string {
+    const room = channelId ? this.rooms.get(channelId) : undefined;
+    return room?.session().record.cwd ?? resolve(expandHome(this.config.workspaceRoots[0] ?? homedir()));
+  }
+
+  /** /file may read inside workspace roots and agent directories, never the relay's own data (token!). */
+  private fileRoots(): { roots: string[]; denied: string[] } {
+    const cwds = [...this.rooms.values()].flatMap((r) => r.record.agents.map((a) => a.cwd));
+    return { roots: [...this.config.workspaceRoots.map((r) => resolve(expandHome(r))), ...cwds], denied: [this.config.dataDir] };
+  }
+
+  private async cmdFile(i: ChatInputCommandInteraction, typed: string, ephemeral: boolean): Promise<void> {
+    const base = this.fileBase(i.channelId);
+    const expanded = expandHome(typed);
+    const path = await realpath(isAbsolute(expanded) ? expanded : join(base, expanded)).catch(() => null);
+    if (!path) throw new UserError(`\`${typed}\` does not exist.`);
+    const { roots, denied } = this.fileRoots();
+    if (!(await withinRoots(path, roots, denied))) {
+      throw new UserError(`\`${path}\` is outside the directories /file may show: ${roots.map((r) => `\`${r}\``).join(', ')}`);
+    }
+    await i.deferReply(ephemeral ? { flags: EPHEMERAL } : {});
+    let messages;
+    try {
+      const allowed = (p: string) => withinRoots(p, roots, denied);
+      messages = await viewPath(path, { maxUploadBytes: this.config.maxUploadBytes, maxParts: this.config.maxReplyParts, base, allowed });
+    } catch (error) {
+      throw new UserError((error as Error).message);
+    }
+    const [first, ...rest] = messages;
+    await i.editReply({ content: first?.content || undefined, files: first?.files ?? [] });
+    for (const m of rest) await i.followUp({ content: m.content || undefined, files: m.files, ...(ephemeral ? { flags: EPHEMERAL } : {}) });
   }
 
   /** Validate the options shared by /new and /add. */
@@ -396,6 +433,16 @@ export class Relay {
     } else if (focused.name === 'mode') {
       const kind = i.options.getString('agent') ?? room?.session().record.kind ?? this.config.defaultAgent;
       choices = (adapters[kind]?.modes ?? []).filter((m) => m.startsWith(value)).map((m) => ({ name: m, value: m }));
+    } else if (focused.name === 'path') {
+      const base = this.fileBase(i.channelId);
+      const { roots, denied } = this.fileRoots();
+      const inside = (p: string) => roots.some((r) => (p + '/').startsWith(r.replace(/\/?$/, '/'))) && !denied.some((d) => (p + '/').startsWith(d + '/'));
+      choices = (await completePath(value, base))
+        .filter(inside)
+        .map((p) => {
+          const shown = p.startsWith(base + '/') ? p.slice(base.length + 1) : p;
+          return { name: shown.length > 100 ? '…' + shown.slice(-99) : shown, value: p.slice(0, 100) };
+        });
     } else if (focused.name === 'model') {
       const kind = i.options.getString('agent') ?? room?.session().record.kind ?? this.config.defaultAgent;
       const models = (await adapters[kind]?.models?.()) ?? [];

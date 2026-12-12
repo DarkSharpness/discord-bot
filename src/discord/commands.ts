@@ -45,5 +45,12 @@ export function commandDefinitions(kinds: string[]) {
       .setDescription('Set which agent gets messages that name no agent')
       .addStringOption((o) => target(o).setRequired(true)),
     new SlashCommandBuilder().setName('close').setDescription('Stop every agent in this thread and archive it'),
+    new SlashCommandBuilder()
+      .setName('file')
+      .setDescription('Show a local file or directory (images, Markdown, code)')
+      .addStringOption((o) =>
+        o.setName('path').setDescription("Absolute, or relative to this thread's agent directory").setRequired(true).setAutocomplete(true),
+      )
+      .addBooleanOption((o) => o.setName('private').setDescription('Only you can see the result')),
   ].map((c) => c.toJSON());
 }
