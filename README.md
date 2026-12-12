@@ -37,7 +37,7 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 | `allowedUsers` | — | Discord user ids that may talk to agents and press buttons. Everyone else is ignored. |
 | `guilds` | `[]` (all) | Servers to serve. |
 | `requireMention` | `true` | Only act on messages that mention the bot or reply to a relay message. |
-| `workspaceRoots` | `[$HOME]` | Suggestions for the `dir` option. |
+| `workspaceRoots` | `[$HOME]` | Suggestions for the `dir` option; a missing `dir` inside one of these is created. |
 | `defaultAgent` | `"claude"` | Agent kind used when `/new` gets no `agent`. |
 | `agents` | claude, codex | Per kind: `command`, extra `args`, default `model` and `mode`. |
 | `showTools` | `true` | Show tool calls as a compact activity message. |

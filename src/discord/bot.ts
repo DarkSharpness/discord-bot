@@ -283,9 +283,18 @@ export class Relay {
     const adapter = adapterFor(kind);
     const dirOption = opt('dir') ?? room?.session().record.cwd;
     if (!dirOption) throw new UserError('Pass `dir`.');
+    if (!isAbsolute(expandHome(dirOption))) throw new UserError('`dir` must be an absolute path (or start with ~).');
     const cwd = resolve(expandHome(dirOption));
-    if (!isAbsolute(expandHome(dirOption)) && !dirOption.startsWith('~')) throw new UserError('`dir` must be an absolute path (or start with ~).');
-    if (!(await stat(cwd).catch(() => null))?.isDirectory()) throw new UserError(`\`${cwd}\` is not a directory.`);
+    const info = await stat(cwd).catch(() => null);
+    if (info && !info.isDirectory()) throw new UserError(`\`${cwd}\` is not a directory.`);
+    if (!info) {
+      // Create missing directories only inside a workspace root, to keep typos contained.
+      const roots = this.config.workspaceRoots.map((r) => resolve(expandHome(r)));
+      if (!roots.some((root) => cwd.startsWith(root.replace(/\/?$/, '/')))) {
+        throw new UserError(`\`${cwd}\` does not exist. Directories are created automatically only under: ${roots.map((r) => `\`${r}\``).join(', ')}`);
+      }
+      await mkdir(cwd, { recursive: true });
+    }
     const mode = opt('mode');
     if (mode && !adapter.modes.includes(mode)) throw new UserError(`Unknown mode for ${kind}. Choose one of: ${adapter.modes.join(', ')}`);
     const name = opt('name');
@@ -393,7 +402,12 @@ export class Relay {
       .filter((e) => e.isDirectory() && e.name.startsWith(prefix) && (prefix.startsWith('.') || !e.name.startsWith('.')))
       .map((e) => join(parent, e.name))
       .sort();
-    return [...(prefix ? [] : [parent.replace(/\/$/, '') || '/']), ...dirs].map((d) => ({ name: d.slice(-100), value: d.slice(0, 100) }));
+    const choices = [...(prefix ? [] : [parent.replace(/\/$/, '') || '/']), ...dirs].map((d) => ({ name: d.slice(-100), value: d.slice(0, 100) }));
+    const roots = this.config.workspaceRoots.map((r) => resolve(expandHome(r)).replace(/\/?$/, '/'));
+    if (prefix && !dirs.includes(path) && roots.some((root) => path.startsWith(root))) {
+      choices.unshift({ name: `${path} (new)`.slice(-100), value: path.slice(0, 100) });
+    }
+    return choices;
   }
 }
 
