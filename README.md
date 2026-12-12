@@ -61,13 +61,13 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 | `/kill [to]` · `/restart [to]` | Stop an agent, or resume its session in a new tmux session. |
 | `/default to` | Which agent gets messages that do not name one. |
 | `/close` | Stop every agent in the thread and archive it. |
-| `/file path [private]` | Show a local file or directory without involving an agent. Images are attached, Markdown is rendered (with its local images), code is shown highlighted, and long or binary files are attached. Paths may be relative to the thread's agent directory, and they autocomplete. Only paths under `workspaceRoots` or an agent's directory are allowed; the relay's data directory is always refused. |
+| `/file path [private]` | Show a local file or directory without involving an agent. Images are attached (SVG is rendered to PNG, original attached too), Markdown is rendered (with its local images), code is shown highlighted, and long or binary files are attached. Paths may be relative to the thread's agent directory, and they autocomplete. Only paths under `workspaceRoots` or an agent's directory are allowed; the relay's data directory is always refused. |
 
 **Talking.** In an agent thread, `@Bot fix the failing test`. The message gets 👀 once it is typed into the agent, and ✅ when the agent finishes that turn. A message sent while the agent is still working joins the current turn (Claude reads it at its next step), so its ✅ comes with that turn's end. Mentioning the bot where there is no agent gets a short hint on how to start one. Replying to an agent's message also counts as addressing it. Text starting with `/` goes to the agent as a slash command (`@Bot /compact`). Attachments are saved locally and their paths appended to the prompt, so agents can read images and files you send.
 
 **Output.**
 - Replies are converted for Discord. Long text is split without breaking code blocks (a split block is closed and reopened with its language), and pipe tables become aligned monospace blocks. Very long replies are sent as a preview plus the full text as `reply.md`.
-- An agent can send you a file or image by writing `![caption](/abs/path.png)`. The relay uploads it, and the agents are told about this convention.
+- An agent can send you a file or image by writing `![caption](/abs/path.png)`. The relay uploads it (SVG as a rendered PNG, since Discord cannot preview SVG), and the agents are told about this convention.
 - Tool calls appear as one small, continuously edited activity message instead of a message per call.
 - While an agent works, the thread shows "typing…".
 - Prompts you type directly in the terminal are echoed too.

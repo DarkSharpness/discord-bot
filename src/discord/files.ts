@@ -1,6 +1,7 @@
 // `/file`: show a local file or directory in Discord without involving an agent.
 import { open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, sep } from 'node:path';
+import { isSvg, svgToPng } from '../format/images.ts';
 import { renderReply, type OutMessage } from '../format/render.ts';
 
 const IMAGE = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
@@ -72,6 +73,11 @@ export async function viewPath(path: string, o: ViewOptions): Promise<OutMessage
   };
 
   if (IMAGE.has(ext)) return [{ content: header, files: attach() }];
+  if (isSvg(path)) {
+    // Preview as PNG and keep the original alongside.
+    const png = await svgToPng(path);
+    return [{ content: png ? `${header} · rendered as PNG` : header, files: [...(png ? [png] : []), ...attach()] }];
+  }
 
   if (!(await isText(path))) return [{ content: header, files: attach() }];
   const text = await readFile(path, 'utf8');

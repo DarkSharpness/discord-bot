@@ -65,13 +65,13 @@ test('file links become inline code relative to cwd', () => {
 test('local image embeds are uploaded; missing files and URLs are left as text', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'relay-test-'));
   await writeFile(join(dir, 'plot.png'), 'png');
-  const [message] = await renderReply('Result:\n![loss curve](plot.png)\n![x](/nope.png)\n![web](https://e.com/a.png)', {
+  await writeFile(join(dir, 'arch.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>');
+  const [message] = await renderReply('Result:\n![arch](arch.svg)\n![loss curve](plot.png)\n![x](/nope.png)\n![web](https://e.com/a.png)', {
     cwd: dir,
     maxParts: 4,
     maxUploadBytes: 1000,
   });
-  assert.equal(message!.files.length, 1);
-  assert.equal(message!.files[0]!.name, 'plot.png');
+  assert.deepEqual(message!.files.map((f) => f.name), ['arch.png', 'plot.png'], 'svg embeds are rasterized');
   assert.match(message!.content, /📎 loss curve/);
   assert.match(message!.content, /!\[x\]\(\/nope\.png\)/);
   assert.match(message!.content, /https:\/\/e\.com/);

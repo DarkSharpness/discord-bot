@@ -1,5 +1,6 @@
 import { realpath, stat } from 'node:fs/promises';
 import { basename, isAbsolute, resolve } from 'node:path';
+import { isSvg, svgToPng } from './images.ts';
 import { convertFileLinks, convertTables, splitMessage } from './markdown.ts';
 
 export interface OutFile {
@@ -48,7 +49,7 @@ export async function extractEmbeds(
       const path = await realpath(isAbsolute(local) ? local : resolve(cwd, local)).catch(() => null);
       const info = path ? await stat(path).catch(() => null) : null;
       if (!path || !info?.isFile() || info.size > maxBytes || !(await allow(path))) continue;
-      files.push({ attachment: path, name: basename(path) });
+      files.push((isSvg(path) && (await svgToPng(path))) || { attachment: path, name: basename(path) });
       parts[i] = parts[i]!.replace(match, `📎 ${alt?.trim() || basename(path)}`);
     }
   }

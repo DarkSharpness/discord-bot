@@ -12,6 +12,7 @@ await mkdir(join(work, 'docs'), { recursive: true });
 await mkdir(secret);
 await writeFile(join(secret, 'token'), 'TOKEN');
 await writeFile(join(work, 'plot.png'), 'png-bytes');
+await writeFile(join(work, 'chart.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><text y="15">图</text></svg>');
 await writeFile(join(work, 'main.py'), 'print("hi")\n');
 await writeFile(join(work, 'big.log'), 'line\n'.repeat(2000));
 await writeFile(join(work, 'blob.bin'), Buffer.from([1, 0, 2, 3]));
@@ -34,12 +35,20 @@ test('directory listing: folders first, sizes shown', async () => {
   const [m] = await viewPath(work, opts);
   assert.match(m!.content, /📁/);
   assert.ok(m!.content.indexOf('docs/') < m!.content.indexOf('main.py'));
+  assert.match(m!.content, /chart\.svg/);
   assert.match(m!.content, /main\.py {2}12 B/);
 });
 
 test('image is attached', async () => {
   const [m] = await viewPath(join(work, 'plot.png'), opts);
   assert.equal(m!.files[0]!.name, 'plot.png');
+});
+
+test('svg is previewed as png, with the original attached', async () => {
+  const [m] = await viewPath(join(work, 'chart.svg'), opts);
+  assert.deepEqual(m!.files.map((f) => f.name), ['chart.png', 'chart.svg']);
+  const png = m!.files[0]!.attachment as Buffer;
+  assert.equal(png.subarray(1, 4).toString(), 'PNG');
 });
 
 test('short code is shown inline with its language', async () => {
