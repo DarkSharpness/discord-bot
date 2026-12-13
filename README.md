@@ -1,5 +1,7 @@
 # discord-agent-relay
 
+Using the bot from Discord (Chinese): [docs/guide.md](docs/guide.md), or `/help` in Discord.
+
 Run coding agents (Claude Code, Codex) on your machine and drive them from Discord.
 
 - `/new dir:~/project` starts an agent **in a tmux session** and opens a **Discord thread** for it: one thread, one agent.
@@ -60,6 +62,7 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 | `/keys keys` | Send tmux keys, e.g. `Escape`, `C-c`, `Down Enter`. |
 | `/interrupt` | Press Escape (stop the current turn). |
 | `/kill` · `/restart` | Stop the agent (its conversation is kept), or resume it in a new tmux session. |
+| `/help` | Private guide card, one page per topic. |
 | `/ask question` · `/fork [name] [prompt]` | Side question answered by a fork, or a new agent forked from this conversation (see below). |
 | `/rename name` | Rename the agent; the thread title and tmux session follow. |
 | `/sudo peers` · `/sudo allow session` · `/sudo revoke session` | **Owner only** (`owners`). Which local Claude sessions (outside Discord) the agents of this server may message natively, by exact session id. |

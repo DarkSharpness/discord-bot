@@ -33,6 +33,7 @@ import { commandDefinitions } from './commands.ts';
 import { completePath, viewPath, withinRoots } from './files.ts';
 import { buttonId, CONTROL_KEYS, parseButtonId, terminalPanel } from './panels.ts';
 import { renderReply } from '../format/render.ts';
+import { helpCard, isHelpTopic, type HelpTopic } from './help.ts';
 import { Poster } from './poster.ts';
 import { Room, type RelayContext } from './room.ts';
 import { blockedCommand, NAME, stripBotMention, uniqueName } from './routing.ts';
@@ -207,6 +208,21 @@ export class Relay {
     }
   }
 
+  /** The /help card, headed by what lives in this channel. */
+  private help(topic: HelpTopic, i: { channelId: string | null; user: { id: string } }) {
+    const room = i.channelId ? this.rooms.get(i.channelId) : undefined;
+    const root = this.config.workspaceRoots[0] ?? '/path/to/project';
+    let status: string;
+    if (room) {
+      const { kind, model, cwd } = room.record.agent;
+      const state = { idle: '空闲', working: '工作中', stopped: '已停止（/restart 恢复）' }[room.state];
+      status = `-# 这个子区：**${room.name}** · ${[kind, model].filter(Boolean).join(' · ')} · ${state} · \`${cwd}\``;
+    } else {
+      status = `-# 这里还没有 agent。在频道里执行 \`/new dir:${root}/…\` 新建一个。`;
+    }
+    return helpCard(topic, { status, root, isOwner: this.isOwner(i.user.id), channelId: i.channelId ?? '0' });
+  }
+
   /** The bot was mentioned where no agent lives: explain how to start one (at most every 30 s per channel). */
   private async hintNoAgent(m: Message<true>): Promise<void> {
     if (Date.now() - (this.lastHint.get(m.channelId) ?? 0) < 30_000) return;
@@ -215,7 +231,7 @@ export class Relay {
     const content = m.channel.isThread()
       ? `There is no agent in this thread. Run \`/new dir:${root}/…\` here to start one in it.`
       : `There is no agent in this channel. Run \`/new dir:${root}/…\` to start one; it opens a thread, and you talk to the agent by mentioning me there.`;
-    await m.reply({ content, allowedMentions: { repliedUser: false } }).catch(() => {});
+    await m.reply({ content: `${content}\n-# New here? \`/help\` explains everything.`, allowedMentions: { repliedUser: false } }).catch(() => {});
   }
 
   /** Save a message's attachments locally so the agent can read them. */
@@ -297,6 +313,8 @@ export class Relay {
         await room.session.kill();
         return void (await i.reply({ content: `Stopped ${room.name}. Its conversation is kept; /restart resumes it.`, flags: EPHEMERAL }));
       }
+      case 'help':
+        return void (await i.reply({ ...this.help('start', i), flags: EPHEMERAL }));
       case 'sudo':
         return this.cmdSudo(i);
       case 'ask':
@@ -425,7 +443,7 @@ export class Relay {
       : o.forkedFrom
         ? `\n-# 🔀 Forked from **${o.forkedFrom.name}** (<#${o.forkedFrom.id}>): it knows that conversation up to now; the original is not affected.`
         : '';
-    await room.notice(`${this.startedLine(room)}${by}\nMention me in this thread to talk to it.`);
+    await room.notice(`${this.startedLine(room)}${by}\nMention me in this thread to talk to it. New here? \`/help\``);
     if (o.spawnedBy && o.prompt) {
       await room.post({ content: `-# 📋 Task from **${o.spawnedBy.name}**\n${o.prompt}`.slice(0, 2000) }, { name: `📨 ${o.spawnedBy.name}` });
       void room.afterStart(agentMessage(o.spawnedBy.name, o.prompt));
@@ -647,6 +665,10 @@ export class Relay {
   private async button(i: ButtonInteraction): Promise<void> {
     const parsed = parseButtonId(i.customId);
     if (!parsed) return;
+    if (parsed.action === 'help') {
+      const topic = isHelpTopic(parsed.arg) && (parsed.arg !== 'sudo' || this.isOwner(i.user.id)) ? parsed.arg : 'start';
+      return void (await i.update(this.help(topic, i)));
+    }
     const room = this.rooms.get(parsed.channelId);
     // The id names a room; never act on one that belongs to a different server.
     if (!room || room.record.guildId !== i.guildId) throw new UserError('This thread no longer has an agent.');
