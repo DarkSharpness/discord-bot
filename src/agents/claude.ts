@@ -30,6 +30,7 @@ export const claude: AgentAdapter = {
   modes: ['default', 'acceptEdits', 'auto', 'plan', 'bypassPermissions'],
   systemPrompt: true,
   attentionHook: true,
+  inputQueue: true,
 
   launch({ record, resume, hookCommand, guardCommand, stateDir, instructions, mcp }: LaunchRequest): LaunchSpec {
     const hook = [{ hooks: [{ type: 'command', command: hookCommand, timeout: 10 }] }];
@@ -75,6 +76,9 @@ export const claude: AgentAdapter = {
 
   parseTranscript(record): TranscriptItem[] {
     const o = record as Json;
+    if (o?.type === 'queue-operation' && ['enqueue', 'dequeue', 'remove', 'popAll'].includes(o.operation)) {
+      return [{ type: 'queue', op: o.operation, text: typeof o.content === 'string' ? o.content : '' }];
+    }
     if ((o?.type !== 'user' && o?.type !== 'assistant') || o.isSidechain || o.isCompactSummary) return [];
     // A native cross-session message from another Claude (SendMessage) is a meta record marked as from a peer.
     if (o.isMeta && o.origin?.kind === 'peer') return [{ type: 'received', from: String(o.origin.name ?? 'another session'), text: String(o.origin.body ?? '') }];

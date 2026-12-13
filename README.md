@@ -95,6 +95,16 @@ Delivery rules:
 - After `maxAgentTurns` agent messages in a row without a human speaking in that thread, delivery pauses until someone says something there.
 - Agents can only reach agents of the **same Discord server**.
 
+### Message status
+
+Reactions on your message follow it through the agent's input:
+
+- ⏳ waiting: the agent is busy and the message is in its input queue (or, for agent messages, in the relay inbox)
+- 👀 read: the agent took it, at the next step of the running turn or as the next turn
+- ✅ the turn that read it has ended
+
+**Recall:** delete your message while it shows ⏳ and the relay takes it back out of the agent's queue (as ↑ does in the terminal). If the agent read it first, it counts as sent and the relay says so.
+
 ### Spawning peer agents
 
 `spawn_agent(name, dir, task, model?)` starts a **peer** agent: its own thread next to the caller's, the same as `/new`, with the task as its first message (from the caller, so it answers with `send_message`). It is for agents a person wants to follow and talk to; helpers an agent directs itself stay its own subagents and are not shown.

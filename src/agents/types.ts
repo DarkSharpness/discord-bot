@@ -6,6 +6,8 @@ export type TranscriptItem =
   | { type: 'tool'; summary: string }
   /** The agent messaged another agent natively (e.g. Claude's SendMessage to a subagent or session). */
   | { type: 'sent'; id: string; to: string; text: string }
+  /** The CLI's own input queue: a message typed while busy is enqueued, then taken (dequeue/remove) or pulled back (popAll). */
+  | { type: 'queue'; op: 'enqueue' | 'dequeue' | 'remove' | 'popAll'; text: string }
   /** Outcome of a tool call (only native sends are followed up). */
   | { type: 'tool-result'; id: string; error: boolean; text: string }
   /** A message from another agent arrived natively (e.g. a Claude cross-session message). */
@@ -79,6 +81,8 @@ export interface AgentAdapter {
   readonly systemPrompt: boolean;
   /** True if the agent reports permission prompts by hook; otherwise the relay watches the screen. */
   readonly attentionHook: boolean;
+  /** The transcript records the input queue ('queue' items), and ↑ pulls queued messages back. */
+  readonly inputQueue?: boolean;
 
   launch(request: LaunchRequest): LaunchSpec;
   parseHook(payload: unknown): HookSignal | null;

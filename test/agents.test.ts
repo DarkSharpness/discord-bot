@@ -85,6 +85,10 @@ test('claude transcript records', () => {
   assert.deepEqual(claude.parseTranscript({ type: 'user', isMeta: true, message: { content: 'meta' } }), []);
   assert.deepEqual(claude.parseTranscript({ type: 'api-request-blob', message: { content: [{ type: 'text', text: 'x' }] } }), []);
   assert.deepEqual(claude.parseTranscript({ ...assistant, isSidechain: true }), []);
+  // The input queue, as Claude records it.
+  assert.deepEqual(claude.parseTranscript({ type: 'queue-operation', operation: 'enqueue', content: 'hi' }), [{ type: 'queue', op: 'enqueue', text: 'hi' }]);
+  assert.deepEqual(claude.parseTranscript({ type: 'queue-operation', operation: 'dequeue' }), [{ type: 'queue', op: 'dequeue', text: '' }]);
+  assert.deepEqual(claude.parseTranscript({ type: 'queue-operation', operation: 'other' }), []);
   // Native agent messaging: SendMessage calls and cross-session messages received.
   const send = { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'SendMessage', input: { to: 'worker [3fa9c1]', message: 'go', summary: 's' } }] } };
   const sendWithId = { ...send, message: { content: [{ ...send.message.content[0], id: 'tu1' }] } };

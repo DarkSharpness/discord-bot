@@ -87,6 +87,7 @@ export class Relay {
       for (const guild of client.guilds.cache.values()) await this.registerCommands(guild);
     });
     this.client.on(Events.GuildCreate, (guild) => void this.registerCommands(guild));
+    this.client.on(Events.MessageDelete, (m) => void this.rooms.get(m.channelId)?.recall(m.id).catch((e) => this.ctx.log(`recall: ${e.message}`)));
     this.client.on(Events.MessageCreate, (m) => void this.onMessage(m).catch((e) => this.ctx.log(`message: ${e.message}`)));
     this.client.on(Events.InteractionCreate, (i) => void this.onInteraction(i));
     this.housekeeping = setInterval(() => void this.housekeep(), HOUSEKEEPING_MS);

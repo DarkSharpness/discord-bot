@@ -26,6 +26,11 @@ export interface AgentSink {
   /** The agent called the relay's send_message. */
   outgoing(entry: OutboxEntry | ControlEntry): Promise<void>;
   /** The agent messaged another agent natively, or received such a message. */
+  /**
+   * What became of a typed message: waiting in the input queue, started a new
+   * turn, or absorbed into the running turn.
+   */
+  inputState(text: string, state: 'queued' | 'started' | 'absorbed'): void;
   /** `blocked` is the reason when the send was refused (e.g. by the guard hook). */
   nativeSent(to: string, text: string, blocked?: string): Promise<void>;
   nativeReceived(from: string, text: string): Promise<void>;
@@ -53,7 +58,7 @@ const GUARD_SCRIPT = fileURLToPath(new URL('./hooks/guard.ts', import.meta.url))
 export const MCP_TOOLS = ['list_agents', 'send_message', 'spawn_agent', 'stop_agent'];
 const POLL_MS = 700;
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
-const normalize = (s: string) => s.replace(/\s+/g, ' ').trim();
+export const normalize = (s: string) => s.replace(/\s+/g, ' ').trim();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function resolveCommand(command: string): Promise<string> {
@@ -195,8 +200,54 @@ export class AgentSession {
     await tmux.sendKeys(this.record.tmux, ...keys);
   }
 
+  /** Serializes typing into the terminal (send, recall). */
+  private typing: Promise<unknown> = Promise.resolve();
+  /** Waiting for the queued messages ↑ pulled back (popAll). */
+  private popWaiter: ((texts: string[]) => void) | undefined;
+  private popped: string[] = [];
+
+  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.typing.then(fn, fn);
+    this.typing = run.catch(() => {});
+    return run;
+  }
+
+  /**
+   * Take a queued message back, as ↑ does in the terminal: pull the queue into
+   * the input, clear it, and queue the rest again. False if the agent already
+   * took the message.
+   */
+  recall(text: string): Promise<boolean> {
+    return this.exclusive(async () => {
+      if (!this.adapter.inputQueue || !(await this.alive())) return false;
+      const popped = new Promise<string[]>((resolve) => (this.popWaiter = resolve));
+      await tmux.sendKeys(this.record.tmux, 'Up');
+      const texts = await Promise.race([popped, sleep(3000).then(() => null)]);
+      this.popWaiter = undefined;
+      if (!texts) {
+        // Nothing was queued, so ↑ showed input history: go back to the empty draft.
+        await tmux.sendKeys(this.record.tmux, 'Down');
+        return false;
+      }
+      await tmux.sendKeys(this.record.tmux, '-N', String(texts.join('\n').length + 8), 'BSpace');
+      await sleep(300);
+      const target = normalize(text);
+      const at = texts.findIndex((t) => normalize(t) === target);
+      for (const [i, t] of texts.entries()) {
+        if (i === at) continue;
+        this.sent.push(normalize(t));
+        await tmux.paste(this.record.tmux, t);
+      }
+      return at >= 0;
+    });
+  }
+
   /** Type a message into the agent's input and submit it. */
-  async send(text: string): Promise<void> {
+  send(text: string): Promise<void> {
+    return this.exclusive(() => this.type(text));
+  }
+
+  private async type(text: string): Promise<void> {
     if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) throw new UserError('Message contains terminal control characters.');
     if (!(await this.alive())) throw new UserError(`@${this.record.handle} is not running. Use /restart to resume it.`);
     if (findMenu(await this.screen())) {
@@ -365,6 +416,10 @@ export class AgentSession {
       for (const record of records) {
         for (const item of this.adapter.parseTranscript(record)) await this.onItem(item);
       }
+      if (this.popped.length) {
+        this.popWaiter?.(this.popped);
+        this.popped = [];
+      }
       r.transcriptOffset = offset;
       await this.ctx.save();
     }
@@ -397,10 +452,17 @@ export class AgentSession {
         return this.sink.error(item.text);
       case 'prompt': {
         const i = this.sent.indexOf(normalize(item.text));
-        if (i >= 0) this.sent.splice(i, 1);
-        else await this.sink.terminalPrompt(item.text);
+        if (i >= 0) {
+          this.sent.splice(i, 1);
+          this.sink.inputState(item.text, 'started');
+        } else await this.sink.terminalPrompt(item.text);
         return;
       }
+      case 'queue':
+        if (item.op === 'enqueue') this.sink.inputState(item.text, 'queued');
+        else if (item.op === 'remove') this.sink.inputState(item.text, 'absorbed'); // read mid-turn
+        else if (item.op === 'popAll') this.popped.push(item.text);
+        return;
       case 'question':
         await sleep(800);
         return this.reportAttention(`@${this.record.handle} is asking a question`);

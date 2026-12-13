@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Client, Message, SendableChannels } from 'discord.js';
-import { AgentSession, UserError, type AgentSink } from '../agent-session.ts';
+import { AgentSession, normalize, UserError, type AgentSink } from '../agent-session.ts';
 import { adapterFor } from '../agents/index.ts';
 import type { Config } from '../config.ts';
 import { renderReply } from '../format/render.ts';
@@ -41,7 +41,19 @@ interface Activity {
   timer?: NodeJS.Timeout;
 }
 
-/** Reactions: queued in the inbox → typed into the agent → its turn ended. */
+/**
+ * A message typed into the agent, followed until its turn ends. `waiting`: in
+ * the agent's input queue (or the relay inbox); `working`: the agent read it.
+ */
+interface Tracked {
+  message: Message;
+  text: string;
+  state: 'waiting' | 'working';
+  /** The transcript showed the agent reading it. */
+  read: boolean;
+}
+
+/** Reactions: waiting (relay inbox or the agent's input queue) → read by the agent → its turn ended. */
 const QUEUED = '⏳';
 const WORKING = '👀';
 const DONE = '✅';
@@ -62,7 +74,7 @@ export class Room {
   private typing: NodeJS.Timeout | undefined;
   private typingSince = 0;
   /** Messages typed into the agent whose turn has not ended yet. */
-  private inFlight: Message[] = [];
+  private inFlight: Tracked[] = [];
   private draining = false;
   private pauseNoticed = false;
   /** A human asked something in the current turn: spawn_agent is allowed. */
@@ -201,33 +213,79 @@ export class Room {
   // ---- input ---------------------------------------------------------------------
 
   /**
-   * A human's message: typed in at once, like typing in the terminal (Claude
-   * folds it into a running turn). `message` shows 👀 until the turn ends, then ✅.
+   * A human's message: typed in at once, like typing in the terminal. While the
+   * agent is busy it waits in the agent's input queue (⏳) until read (👀): at
+   * the next step of the running turn, or as the next turn. ✅ when that turn ends.
    */
   async fromHuman(text: string, message?: Message): Promise<void> {
     this.lastSpeaker = message?.author.id ?? this.lastSpeaker;
     this.record.agentTurns = 0; // a human spoke: agent messages may flow again
     this.pauseNoticed = false;
+    const waits = !this.session.idle && !!adapterFor(this.record.agent.kind).inputQueue;
     await this.session.send(text);
     this.humanTurn = true;
-    if (message) await this.track(message);
+    if (message) await this.track(message, text, waits ? 'waiting' : 'working');
     void this.drain();
   }
 
-  private async track(message: Message): Promise<void> {
-    this.inFlight.push(message);
-    await message.reactions.cache.get(QUEUED)?.users.remove(this.ctx.client.user?.id).catch(() => {});
-    await message.react(WORKING).catch(() => {});
+  private async track(message: Message, text: string, state: Tracked['state']): Promise<void> {
+    this.inFlight.push({ message, text, state, read: false });
+    await this.react(message, state === 'waiting' ? QUEUED : WORKING);
+  }
+
+  /** Show one status reaction of the bot's on `message`. */
+  private async react(message: Message, emoji: string): Promise<void> {
+    const me = this.ctx.client.user?.id;
+    for (const other of [QUEUED, WORKING, DONE]) {
+      if (other !== emoji) await message.reactions.cache.get(other)?.users.remove(me).catch(() => {});
+    }
+    await message.react(emoji).catch(() => {});
+  }
+
+  /** The agent's input queue moved: update the message it concerns. */
+  private async inputState(text: string, state: 'queued' | 'started' | 'absorbed'): Promise<void> {
+    const key = normalize(text);
+    const item = this.inFlight.find((t) => normalize(t.text) === key && !t.read);
+    if (state === 'started') {
+      // A new turn: whatever an earlier turn read is done.
+      const finished = this.inFlight.filter((t) => t.read && t.state === 'working');
+      this.inFlight = this.inFlight.filter((t) => !finished.includes(t));
+      for (const t of finished) await this.react(t.message, DONE);
+    }
+    if (!item) return;
+    if (state === 'queued') {
+      if (item.state === 'working') await this.react(item.message, QUEUED);
+      item.state = 'waiting';
+      return;
+    }
+    item.read = true;
+    if (item.state === 'waiting') await this.react(item.message, WORKING);
+    item.state = 'working';
   }
 
   /** The turn ended (done) or the agent stopped: settle the messages it was working on. */
   private async settle(done: boolean): Promise<void> {
-    const messages = this.inFlight;
-    this.inFlight = [];
-    for (const message of messages) {
-      await message.reactions.cache.get(WORKING)?.users.remove(this.ctx.client.user?.id).catch(() => {});
-      if (done) await message.react(DONE).catch(() => {});
+    const settled = done ? this.inFlight.filter((t) => t.state === 'working') : this.inFlight;
+    this.inFlight = this.inFlight.filter((t) => !settled.includes(t));
+    const me = this.ctx.client.user?.id;
+    for (const { message } of settled) {
+      if (done) await this.react(message, DONE);
+      else for (const e of [QUEUED, WORKING]) await message.reactions.cache.get(e)?.users.remove(me).catch(() => {});
     }
+  }
+
+  /**
+   * The human deleted their message: if it is still waiting in the agent's
+   * input queue, take it back. If the agent already read it, it stays sent.
+   */
+  async recall(messageId: string): Promise<void> {
+    const item = this.inFlight.find((t) => t.message.id === messageId);
+    if (!item) return;
+    this.inFlight = this.inFlight.filter((t) => t !== item);
+    if (item.state !== 'waiting') return;
+    const recalled = await this.session.recall(item.text).catch(() => false);
+    const quoted = item.text.slice(0, 200).split('\n').map((l) => `> ${l}`).join('\n');
+    await this.notice(recalled ? `-# ↩️ Recalled before ${this.name} read it:\n${quoted}` : `-# ${this.name} had already read the deleted message, so it was not recalled:\n${quoted}`);
   }
 
   /** A message from another agent: shown here at once, typed in when the agent is idle. */
@@ -278,7 +336,7 @@ export class Room {
       this.record.agentTurns++;
       await this.ctx.store.save();
       const notice = item.noticeId ? await (await this.channel()).messages.fetch(item.noticeId).catch(() => null) : null;
-      if (notice) await this.track(notice);
+      if (notice) await this.track(notice, agentMessage(item.from, item.text, file), 'working');
     } finally {
       this.draining = false;
     }
@@ -329,6 +387,7 @@ export class Room {
         await this.notice(`-# 🚫 ${this.name} → ${targetName(to)}: native SendMessage refused — ${blocked.slice(0, 300)}`);
       },
       nativeReceived: (from, text) => this.nativeMessage('received', from, text),
+      inputState: (text, state) => void this.inputState(text, state),
     };
   }
 
