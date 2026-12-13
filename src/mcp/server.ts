@@ -11,6 +11,8 @@ import { createInterface } from 'node:readline';
 export interface DirectoryEntry {
   id: string;
   name: string;
+  /** Claude session id, for the native SendMessage guard. */
+  sessionId?: string;
   kind: string;
   cwd: string;
   status: 'idle' | 'working' | 'stopped';
@@ -21,7 +23,8 @@ export interface OutboxEntry {
   id: string;
   to: string;
   toId: string;
-  text: string;
+  message: string;
+  summary?: string;
   at: number;
 }
 
@@ -38,14 +41,15 @@ const TOOLS = [
     description:
       'Send a message to another agent. Delivery is asynchronous: it waits in their inbox until they finish their current turn, ' +
       'and this call returns at once. A reply, if they send one, arrives later as a new message from them. ' +
-      'Write a self-contained message: they do not see your conversation.',
+      'Write a self-contained message: they do not see your conversation. Same arguments as the native SendMessage.',
     inputSchema: {
       type: 'object',
       properties: {
         to: { type: 'string', description: 'Agent name, as list_agents shows it' },
-        text: { type: 'string', description: 'The message' },
+        message: { type: 'string', description: 'The message' },
+        summary: { type: 'string', description: 'A few words describing it (optional)' },
       },
-      required: ['to', 'text'],
+      required: ['to', 'message'],
       additionalProperties: false,
     },
   },
@@ -68,11 +72,12 @@ function call(name: string, args: Record<string, unknown>): string {
   }
   if (name === 'send_message') {
     const to = String(args.to ?? '').replace(/^@/, '').trim();
-    const text = String(args.text ?? '').trim();
-    if (!text) throw new Error('text is empty');
+    const message = String(args.message ?? '').trim();
+    if (!message) throw new Error('message is empty');
+    const summary = typeof args.summary === 'string' && args.summary.trim() ? args.summary.trim() : undefined;
     const target = others().find((a) => a.name.toLowerCase() === to.toLowerCase());
     if (!target) throw new Error(`No agent named "${to}". Known: ${others().map((a) => a.name).join(', ') || '(none)'}`);
-    const entry: OutboxEntry = { id: randomUUID(), to: target.name, toId: target.id, text, at: Date.now() };
+    const entry: OutboxEntry = { id: randomUUID(), to: target.name, toId: target.id, message, summary, at: Date.now() };
     appendFileSync(RELAY_OUTBOX, JSON.stringify(entry) + '\n', { mode: 0o600 });
     const when = target.status === 'idle' ? 'it will be delivered right away' : `${target.name} is ${target.status}; it is queued until they are free`;
     return `Sent to ${target.name}: ${when}. Any reply arrives later as a new message.`;

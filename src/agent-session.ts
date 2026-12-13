@@ -23,8 +23,12 @@ export interface AgentSink {
   attention(reason: string, menu: MenuOption[] | null, screen: string): Promise<void>;
   sessionChanged(source: string): Promise<void>;
   exited(): Promise<void>;
-  /** The agent called send_message. */
+  /** The agent called the relay's send_message. */
   outgoing(message: OutboxEntry): Promise<void>;
+  /** The agent messaged another agent natively, or received such a message. */
+  /** `blocked` is the reason when the send was refused (e.g. by the guard hook). */
+  nativeSent(to: string, text: string, blocked?: string): Promise<void>;
+  nativeReceived(from: string, text: string): Promise<void>;
 }
 
 export interface SessionContext {
@@ -45,6 +49,7 @@ export class UserError extends Error {}
 
 const HOOK_SCRIPT = fileURLToPath(new URL('./hooks/hook.ts', import.meta.url));
 const MCP_SCRIPT = fileURLToPath(new URL('./mcp/server.ts', import.meta.url));
+const GUARD_SCRIPT = fileURLToPath(new URL('./hooks/guard.ts', import.meta.url));
 export const MCP_TOOLS = ['list_agents', 'send_message'];
 const POLL_MS = 700;
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
@@ -73,6 +78,8 @@ export class AgentSession {
   private lastDiscover = 0;
   private lastMenuCheck = 0;
   private reportedMenu: string | null = null;
+  /** Native sends awaiting their tool result. */
+  private readonly pendingSends = new Map<string, { to: string; text: string }>();
   /** Reported a dialog and not yet seen the agent continue. */
   private awaitingAnswer = false;
   /** A turn-end is applied a moment late: agents may flush the final text after signalling it. */
@@ -117,6 +124,7 @@ export class AgentSession {
       resume,
       stateDir: this.stateDir,
       hookCommand: [process.execPath, HOOK_SCRIPT, this.eventsFile].map(quote).join(' '),
+      guardCommand: [process.execPath, GUARD_SCRIPT, this.ctx.directoryFile].map(quote).join(' '),
       instructions: this.ctx.instructions,
       mcp: {
         name: 'relay',
@@ -361,6 +369,18 @@ export class AgentSession {
         return this.sink.text(item.text);
       case 'tool':
         return this.sink.tool(item.summary);
+      case 'sent':
+        // Shown once its result says whether it went through.
+        this.pendingSends.set(item.id, item);
+        return;
+      case 'tool-result': {
+        const send = this.pendingSends.get(item.id);
+        if (!send) return;
+        this.pendingSends.delete(item.id);
+        return this.sink.nativeSent(send.to, send.text, item.error ? item.text || 'refused' : undefined);
+      }
+      case 'received':
+        return this.sink.nativeReceived(item.from, item.text);
       case 'error':
         return this.sink.error(item.text);
       case 'prompt': {

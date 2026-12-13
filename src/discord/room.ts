@@ -6,7 +6,8 @@ import { AgentSession, UserError, type AgentSink } from '../agent-session.ts';
 import { adapterFor } from '../agents/index.ts';
 import type { Config } from '../config.ts';
 import { renderReply } from '../format/render.ts';
-import { agentMessage, relayInstructions } from '../instructions.ts';
+import { AGENT_MESSAGE_PREFIX, agentMessage, relayInstructions } from '../instructions.ts';
+import { targetName } from '../claude-registry.ts';
 import type { OutboxEntry } from '../mcp/server.ts';
 import type { InboxMessage, RoomRecord, Store } from '../store.ts';
 import { withinRoots } from './files.ts';
@@ -24,6 +25,8 @@ export interface RelayContext {
   directoryFile(guildId: string): string;
   /** Deliver a send_message from one agent to another agent of the same server. */
   routeAgentMessage(from: Room, entry: OutboxEntry, sourceUrl: string): Promise<void>;
+  /** Whether `name` is a relay agent of the server (rather than a subagent or a local session). */
+  isAgent(guildId: string, name: string): boolean;
 }
 
 /** Tool lines shown as one message that is edited as it grows. */
@@ -221,11 +224,11 @@ export class Room {
   /** A message from another agent: shown here at once, typed in when the agent is idle. */
   async receive(entry: OutboxEntry, from: string, fromId: string, sourceUrl: string): Promise<void> {
     const header = `-# 📨 from **${from}** · [source](${sourceUrl})`;
-    const [first, ...rest] = await this.render(entry.text);
+    const [first, ...rest] = await this.render(entry.message);
     const notice = await this.post({ ...first, content: `${header}\n${first?.content ?? ''}`.slice(0, 2000), files: first?.files }, { name: `📨 ${from}` });
     for (const part of rest) await this.post(part, { name: `📨 ${from}` });
     await notice.react(QUEUED).catch(() => {});
-    const item: InboxMessage = { id: entry.id, from, fromId, text: entry.text, at: entry.at, sourceUrl, noticeId: notice.id };
+    const item: InboxMessage = { id: entry.id, from, fromId, text: entry.message, at: entry.at, sourceUrl, noticeId: notice.id };
     this.record.agent.inbox.push(item);
     await this.ctx.store.save();
     if (this.record.agent.status !== 'running') {
@@ -279,7 +282,7 @@ export class Room {
       text: (text) => this.agentText(text),
       tool: async (summary) => this.agentTool(summary),
       terminalPrompt: async (text) => {
-        if (text.startsWith('[Message from agent ')) return; // our own delivery, already shown as 📨
+        if (text.startsWith(AGENT_MESSAGE_PREFIX)) return; // our own delivery, already shown as 📨
         const quoted = text.slice(0, 1500).split('\n').map((l) => `> ${l}`).join('\n');
         await this.notice(`-# 🖥️ typed in ${this.name}'s terminal\n${quoted}`);
       },
@@ -305,6 +308,11 @@ export class Room {
         await this.notice(`⏹️ **${this.name}** stopped.`, { components: [restartButton(this.id, this.name)] });
       },
       outgoing: (entry) => this.agentSent(entry),
+      nativeSent: async (to, text, blocked) => {
+        if (!blocked) return this.nativeMessage('sent', targetName(to), text);
+        await this.notice(`-# 🚫 ${this.name} → ${targetName(to)}: native SendMessage refused — ${blocked.slice(0, 300)}`);
+      },
+      nativeReceived: (from, text) => this.nativeMessage('received', from, text),
     };
   }
 
@@ -316,11 +324,26 @@ export class Room {
   /** The agent called send_message: show it here, then hand it to the recipient. */
   private async agentSent(entry: OutboxEntry): Promise<void> {
     await this.closeActivity();
-    const [first, ...rest] = await this.render(entry.text);
+    const [first, ...rest] = await this.render(entry.message);
     const as = { name: `${this.name} → ${entry.to}` };
     const shown = await this.post({ ...first, content: `-# 📤 to **${entry.to}**\n${first?.content ?? ''}`.slice(0, 2000), files: first?.files }, as);
     for (const part of rest) await this.post(part, as);
     await this.ctx.routeAgentMessage(this, entry, shown.url).catch((e) => this.notice(`⚠️ Could not deliver to ${entry.to}: ${(e as Error).message}`));
+  }
+
+  /**
+   * Claude's own SendMessage, to a subagent, an agent of this server or an
+   * allowed local session (the guard hook blocks the rest). Delivery is
+   * Claude's; the relay only shows it, like its own send_message.
+   */
+  private async nativeMessage(direction: 'sent' | 'received', peer: string, text: string): Promise<void> {
+    await this.closeActivity();
+    const label = this.ctx.isAgent(this.record.guildId, peer) ? peer : `${peer} (local)`;
+    const header = direction === 'sent' ? `-# 📤 to **${label}** · native SendMessage` : `-# 📨 from **${label}** · native SendMessage`;
+    const as = { name: direction === 'sent' ? `${this.name} → ${peer}` : `📨 ${peer}` };
+    const [first, ...rest] = await this.render(text);
+    await this.post({ ...first, content: `${header}\n${first?.content ?? ''}`.slice(0, 2000), files: first?.files }, as);
+    for (const part of rest) await this.post(part, as);
   }
 
   private agentTool(summary: string): void {

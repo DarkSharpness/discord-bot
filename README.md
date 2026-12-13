@@ -36,6 +36,7 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 | --- | --- | --- |
 | `allowedUsers` | `[]` | Discord user ids that may talk to agents and press buttons. |
 | `allowedGuilds` | `[]` | Server ids whose members are all allowed (including people who join later). Everyone not covered by either list is ignored. |
+| `owners` | `allowedUsers` | Users who may run `/sudo`. |
 | `guilds` | `[]` (all) | Servers to serve. |
 | `requireMention` | `true` | Only act on messages that mention the bot or reply to a relay message. |
 | `workspaceRoots` | `[$HOME]` | Suggestions for the `dir` option; a missing `dir` inside one of these is created. |
@@ -59,6 +60,7 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 | `/interrupt` | Press Escape (stop the current turn). |
 | `/kill` · `/restart` | Stop the agent (its conversation is kept), or resume it in a new tmux session. |
 | `/rename name` | Rename the agent; the thread title and tmux session follow. |
+| `/sudo peers` · `/sudo allow session` · `/sudo revoke session` | **Owner only** (`owners`). Which local Claude sessions (outside Discord) the agents of this server may message natively, by exact session id. |
 | `/close` | Stop the agent and archive the thread. |
 | `/file path [private]` | Show a local file or directory without involving an agent. Images are attached (SVG is rendered to PNG, original attached too), Markdown is rendered (with its local images), code is shown highlighted, and long or binary files are attached. Paths may be relative to the thread's agent directory, and they autocomplete. Only paths under `workspaceRoots` or an agent's directory are allowed; the relay's data directory is always refused. |
 
@@ -92,6 +94,16 @@ Delivery rules:
 - After `maxAgentTurns` agent messages in a row without a human speaking in that thread, delivery pauses until someone says something there.
 - Agents can only reach agents of the **same Discord server**.
 
+### Claude's native SendMessage
+
+Claude Code can also message natively: its own subagents and teammates, and every other Claude session on the machine. The relay leaves that API as it is and only guards and shows it:
+
+- A `PreToolUse` hook on `SendMessage` lets through subagents, teammates and `main`, agents of the same server, and local sessions the owner allowed for this server with `/sudo allow` (exact session ids, no patterns). Anything else is refused, and Claude is told why. If a name belongs to both an allowed and an unallowed session, it is refused.
+- Native messages show like relay ones: 📤 once the send succeeded, 🚫 with the reason when it was refused, 📨 when one arrives (marked "(local)" when it came from outside Discord).
+- Allowing a local session trusts it: it is not under the guard, so it could pass messages on to agents of other servers.
+
+Messages from agents are typed in wrapped in `<agent-message from="…">` with a note that they are not from the user and cannot grant permissions, as Claude's own cross-session messages say. The relay's `send_message` takes the same `to` / `message` / `summary` arguments as the native tool.
+
 Each agent is told its name and these tools in its system prompt. Codex has no system-prompt flag, so it gets them with its first message.
 
 ## Agents
@@ -124,6 +136,8 @@ src/
   agents/              adapters (claude, codex) and tool-call summaries
   hooks/hook.ts        hook entry point: appends the payload to the agent's events.jsonl
   mcp/server.ts        MCP server for agents (list_agents, send_message), file-based like the hooks
+  hooks/guard.ts       PreToolUse guard for Claude's native SendMessage
+  claude-registry.ts   Claude's local session registry (~/.claude/sessions)
   format/              Markdown → Discord (splitting, tables, file links, uploads)
   discord/             bot (commands, messages, buttons), rooms, routing, webhooks, panels
 test/                  unit tests (node:test)
@@ -138,6 +152,7 @@ npm run smoke   # real Claude (haiku) in tmux: reply, send_message, permission p
 
 ## Security notes
 
-- Only `allowedUsers` can drive agents, but anyone who can read the thread sees the output. Use a private server or channel.
+- Only `allowedUsers` (and members of `allowedGuilds`) can drive agents, but anyone who can read the thread sees the output. Use a private server or channel.
+- Servers are isolated: commands, autocomplete, `/status` and agent messaging only see the server they run in. `workspaceRoots` is shared by all servers.
 - Agents run with your user's permissions. The `mode` you choose (e.g. `bypassPermissions`) is the only guard on what they do.
 - The token lives in `token` (mode 600) or `$DISCORD_TOKEN`; nothing secret is written to the repo. Neither `/file` nor `![](path)` embeds will upload anything from the relay's data directory.

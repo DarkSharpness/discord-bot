@@ -31,9 +31,10 @@ export const claude: AgentAdapter = {
   systemPrompt: true,
   attentionHook: true,
 
-  launch({ record, resume, hookCommand, stateDir, instructions, mcp }: LaunchRequest): LaunchSpec {
+  launch({ record, resume, hookCommand, guardCommand, stateDir, instructions, mcp }: LaunchRequest): LaunchSpec {
     const hook = [{ hooks: [{ type: 'command', command: hookCommand, timeout: 10 }] }];
-    const settings = { hooks: { SessionStart: hook, UserPromptSubmit: hook, Stop: hook, Notification: hook } };
+    const guard = [{ matcher: 'SendMessage', hooks: [{ type: 'command', command: guardCommand, timeout: 10 }] }];
+    const settings = { hooks: { SessionStart: hook, UserPromptSubmit: hook, Stop: hook, Notification: hook, PreToolUse: guard } };
     const settingsFile = join(stateDir, 'claude-settings.json');
     const mcpFile = join(stateDir, 'claude-mcp.json');
     const mcpConfig = { mcpServers: { [mcp.name]: { type: 'stdio', command: mcp.command, args: mcp.args, env: mcp.env } } };
@@ -74,12 +75,25 @@ export const claude: AgentAdapter = {
 
   parseTranscript(record): TranscriptItem[] {
     const o = record as Json;
-    if ((o?.type !== 'user' && o?.type !== 'assistant') || o.isSidechain || o.isMeta || o.isCompactSummary) return [];
+    if ((o?.type !== 'user' && o?.type !== 'assistant') || o.isSidechain || o.isCompactSummary) return [];
+    // A native cross-session message from another Claude (SendMessage) is a meta record marked as from a peer.
+    if (o.isMeta && o.origin?.kind === 'peer') return [{ type: 'received', from: String(o.origin.name ?? 'another session'), text: String(o.origin.body ?? '') }];
+    if (o.isMeta) return [];
     const content = o.message?.content;
     const cwd = o.cwd ?? '';
 
     if (o.type === 'user') {
       if (o.isVisibleInTranscriptOnly) return [];
+      if (Array.isArray(content) && content.some((b: Json) => b.type === 'tool_result')) {
+        return content
+          .filter((b: Json) => b.type === 'tool_result')
+          .map((b: Json) => ({
+            type: 'tool-result' as const,
+            id: String(b.tool_use_id),
+            error: b.is_error === true,
+            text: typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((c: Json) => c.text ?? '').join('\n') : '',
+          }));
+      }
       const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter((b: Json) => b.type === 'text').map((b: Json) => b.text).join('\n') : '';
       if (!text.trim() || SYNTHETIC_PROMPT.test(text)) return [];
       return [{ type: 'prompt', text: text.trim() }];
@@ -96,6 +110,10 @@ export const claude: AgentAdapter = {
         items.push({ type: 'text', text: block.text.trim() });
       } else if (block.type === 'tool_use') {
         if (block.name === 'AskUserQuestion') items.push({ type: 'question' });
+        else if (block.name === 'SendMessage') {
+          const input = block.input ?? {};
+          items.push({ type: 'sent', id: String(block.id), to: String(input.to ?? input.recipient ?? '?'), text: String(input.message ?? input.content ?? '') });
+        }
         else items.push({ type: 'tool', summary: summarizeTool(block.name, block.input, cwd) });
       }
     }

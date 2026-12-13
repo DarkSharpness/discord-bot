@@ -68,15 +68,15 @@ test('list_agents leaves out the caller', () =>
 
 test('send_message appends to the outbox; unknown names and self are errors', () =>
   withServer(async (rpc, { outbox }) => {
-    const ok = await rpc('tools/call', { name: 'send_message', arguments: { to: '@Reviewer', text: 'please review' } });
+    const ok = await rpc('tools/call', { name: 'send_message', arguments: { to: '@Reviewer', message: 'please review', summary: 'review' } });
     assert.equal(ok.result.isError, undefined);
     assert.match(ok.result.content[0].text, /delivered right away/);
-    const busy = await rpc('tools/call', { name: 'send_message', arguments: { to: 'codex', text: 'hi' } });
+    const busy = await rpc('tools/call', { name: 'send_message', arguments: { to: 'codex', message: 'hi' } });
     assert.match(busy.result.content[0].text, /queued/);
-    const self = await rpc('tools/call', { name: 'send_message', arguments: { to: 'claude', text: 'me?' } });
+    const self = await rpc('tools/call', { name: 'send_message', arguments: { to: 'claude', message: 'me?' } });
     assert.equal(self.result.isError, true);
-    const unknown = await rpc('tools/call', { name: 'send_message', arguments: { to: 'ghost', text: 'x' } });
+    const unknown = await rpc('tools/call', { name: 'send_message', arguments: { to: 'ghost', message: 'x' } });
     assert.match(unknown.result.content[0].text, /No agent named "ghost". Known: reviewer, codex/);
     const lines = (await readFile(outbox, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
-    assert.deepEqual(lines.map((l) => [l.to, l.toId, l.text]), [['reviewer', 'r1', 'please review'], ['codex', 'c1', 'hi']]);
+    assert.deepEqual(lines.map((l) => [l.to, l.toId, l.message, l.summary]), [['reviewer', 'r1', 'please review', 'review'], ['codex', 'c1', 'hi', undefined]]);
   }));

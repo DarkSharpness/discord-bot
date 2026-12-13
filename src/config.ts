@@ -20,6 +20,8 @@ export interface Config {
   allowedUsers: string[];
   /** Every (human) member of these guilds is allowed as well. */
   allowedGuilds: string[];
+  /** Users allowed to run /sudo commands (default: allowedUsers). */
+  owners: string[];
   /** Guild ids to serve; empty means every guild the bot has joined. */
   guilds: string[];
   /** Only react to messages that @mention the bot (or reply to a relay message). */
@@ -43,6 +45,7 @@ export interface Config {
 const DEFAULTS: Omit<Config, 'dataDir' | 'token'> = {
   allowedUsers: [],
   allowedGuilds: [],
+  owners: [],
   guilds: [],
   requireMention: true,
   workspaceRoots: [homedir()],
@@ -84,5 +87,6 @@ export async function loadConfig(dataDir = defaultDataDir()): Promise<Config> {
     token,
     allowedUsers: (raw.allowedUsers ?? []).map(String),
     allowedGuilds: (raw.allowedGuilds ?? []).map(String),
+    owners: (raw.owners ?? raw.allowedUsers ?? []).map(String),
   };
 }

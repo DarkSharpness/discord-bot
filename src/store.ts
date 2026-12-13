@@ -51,8 +51,19 @@ export interface RoomRecord {
   relayMessages: string[];
 }
 
+/** A local Claude session (outside Discord) that agents of one server may message natively. */
+export interface AllowedPeer {
+  sessionId: string;
+  /** Name and directory when it was allowed, for display. */
+  name: string;
+  cwd: string;
+  addedAt: number;
+}
+
 export interface State {
   rooms: Record<string, RoomRecord>;
+  /** Per server (guild id): local sessions allowed with /sudo allow. */
+  peers: Record<string, AllowedPeer[]>;
 }
 
 /** Bring state written by older versions up to date. */
@@ -82,7 +93,7 @@ function migrate(state: State): State {
 
 /** JSON file with atomic, serialized writes. Callers mutate `data` then call `save()`. */
 export class Store {
-  data: State = { rooms: {} };
+  data: State = { rooms: {}, peers: {} };
   private pending: Promise<void> = Promise.resolve();
   private readonly file: string;
 
@@ -94,6 +105,7 @@ export class Store {
     try {
       const data = JSON.parse(await readFile(this.file, 'utf8')) as State;
       data.rooms ??= {};
+      data.peers ??= {};
       this.data = migrate(data);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;

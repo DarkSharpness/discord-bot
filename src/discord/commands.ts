@@ -29,6 +29,22 @@ export function commandDefinitions(kinds: string[]) {
       .addStringOption((o) => o.setName('name').setDescription('New name, unique in this server').setRequired(true)),
     new SlashCommandBuilder().setName('close').setDescription('Stop the agent and archive its thread'),
     new SlashCommandBuilder()
+      .setName('sudo')
+      .setDescription('Owner-only settings for this server')
+      .addSubcommand((s) => s.setName('peers').setDescription('Local Claude sessions that agents of this server may message'))
+      .addSubcommand((s) =>
+        s
+          .setName('allow')
+          .setDescription('Let agents of this server message one local Claude session (exact session id)')
+          .addStringOption((o) => o.setName('session').setDescription('Session id').setRequired(true).setAutocomplete(true)),
+      )
+      .addSubcommand((s) =>
+        s
+          .setName('revoke')
+          .setDescription('Stop agents of this server from messaging a local session')
+          .addStringOption((o) => o.setName('session').setDescription('Session id').setRequired(true).setAutocomplete(true)),
+      ),
+    new SlashCommandBuilder()
       .setName('file')
       .setDescription('Show a local file or directory (images, Markdown, code)')
       .addStringOption((o) =>

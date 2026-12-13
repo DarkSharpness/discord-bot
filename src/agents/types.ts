@@ -4,6 +4,12 @@ import type { AgentRecord } from '../store.ts';
 export type TranscriptItem =
   | { type: 'text'; text: string }
   | { type: 'tool'; summary: string }
+  /** The agent messaged another agent natively (e.g. Claude's SendMessage to a subagent or session). */
+  | { type: 'sent'; id: string; to: string; text: string }
+  /** Outcome of a tool call (only native sends are followed up). */
+  | { type: 'tool-result'; id: string; error: boolean; text: string }
+  /** A message from another agent arrived natively (e.g. a Claude cross-session message). */
+  | { type: 'received'; from: string; text: string }
   /** A user prompt as recorded by the agent (may have been typed in the terminal). */
   | { type: 'prompt'; text: string }
   | { type: 'error'; text: string }
@@ -27,6 +33,8 @@ export interface LaunchRequest {
   resume?: string;
   /** Shell command that appends a hook payload (stdin) to this agent's event log. */
   hookCommand: string;
+  /** Shell command for a PreToolUse hook that keeps native agent messaging inside the server. */
+  guardCommand: string;
   /** Directory private to this agent, for generated settings files. */
   stateDir: string;
   /** Relay context for the agent's system prompt. */

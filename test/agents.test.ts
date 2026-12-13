@@ -23,7 +23,7 @@ const record: AgentRecord = {
 const mcp = { name: 'relay', command: 'node', args: ['mcp.ts'], env: { RELAY_OUTBOX: '/o' }, tools: ['list_agents', 'send_message'] };
 
 test('claude launch injects hooks, the relay MCP server and a session id', () => {
-  const spec = claude.launch({ record, hookCommand: "'node' 'hook.ts' 'ev'", stateDir: '/state', instructions: 'ctx', mcp });
+  const spec = claude.launch({ record, hookCommand: "'node' 'hook.ts' 'ev'", guardCommand: "'node' 'guard.ts' 'dir'", stateDir: '/state', instructions: 'ctx', mcp });
   assert.ok(spec.sessionId);
   const arg = (flag: string) => spec.argv[spec.argv.indexOf(flag) + 1];
   assert.equal(arg('--settings'), '/state/claude-settings.json');
@@ -37,7 +37,8 @@ test('claude launch injects hooks, the relay MCP server and a session id', () =>
   assert.deepEqual(spec.argv.slice(spec.argv.indexOf('--model'), spec.argv.indexOf('--model') + 2), ['--model', 'haiku']);
   const settings = JSON.parse(spec.files![0]!.content);
   assert.equal(settings.hooks.Stop[0].hooks[0].command, "'node' 'hook.ts' 'ev'");
-  const resumed = claude.launch({ record, resume: 'abc', hookCommand: 'h', stateDir: '/s', instructions: '', mcp });
+  assert.deepEqual(settings.hooks.PreToolUse, [{ matcher: 'SendMessage', hooks: [{ type: 'command', command: "'node' 'guard.ts' 'dir'", timeout: 10 }] }]);
+  const resumed = claude.launch({ record, resume: 'abc', hookCommand: 'h', guardCommand: 'g', stateDir: '/s', instructions: '', mcp });
   assert.ok(resumed.argv.includes('--resume') && !resumed.argv.includes('--session-id'));
 });
 
@@ -78,10 +79,20 @@ test('claude transcript records', () => {
   ]);
   assert.deepEqual(claude.parseTranscript({ type: 'user', message: { content: 'hi there' } }), [{ type: 'prompt', text: 'hi there' }]);
   assert.deepEqual(claude.parseTranscript({ type: 'user', message: { content: '<command-name>/clear</command-name>' } }), []);
-  assert.deepEqual(claude.parseTranscript({ type: 'user', message: { content: [{ type: 'tool_result', content: 'x' }] } }), []);
+  assert.deepEqual(claude.parseTranscript({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't0', content: 'x' }] } }), [
+    { type: 'tool-result', id: 't0', error: false, text: 'x' },
+  ]);
   assert.deepEqual(claude.parseTranscript({ type: 'user', isMeta: true, message: { content: 'meta' } }), []);
   assert.deepEqual(claude.parseTranscript({ type: 'api-request-blob', message: { content: [{ type: 'text', text: 'x' }] } }), []);
   assert.deepEqual(claude.parseTranscript({ ...assistant, isSidechain: true }), []);
+  // Native agent messaging: SendMessage calls and cross-session messages received.
+  const send = { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'SendMessage', input: { to: 'worker [3fa9c1]', message: 'go', summary: 's' } }] } };
+  const sendWithId = { ...send, message: { content: [{ ...send.message.content[0], id: 'tu1' }] } };
+  assert.deepEqual(claude.parseTranscript(sendWithId), [{ type: 'sent', id: 'tu1', to: 'worker [3fa9c1]', text: 'go' }]);
+  const refused = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', is_error: true, content: 'blocked by hook' }] } };
+  assert.deepEqual(claude.parseTranscript(refused), [{ type: 'tool-result', id: 'tu1', error: true, text: 'blocked by hook' }]);
+  const peer = { type: 'user', isMeta: true, origin: { kind: 'peer', name: 'relaytesta', body: 'hello from A' }, message: { content: 'Another Claude session sent a message: …' } };
+  assert.deepEqual(claude.parseTranscript(peer), [{ type: 'received', from: 'relaytesta', text: 'hello from A' }]);
 });
 
 test('codex rollout records', () => {
@@ -98,7 +109,7 @@ test('codex rollout records', () => {
     { type: 'tool', summary: 'exec_command · ls -la' },
   ]);
   assert.deepEqual(codex.parseTranscript({ type: 'event_msg', payload: { type: 'task_complete' } }), [{ type: 'turn-end' }]);
-  const launch = codex.launch({ record: { ...record, mode: 'never' }, resume: 'id1', hookCommand: '', stateDir: '', instructions: '', mcp });
+  const launch = codex.launch({ record: { ...record, mode: 'never' }, resume: 'id1', hookCommand: '', guardCommand: '', stateDir: '', instructions: '', mcp });
   assert.deepEqual(launch.argv.slice(0, 2), ['resume', 'id1']);
   assert.ok(launch.argv.includes('mcp_servers.relay.command="node"'));
   assert.ok(launch.argv.includes('mcp_servers.relay.env={ RELAY_OUTBOX = "/o" }'));

@@ -20,6 +20,7 @@ import { UserError } from '../agent-session.ts';
 import { adapterFor, adapters } from '../agents/index.ts';
 import type { Config } from '../config.ts';
 import type { DirectoryEntry, OutboxEntry } from '../mcp/server.ts';
+import { localSessions } from '../claude-registry.ts';
 import { findMenu } from '../screen.ts';
 import { Store } from '../store.ts';
 import * as tmux from '../tmux.ts';
@@ -64,6 +65,7 @@ export class Relay {
       claimedTranscripts: () => new Set([...this.rooms.values()].map((r) => r.record.agent.transcript).filter((t): t is string => !!t)),
       directoryFile: (guildId) => join(config.dataDir, 'directory', `${guildId}.json`),
       routeAgentMessage: (from, entry, sourceUrl) => this.routeAgentMessage(from, entry, sourceUrl),
+      isAgent: (guildId, name) => this.roomsIn(guildId).some((r) => r.name.toLowerCase() === name.toLowerCase()),
     };
   }
 
@@ -117,19 +119,25 @@ export class Relay {
     }
   }
 
-  /** Refresh each server's agent directory (read by list_agents) and retry queued agent messages. */
+  /**
+   * Refresh each server's agent directory and retry queued agent messages.
+   * The directory is read by list_agents and by the native SendMessage guard,
+   * which also takes the server's allowed local sessions from it.
+   */
   private async housekeep(): Promise<void> {
-    const guilds = new Set([...this.rooms.values()].map((r) => r.record.guildId));
+    const guilds = new Set([...[...this.rooms.values()].map((r) => r.record.guildId), ...Object.keys(this.store.data.peers)]);
     for (const guildId of guilds) {
       const agents: DirectoryEntry[] = this.roomsIn(guildId).map((r) => ({
         id: r.record.agent.id,
         name: r.name,
+        sessionId: r.record.agent.sessionId,
         kind: r.record.agent.kind,
         cwd: r.record.agent.cwd,
         status: r.state,
         queued: r.record.agent.inbox.length,
       }));
-      const body = JSON.stringify({ agents }, null, 1);
+      const peers = (this.store.data.peers[guildId] ?? []).map(({ sessionId, name }) => ({ sessionId, name }));
+      const body = JSON.stringify({ agents, peers }, null, 1);
       if (this.directories.get(guildId) === body) continue;
       const file = this.ctx.directoryFile(guildId);
       await mkdir(dirname(file), { recursive: true, mode: 0o700 });
@@ -279,6 +287,8 @@ export class Relay {
         await room.session.kill();
         return void (await i.reply({ content: `Stopped ${room.name}. Its conversation is kept; /restart resumes it.`, flags: EPHEMERAL }));
       }
+      case 'sudo':
+        return this.cmdSudo(i);
       case 'rename':
         return this.cmdRename(i, opt('name')!);
       case 'file':
@@ -382,6 +392,47 @@ export class Relay {
     // Discord allows two thread renames per ten minutes; the agent is renamed regardless.
     const renamed = channel?.isThread() ? await channel.setName(name).then(() => true, () => false) : true;
     await i.reply(`Renamed **${old}** → **${name}**.${renamed ? '' : ' (Discord rate-limited the thread title; it keeps the old title for now.)'}`);
+  }
+
+  private isOwner(userId: string): boolean {
+    return this.config.owners.includes(userId);
+  }
+
+  /** Claude session ids of every relay agent (all servers): never offered as local peers. */
+  private agentSessionIds(): Set<string> {
+    return new Set([...this.rooms.values()].map((r) => r.record.agent.sessionId).filter((s): s is string => !!s));
+  }
+
+  /** /sudo: owner-only. Manage which local Claude sessions this server's agents may message natively. */
+  private async cmdSudo(i: ChatInputCommandInteraction): Promise<void> {
+    if (!this.isOwner(i.user.id)) throw new UserError('/sudo is limited to the relay owner.');
+    if (!i.guildId) throw new UserError('Use /sudo in a server.');
+    const peers = (this.store.data.peers[i.guildId] ??= []);
+    const sub = i.options.getSubcommand();
+    const live = new Map(localSessions().map((s) => [s.sessionId, s]));
+    if (sub === 'peers') {
+      const lines = peers.map((p) => {
+        const now = live.get(p.sessionId);
+        return `• **${now?.name ?? p.name}** · \`${p.cwd}\` · \`${p.sessionId}\`${now ? '' : ' · *not running*'}`;
+      });
+      const content = lines.length
+        ? `Local sessions agents of this server may message:\n${lines.join('\n')}`
+        : 'Agents of this server may not message any local session. Use `/sudo allow` to add one.';
+      return void (await i.reply({ content, flags: EPHEMERAL }));
+    }
+    const sessionId = i.options.getString('session', true).trim();
+    if (sub === 'allow') {
+      const session = live.get(sessionId);
+      if (!session) throw new UserError(`No running Claude session has the id \`${sessionId}\`. Pick one from the list.`);
+      if (this.agentSessionIds().has(sessionId)) throw new UserError(`\`${session.name}\` is a relay agent; agents only reach agents of their own server.`);
+      if (!peers.some((p) => p.sessionId === sessionId)) peers.push({ sessionId, name: session.name, cwd: session.cwd, addedAt: Date.now() });
+      await this.store.save();
+      return void (await i.reply({ content: `Agents of this server may now message **${session.name}** (\`${session.cwd}\`, session \`${sessionId}\`).`, flags: EPHEMERAL }));
+    }
+    const before = peers.length;
+    this.store.data.peers[i.guildId] = peers.filter((p) => p.sessionId !== sessionId);
+    await this.store.save();
+    await i.reply({ content: before === this.store.data.peers[i.guildId]!.length ? 'That session was not allowed.' : 'Revoked.', flags: EPHEMERAL });
   }
 
   /** Directory that relative /file paths start from: the thread's agent, else the first workspace root. */
@@ -491,6 +542,20 @@ export class Relay {
           const shown = p.startsWith(base + '/') ? p.slice(base.length + 1) : p;
           return { name: shown.length > 100 ? '…' + shown.slice(-99) : shown, value: p.slice(0, 100) };
         });
+    } else if (focused.name === 'session') {
+      if (!this.isOwner(i.user.id) || !i.guildId) return i.respond([]);
+      const allowed = this.store.data.peers[i.guildId] ?? [];
+      const typed = value.toLowerCase();
+      const describe = (name: string, cwd: string, id: string) => `${name} · ${cwd} · ${id.slice(0, 8)}`.slice(0, 100);
+      if (i.options.getSubcommand() === 'revoke') {
+        choices = allowed.map((p) => ({ name: describe(p.name, p.cwd, p.sessionId), value: p.sessionId }));
+      } else {
+        const agents = this.agentSessionIds();
+        choices = localSessions()
+          .filter((s) => !agents.has(s.sessionId) && !allowed.some((p) => p.sessionId === s.sessionId))
+          .map((s) => ({ name: describe(s.name, s.cwd, s.sessionId), value: s.sessionId }));
+      }
+      choices = choices.filter((c) => !typed || c.name.toLowerCase().includes(typed));
     } else if (focused.name === 'model') {
       const models = (await adapters[kind]?.models?.()) ?? [];
       const typed = value.trim();
