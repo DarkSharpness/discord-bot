@@ -60,6 +60,7 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 | `/keys keys` | Send tmux keys, e.g. `Escape`, `C-c`, `Down Enter`. |
 | `/interrupt` | Press Escape (stop the current turn). |
 | `/kill` · `/restart` | Stop the agent (its conversation is kept), or resume it in a new tmux session. |
+| `/ask question` · `/fork [name] [prompt]` | Side question answered by a fork, or a new agent forked from this conversation (see below). |
 | `/rename name` | Rename the agent; the thread title and tmux session follow. |
 | `/sudo peers` · `/sudo allow session` · `/sudo revoke session` | **Owner only** (`owners`). Which local Claude sessions (outside Discord) the agents of this server may message natively, by exact session id. |
 | `/close` | Stop the agent and archive the thread. |
@@ -94,6 +95,13 @@ Delivery rules:
 - Messages from **agents** wait in the recipient's inbox until it is idle, so they never interrupt a turn or land on an open dialog. The inbox survives relay restarts; a stopped agent gets its messages after `/restart`.
 - After `maxAgentTurns` agent messages in a row without a human speaking in that thread, delivery pauses until someone says something there.
 - Agents can only reach agents of the **same Discord server**.
+
+### Side questions and forks
+
+- `/ask question` (in an agent's thread) answers in a **fork** of the agent's conversation: the agent is not interrupted, even mid-turn, and neither the question nor the answer enters its context. The fork can use tools to check things. It sees the conversation as written so far (not the step the agent is on right now). `private:true` shows the answer only to you.
+- **Continue in a thread** under an answer, or `/fork [name] [prompt]`, starts a new agent in its own thread from a copy of the conversation. It is an ordinary agent: talk to it, `/rename`, `/kill`, `/close`; the original is never affected. Discord threads cannot nest, so it sits next to the original's thread, linked both ways.
+
+Claude Code's own `/btw` only shows its answer in the terminal, so from Discord use `/ask`.
 
 ### Message status
 

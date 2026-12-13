@@ -131,14 +131,34 @@ export class AgentSession {
     return join(this.stateDir, 'events.jsonl');
   }
 
-  /** Start the CLI in a fresh tmux session, optionally resuming a native session. */
-  async start(resume?: string): Promise<void> {
+  /**
+   * Answer a side question in a fork of this agent's session: the agent and
+   * its conversation are not touched, even while it works.
+   */
+  async ask(question: string): Promise<{ text: string; sessionId: string }> {
+    const r = this.record;
+    if (!this.adapter.ask) throw new UserError(`${r.kind} agents do not support side questions.`);
+    if (!r.sessionId) throw new UserError(`${r.handle} has no conversation yet.`);
+    return this.adapter.ask({
+      binary: await resolveCommand(this.ctx.launch.command),
+      cwd: r.cwd,
+      sessionId: r.sessionId,
+      question,
+      model: r.model,
+      mode: r.mode,
+      timeoutMs: 10 * 60_000,
+    });
+  }
+
+  /** Start the CLI in a fresh tmux session, optionally resuming (or forking) a native session. */
+  async start(resume?: string, fork = false): Promise<void> {
     const r = this.record;
     if (await tmux.hasSession(r.tmux)) throw new UserError(`tmux session \`${r.tmux}\` already exists.`);
     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
     const spec = this.adapter.launch({
       record: r,
       resume,
+      fork,
       stateDir: this.stateDir,
       hookCommand: [process.execPath, HOOK_SCRIPT, this.eventsFile].map(quote).join(' '),
       guardCommand: [process.execPath, GUARD_SCRIPT, this.ctx.directoryFile].map(quote).join(' '),
@@ -414,6 +434,10 @@ export class AgentSession {
       const { records, offset } = await readJsonl(r.transcript, r.transcriptOffset);
       if (offset === r.transcriptOffset) return;
       for (const record of records) {
+        // A fork copies its history into the new transcript only once it is
+        // first written to, so an offset taken at startup cannot skip it.
+        const at = Date.parse((record as { timestamp?: string })?.timestamp ?? '');
+        if (r.resumed && at < r.launchedAt - 1000) continue;
         for (const item of this.adapter.parseTranscript(record)) await this.onItem(item);
       }
       if (this.popped.length) {

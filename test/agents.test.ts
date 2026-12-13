@@ -40,6 +40,12 @@ test('claude launch injects hooks, the relay MCP server and a session id', () =>
   assert.deepEqual(settings.hooks.PreToolUse, [{ matcher: 'SendMessage', hooks: [{ type: 'command', command: "'node' 'guard.ts' 'dir'", timeout: 10 }] }]);
   const resumed = claude.launch({ record, resume: 'abc', hookCommand: 'h', guardCommand: 'g', stateDir: '/s', instructions: '', mcp });
   assert.ok(resumed.argv.includes('--resume') && !resumed.argv.includes('--session-id'));
+  // A fork resumes a copy under a new id chosen up front.
+  const forked = claude.launch({ record, resume: 'abc', fork: true, hookCommand: 'h', guardCommand: 'g', stateDir: '/s', instructions: '', mcp });
+  const at = forked.argv.indexOf('--resume');
+  assert.deepEqual(forked.argv.slice(at, at + 4), ['--resume', 'abc', '--fork-session', '--session-id']);
+  assert.equal(forked.argv[at + 4], forked.sessionId);
+  assert.notEqual(forked.sessionId, 'abc');
 });
 
 test('claude hook payloads', () => {

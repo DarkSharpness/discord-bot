@@ -33,6 +33,8 @@ export interface LaunchRequest {
   record: AgentRecord;
   /** Native session to resume instead of starting fresh. */
   resume?: string;
+  /** With `resume`: continue a copy of it, leaving the original as it is. */
+  fork?: boolean;
   /** Shell command that appends a hook payload (stdin) to this agent's event log. */
   hookCommand: string;
   /** Shell command for a PreToolUse hook that keeps native agent messaging inside the server. */
@@ -93,4 +95,19 @@ export interface AgentAdapter {
   models?(): Promise<ModelChoice[]>;
   /** Recent native sessions in `cwd`, newest first, for `resume` autocomplete. */
   listSessions?(cwd: string): Promise<SessionSummary[]>;
+  /**
+   * Answer a side question in a fork of `sessionId`, without touching the
+   * session itself. Returns the answer and the fork's own session id.
+   */
+  ask?(o: AskRequest): Promise<{ text: string; sessionId: string }>;
+}
+
+export interface AskRequest {
+  binary: string;
+  cwd: string;
+  sessionId: string;
+  question: string;
+  model?: string;
+  mode?: string;
+  timeoutMs: number;
 }

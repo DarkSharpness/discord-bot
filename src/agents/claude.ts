@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { open, readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { spawn } from 'node:child_process';
 import { summarizeTool } from './tools.ts';
-import type { AgentAdapter, HookSignal, LaunchRequest, LaunchSpec, ModelChoice, SessionSummary, TranscriptItem } from './types.ts';
+import type { AgentAdapter, AskRequest, HookSignal, LaunchRequest, LaunchSpec, ModelChoice, SessionSummary, TranscriptItem } from './types.ts';
 
 type Json = Record<string, any>;
 
@@ -32,14 +33,31 @@ export const claude: AgentAdapter = {
   attentionHook: true,
   inputQueue: true,
 
-  launch({ record, resume, hookCommand, guardCommand, stateDir, instructions, mcp }: LaunchRequest): LaunchSpec {
+  async ask({ binary, cwd, sessionId, question, model, mode, timeoutMs }: AskRequest): Promise<{ text: string; sessionId: string }> {
+    const fork = randomUUID();
+    const argv = ['-p', '--resume', sessionId, '--fork-session', '--session-id', fork, '--output-format', 'json'];
+    if (model) argv.push('--model', model);
+    if (mode) argv.push('--permission-mode', mode);
+    const { stdout, stderr, code } = await run(binary, argv, { cwd, input: question, timeoutMs });
+    let out: { result?: string; is_error?: boolean; session_id?: string } = {};
+    try {
+      out = JSON.parse(stdout);
+    } catch {
+      throw new Error((stderr || stdout).trim().slice(0, 500) || `claude exited with ${code}`);
+    }
+    if (out.is_error || typeof out.result !== 'string') throw new Error((out.result || stderr || 'no answer').slice(0, 500));
+    return { text: out.result, sessionId: out.session_id ?? fork };
+  },
+
+  launch({ record, resume, fork, hookCommand, guardCommand, stateDir, instructions, mcp }: LaunchRequest): LaunchSpec {
     const hook = [{ hooks: [{ type: 'command', command: hookCommand, timeout: 10 }] }];
     const guard = [{ matcher: 'SendMessage', hooks: [{ type: 'command', command: guardCommand, timeout: 10 }] }];
     const settings = { hooks: { SessionStart: hook, UserPromptSubmit: hook, Stop: hook, Notification: hook, PreToolUse: guard } };
     const settingsFile = join(stateDir, 'claude-settings.json');
     const mcpFile = join(stateDir, 'claude-mcp.json');
     const mcpConfig = { mcpServers: { [mcp.name]: { type: 'stdio', command: mcp.command, args: mcp.args, env: mcp.env } } };
-    const sessionId = resume ? undefined : randomUUID();
+    // A fork gets its own id, chosen here so the relay knows it from the start.
+    const sessionId = resume && !fork ? undefined : randomUUID();
     const argv = [
       '--settings', settingsFile,
       '--mcp-config', mcpFile,
@@ -50,7 +68,9 @@ export const claude: AgentAdapter = {
     ];
     if (record.model) argv.push('--model', record.model);
     if (record.mode) argv.push('--permission-mode', record.mode);
-    argv.push(...(resume ? ['--resume', resume] : ['--session-id', sessionId!]));
+    if (resume) argv.push('--resume', resume);
+    if (resume && fork) argv.push('--fork-session');
+    if (sessionId) argv.push('--session-id', sessionId);
     const files = [
       { path: settingsFile, content: JSON.stringify(settings, null, 2) },
       { path: mcpFile, content: JSON.stringify(mcpConfig, null, 2) },
@@ -171,4 +191,28 @@ async function sessionTitle(file: string): Promise<string | undefined> {
   } finally {
     await handle.close();
   }
+}
+
+/** Run a command to completion with `input` on stdin; killed after `timeoutMs`. */
+function run(binary: string, argv: string[], o: { cwd: string; input: string; timeoutMs: number }): Promise<{ stdout: string; stderr: string; code: number | null }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, argv, { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      child.kill('SIGTERM');
+      reject(new Error(`no answer within ${Math.round(o.timeoutMs / 60000)} min`));
+    }, o.timeoutMs);
+    child.stdout.on('data', (c) => (stdout += c));
+    child.stderr.on('data', (c) => (stderr += c));
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ stdout, stderr, code });
+    });
+    child.stdin.end(o.input);
+  });
 }

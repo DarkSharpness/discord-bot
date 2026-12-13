@@ -51,6 +51,8 @@ export interface RoomRecord {
   relayMessages: string[];
   /** The agent that started this one with spawn_agent, if any. */
   spawnedBy?: { id: string; name: string };
+  /** The agent whose conversation this one was forked from, if any. */
+  forkedFrom?: { id: string; name: string };
 }
 
 /** A local Claude session (outside Discord) that agents of one server may message natively. */

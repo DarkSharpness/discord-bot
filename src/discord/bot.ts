@@ -2,6 +2,9 @@ import { mkdir, readdir, realpath, rename, stat, writeFile } from 'node:fs/promi
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
   ChannelType,
   Client,
   Events,
@@ -28,7 +31,8 @@ import { Store } from '../store.ts';
 import * as tmux from '../tmux.ts';
 import { commandDefinitions } from './commands.ts';
 import { completePath, viewPath, withinRoots } from './files.ts';
-import { CONTROL_KEYS, parseButtonId, terminalPanel } from './panels.ts';
+import { buttonId, CONTROL_KEYS, parseButtonId, terminalPanel } from './panels.ts';
+import { renderReply } from '../format/render.ts';
 import { Poster } from './poster.ts';
 import { Room, type RelayContext } from './room.ts';
 import { blockedCommand, NAME, stripBotMention, uniqueName } from './routing.ts';
@@ -295,6 +299,15 @@ export class Relay {
       }
       case 'sudo':
         return this.cmdSudo(i);
+      case 'ask':
+        return this.cmdAsk(i, opt('question')!, i.options.getBoolean('private') ?? false);
+      case 'fork': {
+        const room = this.roomFor(i);
+        if (!room.record.agent.sessionId) throw new UserError(`${room.name} has no conversation to fork yet.`);
+        await i.deferReply();
+        const fork = await this.forkAgent(room, room.record.agent.sessionId, { name: opt('name'), prompt: opt('prompt'), member: i.user.id });
+        return void (await i.editReply(`🔀 Forked **${room.name}** → <#${fork.id}>`));
+      }
       case 'rename':
         return this.cmdRename(i, opt('name')!);
       case 'file':
@@ -377,6 +390,8 @@ export class Relay {
     prompt?: string;
     member?: string;
     spawnedBy?: Room;
+    fork?: boolean;
+    forkedFrom?: Room;
   }): Promise<Room> {
     let thread: ThreadChannel;
     if (o.channel.isThread()) {
@@ -391,12 +406,13 @@ export class Relay {
 
     const record = Room.newRecord({ channelId: thread.id, guildId: o.guildId, name: o.name, kind: o.kind, cwd: o.cwd, model: o.model, mode: o.mode });
     if (o.spawnedBy) record.spawnedBy = { id: o.spawnedBy.record.agent.id, name: o.spawnedBy.name };
+    if (o.forkedFrom) record.forkedFrom = { id: o.forkedFrom.record.agent.id, name: o.forkedFrom.name };
     const room = new Room(record, this.ctx);
     this.rooms.set(thread.id, room);
     this.store.data.rooms[thread.id] = record;
     room.lastSpeaker = o.member;
     try {
-      await room.session.start(o.resume);
+      await room.session.start(o.resume, o.fork);
       await this.store.save();
     } catch (error) {
       this.rooms.delete(thread.id);
@@ -404,7 +420,11 @@ export class Relay {
       await this.store.save();
       throw error;
     }
-    const by = o.spawnedBy ? `\n-# Started by **${o.spawnedBy.name}** (<#${o.spawnedBy.id}>)${o.member ? ` at the request of <@${o.member}>` : ''}.` : '';
+    const by = o.spawnedBy
+      ? `\n-# Started by **${o.spawnedBy.name}** (<#${o.spawnedBy.id}>)${o.member ? ` at the request of <@${o.member}>` : ''}.`
+      : o.forkedFrom
+        ? `\n-# 🔀 Forked from **${o.forkedFrom.name}** (<#${o.forkedFrom.id}>): it knows that conversation up to now; the original is not affected.`
+        : '';
     await room.notice(`${this.startedLine(room)}${by}\nMention me in this thread to talk to it.`);
     if (o.spawnedBy && o.prompt) {
       await room.post({ content: `-# 📋 Task from **${o.spawnedBy.name}**\n${o.prompt}`.slice(0, 2000) }, { name: `📨 ${o.spawnedBy.name}` });
@@ -412,6 +432,62 @@ export class Relay {
     } else {
       void room.afterStart(o.prompt);
     }
+    return room;
+  }
+
+  /**
+   * /ask: answer in a fork of the agent's session, so the agent is not
+   * interrupted and its context stays clean. A button continues the
+   * conversation as a forked agent in its own thread.
+   */
+  private async cmdAsk(i: ChatInputCommandInteraction, question: string, ephemeral: boolean): Promise<void> {
+    const room = this.roomFor(i);
+    await i.deferReply(ephemeral ? { flags: EPHEMERAL } : {});
+    const started = Date.now();
+    const { text, sessionId } = await room.session.ask(question);
+    const quoted = question.slice(0, 300).split('\n').map((l) => `> ${l}`).join('\n');
+    const seconds = Math.round((Date.now() - started) / 1000);
+    const [first, ...rest] = await renderReply(text, {
+      cwd: room.record.agent.cwd,
+      maxParts: this.config.maxReplyParts,
+      maxUploadBytes: this.config.maxUploadBytes,
+      header: `-# 🔀 side question to **${room.name}** · forked, its conversation is untouched · ${seconds}s\n${quoted}\n`,
+      allowEmbed: async (path) => !(await withinRoots(path, [this.config.dataDir], [])),
+    });
+    const button = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(buttonId('fork', room.id, room.name, sessionId.replace(/-/g, ''))).setLabel('Continue in a thread').setEmoji('🔀').setStyle(ButtonStyle.Secondary),
+    );
+    const flags = ephemeral ? { flags: MessageFlags.Ephemeral as const } : {};
+    if (!rest.length) return void (await i.editReply({ content: first?.content || undefined, files: first?.files ?? [], components: [button] }));
+    await i.editReply({ content: first?.content || undefined, files: first?.files ?? [] });
+    for (const [n, m] of rest.entries()) {
+      await i.followUp({ content: m.content || undefined, files: m.files, ...(n === rest.length - 1 ? { components: [button] } : {}), ...flags });
+    }
+  }
+
+  /** A new agent, in its own thread, continuing a copy of `sessionId` (the source is left as it is). */
+  private async forkAgent(source: Room, sessionId: string, o: { name?: string; prompt?: string; member?: string }): Promise<Room> {
+    const { guildId } = source.record;
+    const agent = source.record.agent;
+    const name = this.checkName(guildId, o.name ?? uniqueName(`${agent.handle}-fork`.slice(0, 32), this.takenNames(guildId)), agent.kind);
+    const thread = await this.client.channels.fetch(source.id);
+    const parent = thread?.isThread() ? thread.parent : thread;
+    if (!parent || !parent.isTextBased()) throw new UserError("Could not find this thread's channel.");
+    const room = await this.createAgent({
+      channel: parent as GuildTextBasedChannel,
+      guildId,
+      name,
+      kind: agent.kind,
+      cwd: agent.cwd,
+      model: agent.model,
+      mode: agent.mode,
+      resume: sessionId,
+      fork: true,
+      prompt: o.prompt,
+      member: o.member,
+      forkedFrom: source,
+    });
+    await source.notice(`-# 🔀 **${name}** forked from this conversation → <#${room.id}>`);
     return room;
   }
 
@@ -576,6 +652,15 @@ export class Relay {
     if (!room || room.record.guildId !== i.guildId) throw new UserError('This thread no longer has an agent.');
     const session = room.session;
 
+    if (parsed.action === 'fork') {
+      // "Continue in a thread" under an /ask answer: fork the side question's own session.
+      await i.deferReply();
+      const sessionId = parsed.arg.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+      const fork = await this.forkAgent(room, sessionId, { member: i.user.id });
+      await i.message.edit({ components: [] }).catch(() => {});
+      await i.editReply(`🔀 Continuing in <#${fork.id}>`);
+      return;
+    }
     if (parsed.action === 'restart') {
       await i.update({ components: [] });
       await room.restart();

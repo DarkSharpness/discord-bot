@@ -29,6 +29,16 @@ export function commandDefinitions(kinds: string[]) {
       .addStringOption((o) => o.setName('name').setDescription('New name, unique in this server').setRequired(true)),
     new SlashCommandBuilder().setName('close').setDescription('Stop the agent and archive its thread'),
     new SlashCommandBuilder()
+      .setName('ask')
+      .setDescription("Side question to this thread's agent, answered by a fork; its conversation is not touched")
+      .addStringOption((o) => o.setName('question').setDescription('The question').setRequired(true))
+      .addBooleanOption((o) => o.setName('private').setDescription('Only you can see the answer')),
+    new SlashCommandBuilder()
+      .setName('fork')
+      .setDescription("Start a new agent in its own thread from a copy of this agent's conversation")
+      .addStringOption((o) => o.setName('name').setDescription('Name for the fork (default: <name>-fork)'))
+      .addStringOption((o) => o.setName('prompt').setDescription('First message for the fork')),
+    new SlashCommandBuilder()
       .setName('sudo')
       .setDescription('Owner-only settings for this server')
       .addSubcommand((s) => s.setName('peers').setDescription('Local Claude sessions that agents of this server may message'))
