@@ -7,7 +7,7 @@ import { adapterFor } from '../agents/index.ts';
 import type { Config } from '../config.ts';
 import { renderReply } from '../format/render.ts';
 import { AGENT_MESSAGE_PREFIX, agentMessage, relayInstructions } from '../instructions.ts';
-import { targetName } from '../claude-registry.ts';
+import { localSessions, targetName } from '../claude-registry.ts';
 import type { OutboxEntry } from '../mcp/server.ts';
 import type { InboxMessage, RoomRecord, Store } from '../store.ts';
 import { withinRoots } from './files.ts';
@@ -337,8 +337,12 @@ export class Room {
    * Claude's; the relay only shows it, like its own send_message.
    */
   private async nativeMessage(direction: 'sent' | 'received', peer: string, text: string): Promise<void> {
+    const isAgent = this.ctx.isAgent(this.record.guildId, peer);
+    const isLocal = !isAgent && localSessions().some((s) => s.name.toLowerCase() === peer.toLowerCase());
+    // Subagents and teammates are the agent's own helpers: one activity line is enough.
+    if (!isAgent && !isLocal) return this.agentTool(`SendMessage · ${direction === 'sent' ? '→' : '←'} ${peer}: ${text}`);
     await this.closeActivity();
-    const label = this.ctx.isAgent(this.record.guildId, peer) ? peer : `${peer} (local)`;
+    const label = isAgent ? peer : `${peer} (local)`;
     const header = direction === 'sent' ? `-# 📤 to **${label}** · native SendMessage` : `-# 📨 from **${label}** · native SendMessage`;
     const as = { name: direction === 'sent' ? `${this.name} → ${peer}` : `📨 ${peer}` };
     const [first, ...rest] = await this.render(text);
