@@ -212,7 +212,7 @@ export class Relay {
         return;
       }
       case 'status':
-        return void (await i.reply({ content: this.status(i.channelId), flags: EPHEMERAL }));
+        return void (await i.reply({ content: this.status(i.channelId, i.guildId), flags: EPHEMERAL }));
       case 'screen': {
         const room = this.roomFor(i);
         const session = room.session(opt('to'));
@@ -301,6 +301,11 @@ export class Relay {
     }
   }
 
+  /** Rooms of one server. Servers are isolated: nothing about one is visible from another. */
+  private roomsIn(guildId: string | null): Room[] {
+    return [...this.rooms.values()].filter((r) => r.record.guildId === guildId);
+  }
+
   /** Directory that relative /file paths start from: the thread's agent, else the first workspace root. */
   private fileBase(channelId: string | null): string {
     const room = channelId ? this.rooms.get(channelId) : undefined;
@@ -308,8 +313,8 @@ export class Relay {
   }
 
   /** /file may read inside workspace roots and agent directories, never the relay's own data (token!). */
-  private fileRoots(): { roots: string[]; denied: string[] } {
-    const cwds = [...this.rooms.values()].flatMap((r) => r.record.agents.map((a) => a.cwd));
+  private fileRoots(guildId: string | null): { roots: string[]; denied: string[] } {
+    const cwds = this.roomsIn(guildId).flatMap((r) => r.record.agents.map((a) => a.cwd));
     return { roots: [...this.config.workspaceRoots.map((r) => resolve(expandHome(r))), ...cwds], denied: [this.config.dataDir] };
   }
 
@@ -318,7 +323,7 @@ export class Relay {
     const expanded = expandHome(typed);
     const path = await realpath(isAbsolute(expanded) ? expanded : join(base, expanded)).catch(() => null);
     if (!path) throw new UserError(`\`${typed}\` does not exist.`);
-    const { roots, denied } = this.fileRoots();
+    const { roots, denied } = this.fileRoots(i.guildId);
     if (!(await withinRoots(path, roots, denied))) {
       throw new UserError(`\`${path}\` is outside the directories /file may show: ${roots.map((r) => `\`${r}\``).join(', ')}`);
     }
@@ -366,11 +371,12 @@ export class Relay {
     return `🚀 **@${handle}** (${details}) in \`${cwd}\`\n-# Watch locally: \`tmux attach -t ${tmux}\``;
   }
 
-  private status(channelId: string): string {
+  private status(channelId: string, guildId: string | null): string {
     const room = this.rooms.get(channelId);
     if (!room) {
-      if (this.rooms.size === 0) return 'No agent threads yet. Use /new.';
-      return [...this.rooms.values()]
+      const rooms = this.roomsIn(guildId);
+      if (rooms.length === 0) return 'No agent threads in this server yet. Use /new.';
+      return rooms
         .map((r) => `<#${r.id}> — ${r.record.agents.map((a) => `@${a.handle}${a.status === 'running' ? '' : ' (exited)'}`).join(', ')}`)
         .join('\n');
     }
@@ -388,7 +394,8 @@ export class Relay {
     const parsed = parseButtonId(i.customId);
     if (!parsed) return;
     const room = this.rooms.get(parsed.channelId);
-    if (!room) throw new UserError('This thread no longer has agents.');
+    // The id names a room; never act on one that belongs to a different server.
+    if (!room || room.record.guildId !== i.guildId) throw new UserError('This thread no longer has agents.');
     const session = room.session(parsed.handle);
 
     if (parsed.action === 'restart') {
@@ -427,7 +434,7 @@ export class Relay {
     const room = this.rooms.get(i.channelId);
     let choices: { name: string; value: string }[] = [];
     if (focused.name === 'dir') {
-      choices = await this.completeDir(value);
+      choices = await this.completeDir(value, i.guildId);
     } else if (focused.name === 'to') {
       choices = (room?.handles ?? []).filter((h) => h.startsWith(value.toLowerCase())).map((h) => ({ name: '@' + h, value: h }));
     } else if (focused.name === 'mode') {
@@ -435,7 +442,7 @@ export class Relay {
       choices = (adapters[kind]?.modes ?? []).filter((m) => m.startsWith(value)).map((m) => ({ name: m, value: m }));
     } else if (focused.name === 'path') {
       const base = this.fileBase(i.channelId);
-      const { roots, denied } = this.fileRoots();
+      const { roots, denied } = this.fileRoots(i.guildId);
       const inside = (p: string) => roots.some((r) => (p + '/').startsWith(r.replace(/\/?$/, '/'))) && !denied.some((d) => (p + '/').startsWith(d + '/'));
       choices = (await completePath(value, base))
         .filter(inside)
@@ -464,9 +471,9 @@ export class Relay {
   }
 
   /** Directory completion: recent agent dirs and roots, then path-prefix completion. */
-  private async completeDir(value: string): Promise<{ name: string; value: string }[]> {
+  private async completeDir(value: string, guildId: string | null): Promise<{ name: string; value: string }[]> {
     if (!value.includes('/')) {
-      const recent = [...this.rooms.values()].flatMap((r) => r.record.agents.map((a) => a.cwd));
+      const recent = this.roomsIn(guildId).flatMap((r) => r.record.agents.map((a) => a.cwd));
       return [...new Set([...recent, ...this.config.workspaceRoots])]
         .filter((d) => !value || d.toLowerCase().includes(value.toLowerCase()))
         .map((d) => ({ name: d, value: d }));
