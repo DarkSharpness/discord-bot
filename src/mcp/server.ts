@@ -1,11 +1,14 @@
-// MCP server (stdio) started by each agent CLI. It gives the agent two tools,
-// list_agents and send_message, and talks to the relay only through files:
+// MCP server (stdio) started by each agent CLI. It gives the agent the relay
+// tools and talks to the relay only through files:
 //   RELAY_DIRECTORY  JSON written by the relay: the agents of this server
-//   RELAY_OUTBOX     JSONL this server appends outgoing messages to
+//   RELAY_OUTBOX     JSONL this server appends requests to (messages, spawn, stop)
+//   RELAY_REPLIES    directory where the relay answers spawn/stop requests (<id>.json)
 //   RELAY_AGENT_ID   the calling agent's id (to leave itself out)
 // The relay delivers outgoing messages, so they survive a relay restart.
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { createInterface } from 'node:readline';
 
 export interface DirectoryEntry {
@@ -19,7 +22,9 @@ export interface DirectoryEntry {
   queued: number;
 }
 
+/** A send_message (written without `type` by older versions). */
 export interface OutboxEntry {
+  type?: 'message';
   id: string;
   to: string;
   toId: string;
@@ -28,7 +33,18 @@ export interface OutboxEntry {
   at: number;
 }
 
-const { RELAY_DIRECTORY = '', RELAY_OUTBOX = '', RELAY_AGENT_ID = '' } = process.env;
+/** spawn_agent / stop_agent: the relay acts, then answers in RELAY_REPLIES/<id>.json. */
+export type ControlEntry =
+  | { type: 'spawn'; id: string; name: string; dir: string; task: string; model?: string; at: number }
+  | { type: 'stop'; id: string; target?: string; at: number };
+
+export interface ControlReply {
+  ok: boolean;
+  text: string;
+}
+
+const { RELAY_DIRECTORY = '', RELAY_OUTBOX = '', RELAY_REPLIES = '', RELAY_AGENT_ID = '' } = process.env;
+const REPLY_TIMEOUT_MS = 120_000;
 
 const TOOLS = [
   {
@@ -53,6 +69,36 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'spawn_agent',
+    description:
+      'Start a new peer agent with its own Discord thread, which the user can follow and talk to; it keeps running until stopped. ' +
+      'Only call this when the user explicitly asked for a new agent in this turn (the relay refuses it otherwise). ' +
+      'For helpers you direct yourself, use your own subagents instead. ' +
+      'The task becomes its first message, from you; it can answer with send_message.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Unique name: letters, digits, - and _ (max 32)' },
+        dir: { type: 'string', description: 'Absolute working directory (created if under the workspace root)' },
+        task: { type: 'string', description: 'Self-contained first message: what it should do' },
+        model: { type: 'string', description: 'Model (optional)' },
+      },
+      required: ['name', 'dir', 'task'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'stop_agent',
+    description:
+      'Stop an agent process; its thread and conversation stay and a human can /restart it. ' +
+      'Without `name`, stops you once this turn ends (when your work is finished). With `name`, stops an agent you spawned.',
+    inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string', description: 'An agent you spawned (omit to stop yourself)' } },
+      additionalProperties: false,
+    },
+  },
 ];
 
 function others(): DirectoryEntry[] {
@@ -64,7 +110,34 @@ function others(): DirectoryEntry[] {
   }
 }
 
-function call(name: string, args: Record<string, unknown>): string {
+/** Append a spawn/stop request and wait for the relay's answer. */
+async function control(entry: ControlEntry): Promise<string> {
+  appendFileSync(RELAY_OUTBOX, JSON.stringify(entry) + '\n', { mode: 0o600 });
+  const file = join(RELAY_REPLIES, `${entry.id}.json`);
+  for (const deadline = Date.now() + REPLY_TIMEOUT_MS; Date.now() < deadline; await sleep(300)) {
+    let reply: ControlReply;
+    try {
+      reply = JSON.parse(readFileSync(file, 'utf8'));
+    } catch {
+      continue;
+    }
+    rmSync(file, { force: true });
+    if (!reply.ok) throw new Error(reply.text);
+    return reply.text;
+  }
+  throw new Error('The relay did not answer in time; check the Discord thread before retrying.');
+}
+
+async function call(name: string, args: Record<string, unknown>): Promise<string> {
+  if (name === 'spawn_agent') {
+    const str = (k: string) => (typeof args[k] === 'string' ? (args[k] as string).trim() : '');
+    if (!str('name') || !str('dir') || !str('task')) throw new Error('name, dir and task are required');
+    return control({ type: 'spawn', id: randomUUID(), name: str('name'), dir: str('dir'), task: str('task'), model: str('model') || undefined, at: Date.now() });
+  }
+  if (name === 'stop_agent') {
+    const target = typeof args.name === 'string' && args.name.trim() ? args.name.replace(/^@/, '').trim() : undefined;
+    return control({ type: 'stop', id: randomUUID(), target, at: Date.now() });
+  }
   if (name === 'list_agents') {
     const agents = others();
     if (!agents.length) return 'No other agents in this server.';
@@ -91,7 +164,7 @@ function respond(id: Request['id'], body: { result: unknown } | { error: { code:
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, ...body }) + '\n');
 }
 
-function handle(req: Request): void {
+async function handle(req: Request): Promise<void> {
   if (req.id === undefined) return; // notification
   switch (req.method) {
     case 'initialize':
@@ -108,7 +181,7 @@ function handle(req: Request): void {
       return respond(req.id, { result: { tools: TOOLS } });
     case 'tools/call':
       try {
-        const text = call(req.params?.name, req.params?.arguments ?? {});
+        const text = await call(req.params?.name, req.params?.arguments ?? {});
         return respond(req.id, { result: { content: [{ type: 'text', text }] } });
       } catch (error) {
         return respond(req.id, { result: { content: [{ type: 'text', text: (error as Error).message }], isError: true } });
@@ -121,10 +194,12 @@ function handle(req: Request): void {
 if (import.meta.main) {
   createInterface({ input: process.stdin }).on('line', (line) => {
     if (!line.trim()) return;
+    let req: Request;
     try {
-      handle(JSON.parse(line) as Request);
+      req = JSON.parse(line) as Request;
     } catch {
-      respond(null as never, { error: { code: -32700, message: 'Parse error' } });
+      return respond(null as never, { error: { code: -32700, message: 'Parse error' } });
     }
+    void handle(req);
   });
 }

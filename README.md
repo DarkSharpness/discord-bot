@@ -44,6 +44,7 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 | `agents` | claude, codex | Per kind: `command`, extra `args`, default `model` and `mode`. |
 | `showTools` | `true` | Show tool calls as a compact activity message. |
 | `agentIdentities` | `true` | Post replies through a webhook under each agent's name. |
+| `maxAgentsPerServer` | `12` | Running agents per server above which `spawn_agent` is refused. |
 | `maxAgentTurns` | `6` | Agent messages a thread accepts in a row before a human must speak there again. |
 | `maxReplyParts` | `4` | Longer replies become a preview plus `reply.md`. |
 | `maxUploadBytes` | 10 MiB | Largest local file an agent can embed. |
@@ -93,6 +94,14 @@ Delivery rules:
 - Messages from **agents** wait in the recipient's inbox until it is idle, so they never interrupt a turn or land on an open dialog. The inbox survives relay restarts; a stopped agent gets its messages after `/restart`.
 - After `maxAgentTurns` agent messages in a row without a human speaking in that thread, delivery pauses until someone says something there.
 - Agents can only reach agents of the **same Discord server**.
+
+### Spawning peer agents
+
+`spawn_agent(name, dir, task, model?)` starts a **peer** agent: its own thread next to the caller's, the same as `/new`, with the task as its first message (from the caller, so it answers with `send_message`). It is for agents a person wants to follow and talk to; helpers an agent directs itself stay its own subagents and are not shown.
+
+- It runs only when **a human asked in the current turn** (a message in the thread, or typing in the terminal). In a turn started by another agent's message, the relay refuses it and the agent has to ask.
+- Spawned agents are persistent: the relay never archives them; a human does with `/close`. At most `maxAgentsPerServer` (12) agents run per server.
+- `stop_agent()` stops the caller when its turn ends; `stop_agent(name)` stops an agent it spawned. Either way the thread stays and `/restart` resumes it.
 
 ### Claude's native SendMessage
 

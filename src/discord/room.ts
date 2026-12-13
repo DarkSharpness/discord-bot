@@ -8,7 +8,7 @@ import type { Config } from '../config.ts';
 import { renderReply } from '../format/render.ts';
 import { AGENT_MESSAGE_PREFIX, agentMessage, relayInstructions } from '../instructions.ts';
 import { localSessions, targetName } from '../claude-registry.ts';
-import type { OutboxEntry } from '../mcp/server.ts';
+import type { ControlEntry, ControlReply, OutboxEntry } from '../mcp/server.ts';
 import type { InboxMessage, RoomRecord, Store } from '../store.ts';
 import { withinRoots } from './files.ts';
 import { restartButton, terminalPanel } from './panels.ts';
@@ -27,6 +27,10 @@ export interface RelayContext {
   routeAgentMessage(from: Room, entry: OutboxEntry, sourceUrl: string): Promise<void>;
   /** Whether `name` is a relay agent of the server (rather than a subagent or a local session). */
   isAgent(guildId: string, name: string): boolean;
+  /** spawn_agent: start a peer agent in a new thread next to `from`'s. Returns its name. */
+  spawnAgent(from: Room, request: Extract<ControlEntry, { type: 'spawn' }>): Promise<Room>;
+  /** An agent of the same server spawned by `from`. */
+  spawnedAgent(from: Room, name: string): Room | undefined;
 }
 
 /** Tool lines shown as one message that is edited as it grows. */
@@ -61,6 +65,10 @@ export class Room {
   private inFlight: Message[] = [];
   private draining = false;
   private pauseNoticed = false;
+  /** A human asked something in the current turn: spawn_agent is allowed. */
+  private humanTurn = false;
+  /** The agent asked to stop itself once its turn ends. */
+  private stopAfterTurn = false;
 
   constructor(record: RoomRecord, ctx: RelayContext) {
     this.record = record;
@@ -201,6 +209,7 @@ export class Room {
     this.record.agentTurns = 0; // a human spoke: agent messages may flow again
     this.pauseNoticed = false;
     await this.session.send(text);
+    this.humanTurn = true;
     if (message) await this.track(message);
     void this.drain();
   }
@@ -283,6 +292,7 @@ export class Room {
       tool: async (summary) => this.agentTool(summary),
       terminalPrompt: async (text) => {
         if (text.startsWith(AGENT_MESSAGE_PREFIX)) return; // our own delivery, already shown as 📨
+        this.humanTurn = true; // someone typed in the terminal
         const quoted = text.slice(0, 1500).split('\n').map((l) => `> ${l}`).join('\n');
         await this.notice(`-# 🖥️ typed in ${this.name}'s terminal\n${quoted}`);
       },
@@ -291,6 +301,12 @@ export class Room {
       },
       busy: () => this.updateTyping(),
       turnEnded: () => {
+        this.humanTurn = false;
+        if (this.stopAfterTurn) {
+          this.stopAfterTurn = false;
+          void this.settle(true).then(() => this.session.kill());
+          return;
+        }
         void this.settle(true).then(() => this.drain());
       },
       attention: async (reason, menu, screen) => {
@@ -321,8 +337,42 @@ export class Room {
     for (const message of await this.render(text)) await this.post(message, { name: this.name });
   }
 
+  /** A spawn_agent / stop_agent request from the agent's MCP server: act, then answer it. */
+  private async control(entry: ControlEntry): Promise<void> {
+    let reply: ControlReply;
+    try {
+      reply = { ok: true, text: entry.type === 'spawn' ? await this.spawn(entry) : await this.stop(entry.target) };
+    } catch (error) {
+      reply = { ok: false, text: (error as Error).message };
+    }
+    await this.session.reply(entry.id, reply);
+  }
+
+  private async spawn(entry: Extract<ControlEntry, { type: 'spawn' }>): Promise<string> {
+    if (!this.humanTurn) {
+      throw new Error('spawn_agent only runs when a human asked for a new agent in this turn. Ask the user in your reply; call it again once they say so.');
+    }
+    const child = await this.ctx.spawnAgent(this, entry);
+    await this.closeActivity();
+    await this.notice(`-# 🆕 **${this.name}** started **${child.name}** → <#${child.id}>`);
+    return `Started ${child.name} in its own thread; your task is its first message. It answers with send_message; stop it with stop_agent when its work is done.`;
+  }
+
+  private async stop(target?: string): Promise<string> {
+    if (!target) {
+      this.stopAfterTurn = true;
+      return 'You will be stopped when this turn ends. The thread stays; a human can /restart you.';
+    }
+    const room = this.ctx.spawnedAgent(this, target);
+    if (!room) throw new Error(`You can only stop agents you spawned; ${target} is not one of them.`);
+    await room.session.kill();
+    await this.notice(`-# ⏹️ **${this.name}** stopped **${room.name}**.`);
+    return `Stopped ${room.name}. Its thread stays; a human can /restart it.`;
+  }
+
   /** The agent called send_message: show it here, then hand it to the recipient. */
-  private async agentSent(entry: OutboxEntry): Promise<void> {
+  private async agentSent(entry: OutboxEntry | ControlEntry): Promise<void> {
+    if (entry.type === 'spawn' || entry.type === 'stop') return this.control(entry);
     await this.closeActivity();
     const [first, ...rest] = await this.render(entry.message);
     const as = { name: `${this.name} → ${entry.to}` };

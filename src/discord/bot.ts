@@ -12,6 +12,7 @@ import {
   type ButtonInteraction,
   type ChatInputCommandInteraction,
   type Guild,
+  type GuildTextBasedChannel,
   type Interaction,
   type Message,
   type ThreadChannel,
@@ -19,7 +20,8 @@ import {
 import { UserError } from '../agent-session.ts';
 import { adapterFor, adapters } from '../agents/index.ts';
 import type { Config } from '../config.ts';
-import type { DirectoryEntry, OutboxEntry } from '../mcp/server.ts';
+import type { ControlEntry, DirectoryEntry, OutboxEntry } from '../mcp/server.ts';
+import { agentMessage } from '../instructions.ts';
 import { localSessions } from '../claude-registry.ts';
 import { findMenu } from '../screen.ts';
 import { Store } from '../store.ts';
@@ -66,6 +68,9 @@ export class Relay {
       directoryFile: (guildId) => join(config.dataDir, 'directory', `${guildId}.json`),
       routeAgentMessage: (from, entry, sourceUrl) => this.routeAgentMessage(from, entry, sourceUrl),
       isAgent: (guildId, name) => this.roomsIn(guildId).some((r) => r.name.toLowerCase() === name.toLowerCase()),
+      spawnAgent: (from, request) => this.spawnAgent(from, request),
+      spawnedAgent: (from, name) =>
+        this.roomsIn(from.record.guildId).find((r) => r.record.spawnedBy?.id === from.record.agent.id && r.name.toLowerCase() === name.toLowerCase()),
     };
   }
 
@@ -319,44 +324,121 @@ export class Relay {
     const adapter = adapterFor(kind);
     const mode = opt('mode') ?? this.config.agents[kind]?.mode;
     if (mode && !adapter.modes.includes(mode)) throw new UserError(`Unknown mode for ${kind}. Choose one of: ${adapter.modes.join(', ')}`);
-    const requested = opt('name');
+    const name = this.checkName(i.guildId, opt('name'), kind);
+    await i.deferReply();
+    const cwd = await this.resolveDir(opt('dir')!);
+    const room = await this.createAgent({
+      channel: channel as GuildTextBasedChannel,
+      guildId: i.guildId,
+      name,
+      kind,
+      cwd,
+      model: opt('model') ?? this.config.agents[kind]?.model,
+      mode,
+      resume: opt('resume'),
+      prompt: opt('prompt'),
+      member: i.user.id,
+    });
+    const started = this.startedLine(room);
+    await i.editReply(room.id === i.channelId ? started : `Started **${name}** in <#${room.id}>.`);
+  }
+
+  /** A free agent name for the server: `requested` checked, or one made from `kind`. */
+  private checkName(guildId: string, requested: string | undefined, kind: string): string {
     if (requested && !NAME.test(requested)) throw new UserError('`name` may use letters, digits, - and _ (max 32).');
-    const taken = this.takenNames(i.guildId);
+    const taken = this.takenNames(guildId);
     if (requested && taken.some((t) => t.toLowerCase() === requested.toLowerCase())) {
       throw new UserError(`An agent named ${requested} already exists in this server.`);
     }
-    const name = requested ?? uniqueName(kind, taken);
-    await i.deferReply();
-    const cwd = await this.resolveDir(opt('dir')!);
+    return requested ?? uniqueName(kind, taken);
+  }
 
+  private startedLine(room: Room): string {
+    const { kind, model, mode, cwd, tmux: session } = room.record.agent;
+    const details = [kind, model, mode].filter(Boolean).join(' · ');
+    return `🚀 **${room.name}** (${details}) in \`${cwd}\`\n-# Watch locally: \`tmux attach -t ${session}\``;
+  }
+
+  /**
+   * Start an agent in a new thread of `channel` (or in `channel` itself if it
+   * is a thread without one). Used by /new and spawn_agent.
+   */
+  private async createAgent(o: {
+    channel: GuildTextBasedChannel;
+    guildId: string;
+    name: string;
+    kind: string;
+    cwd: string;
+    model?: string;
+    mode?: string;
+    resume?: string;
+    /** First message; with `spawnedBy` it is framed as a message from that agent. */
+    prompt?: string;
+    member?: string;
+    spawnedBy?: Room;
+  }): Promise<Room> {
     let thread: ThreadChannel;
-    if (channel.isThread()) thread = channel;
-    else if (channel.type === ChannelType.GuildText || channel.type === ChannelType.GuildAnnouncement) {
-      thread = await channel.threads.create({ name, autoArchiveDuration: ThreadAutoArchiveDuration.OneWeek });
+    if (o.channel.isThread()) {
+      if (this.rooms.has(o.channel.id)) throw new UserError('This thread already has an agent.');
+      thread = o.channel;
+    } else if (o.channel.type === ChannelType.GuildText || o.channel.type === ChannelType.GuildAnnouncement) {
+      thread = await o.channel.threads.create({ name: o.name, autoArchiveDuration: ThreadAutoArchiveDuration.OneWeek });
     } else {
-      throw new UserError('Use /new in a text channel or a thread.');
+      throw new UserError('Agents start in a text channel or a thread.');
     }
-    await thread.members.add(i.user.id).catch(() => {});
+    if (o.member) await thread.members.add(o.member).catch(() => {});
 
-    const record = Room.newRecord({ channelId: thread.id, guildId: i.guildId, name, kind, cwd, model: opt('model') ?? this.config.agents[kind]?.model, mode });
+    const record = Room.newRecord({ channelId: thread.id, guildId: o.guildId, name: o.name, kind: o.kind, cwd: o.cwd, model: o.model, mode: o.mode });
+    if (o.spawnedBy) record.spawnedBy = { id: o.spawnedBy.record.agent.id, name: o.spawnedBy.name };
     const room = new Room(record, this.ctx);
     this.rooms.set(thread.id, room);
     this.store.data.rooms[thread.id] = record;
-    room.lastSpeaker = i.user.id;
+    room.lastSpeaker = o.member;
     try {
-      await room.session.start(opt('resume'));
+      await room.session.start(o.resume);
       await this.store.save();
-      const details = [kind, record.agent.model, mode].filter(Boolean).join(' · ');
-      const started = `🚀 **${name}** (${details}) in \`${cwd}\`\n-# Watch locally: \`tmux attach -t ${record.agent.tmux}\``;
-      await room.notice(`${started}\nMention me in this thread to talk to it.`);
-      await i.editReply(thread.id === i.channelId ? started : `Started **${name}** in <#${thread.id}>.`);
-      void room.afterStart(opt('prompt'));
     } catch (error) {
       this.rooms.delete(thread.id);
       delete this.store.data.rooms[thread.id];
       await this.store.save();
       throw error;
     }
+    const by = o.spawnedBy ? `\n-# Started by **${o.spawnedBy.name}** (<#${o.spawnedBy.id}>)${o.member ? ` at the request of <@${o.member}>` : ''}.` : '';
+    await room.notice(`${this.startedLine(room)}${by}\nMention me in this thread to talk to it.`);
+    if (o.spawnedBy && o.prompt) {
+      await room.post({ content: `-# 📋 Task from **${o.spawnedBy.name}**\n${o.prompt}`.slice(0, 2000) }, { name: `📨 ${o.spawnedBy.name}` });
+      void room.afterStart(agentMessage(o.spawnedBy.name, o.prompt));
+    } else {
+      void room.afterStart(o.prompt);
+    }
+    return room;
+  }
+
+  /** spawn_agent from an agent (the Room checked that a human asked for it). */
+  private async spawnAgent(from: Room, request: Extract<ControlEntry, { type: 'spawn' }>): Promise<Room> {
+    const guildId = from.record.guildId;
+    const running = this.roomsIn(guildId).filter((r) => r.record.agent.status === 'running').length;
+    if (running >= this.config.maxAgentsPerServer) {
+      throw new UserError(`This server already runs ${running} agents (limit ${this.config.maxAgentsPerServer}). Ask the user to stop one first.`);
+    }
+    const kind = from.record.agent.kind;
+    const name = this.checkName(guildId, request.name, kind);
+    const cwd = await this.resolveDir(request.dir);
+    const thread = await this.client.channels.fetch(from.id);
+    const parent = thread?.isThread() ? thread.parent : null;
+    if (!parent || !parent.isTextBased()) throw new UserError("Could not find the channel of this agent's thread.");
+    return this.createAgent({
+      channel: parent as GuildTextBasedChannel,
+      guildId,
+      name,
+      kind,
+      cwd,
+      model: request.model ?? this.config.agents[kind]?.model,
+      mode: from.record.agent.mode ?? this.config.agents[kind]?.mode,
+      prompt: request.task,
+      member: from.lastSpeaker,
+      spawnedBy: from,
+    });
   }
 
   /** Validate `dir`; a missing directory is created only inside a workspace root. */

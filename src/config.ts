@@ -36,6 +36,8 @@ export interface Config {
   agentIdentities: boolean;
   /** Consecutive agent→agent hand-offs before the relay waits for a human. */
   maxAgentTurns: number;
+  /** Running agents per server above which spawn_agent is refused. */
+  maxAgentsPerServer: number;
   /** Replies longer than this many Discord messages are sent as a file. */
   maxReplyParts: number;
   maxUploadBytes: number;
@@ -57,6 +59,7 @@ const DEFAULTS: Omit<Config, 'dataDir' | 'token'> = {
   showTools: true,
   agentIdentities: true,
   maxAgentTurns: 6,
+  maxAgentsPerServer: 12,
   maxReplyParts: 4,
   maxUploadBytes: 10 * 1024 * 1024,
   terminal: { width: 120, height: 40 },

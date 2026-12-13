@@ -1,4 +1,4 @@
-import { access, constants, mkdir, writeFile } from 'node:fs/promises';
+import { access, constants, mkdir, rename, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AgentAdapter } from './agents/index.ts';
@@ -6,7 +6,7 @@ import type { HookSignal, TranscriptItem } from './agents/types.ts';
 import type { AgentLaunchConfig } from './config.ts';
 import { fileSize, readJsonl } from './jsonl.ts';
 import { findMenu, type MenuOption } from './screen.ts';
-import type { OutboxEntry } from './mcp/server.ts';
+import type { ControlEntry, ControlReply, OutboxEntry } from './mcp/server.ts';
 import type { AgentRecord } from './store.ts';
 import * as tmux from './tmux.ts';
 
@@ -24,7 +24,7 @@ export interface AgentSink {
   sessionChanged(source: string): Promise<void>;
   exited(): Promise<void>;
   /** The agent called the relay's send_message. */
-  outgoing(message: OutboxEntry): Promise<void>;
+  outgoing(entry: OutboxEntry | ControlEntry): Promise<void>;
   /** The agent messaged another agent natively, or received such a message. */
   /** `blocked` is the reason when the send was refused (e.g. by the guard hook). */
   nativeSent(to: string, text: string, blocked?: string): Promise<void>;
@@ -50,7 +50,7 @@ export class UserError extends Error {}
 const HOOK_SCRIPT = fileURLToPath(new URL('./hooks/hook.ts', import.meta.url));
 const MCP_SCRIPT = fileURLToPath(new URL('./mcp/server.ts', import.meta.url));
 const GUARD_SCRIPT = fileURLToPath(new URL('./hooks/guard.ts', import.meta.url));
-export const MCP_TOOLS = ['list_agents', 'send_message'];
+export const MCP_TOOLS = ['list_agents', 'send_message', 'spawn_agent', 'stop_agent'];
 const POLL_MS = 700;
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 const normalize = (s: string) => s.replace(/\s+/g, ' ').trim();
@@ -105,6 +105,18 @@ export class AgentSession {
     return join(this.stateDir, 'outbox.jsonl');
   }
 
+  private get repliesDir(): string {
+    return join(this.stateDir, 'replies');
+  }
+
+  /** Answer a spawn/stop request the agent's MCP server is waiting on. */
+  async reply(id: string, reply: ControlReply): Promise<void> {
+    await mkdir(this.repliesDir, { recursive: true, mode: 0o700 });
+    const file = join(this.repliesDir, `${id}.json`);
+    await writeFile(`${file}.tmp`, JSON.stringify(reply), { mode: 0o600 });
+    await rename(`${file}.tmp`, file);
+  }
+
   /** Running and waiting for input: not mid-turn, not on a dialog. */
   get idle(): boolean {
     return this.record.status === 'running' && !this.busy && !this.awaitingAnswer && !this.turnEndAt;
@@ -130,7 +142,7 @@ export class AgentSession {
         name: 'relay',
         command: process.execPath,
         args: [MCP_SCRIPT],
-        env: { RELAY_DIRECTORY: this.ctx.directoryFile, RELAY_OUTBOX: this.outboxFile, RELAY_AGENT_ID: r.id },
+        env: { RELAY_DIRECTORY: this.ctx.directoryFile, RELAY_OUTBOX: this.outboxFile, RELAY_REPLIES: this.repliesDir, RELAY_AGENT_ID: r.id },
         tools: MCP_TOOLS,
       },
     });
@@ -275,7 +287,7 @@ export class AgentSession {
     // Advance first: a message must never be sent twice, even if delivery fails.
     this.record.outboxOffset = offset;
     await this.ctx.save();
-    for (const entry of records) await this.sink.outgoing(entry as OutboxEntry);
+    for (const entry of records) await this.sink.outgoing(entry as OutboxEntry | ControlEntry);
   }
 
   private async pollEvents(): Promise<void> {

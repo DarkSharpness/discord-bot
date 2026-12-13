@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -10,10 +11,12 @@ import { fileURLToPath } from 'node:url';
 const SERVER = fileURLToPath(new URL('../src/mcp/server.ts', import.meta.url));
 
 /** Run the MCP server over real stdio and exchange JSON-RPC messages with it. */
-async function withServer(fn: (rpc: (method: string, params?: object) => Promise<any>, files: { outbox: string }) => Promise<void>) {
+async function withServer(fn: (rpc: (method: string, params?: object) => Promise<any>, files: { outbox: string; replies: string }) => Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), 'relay-mcp-'));
   const directory = join(dir, 'directory.json');
   const outbox = join(dir, 'outbox.jsonl');
+  const replies = join(dir, 'replies');
+  await mkdir(replies);
   await writeFile(
     directory,
     JSON.stringify({
@@ -25,7 +28,7 @@ async function withServer(fn: (rpc: (method: string, params?: object) => Promise
     }),
   );
   const child = spawn(process.execPath, [SERVER], {
-    env: { ...process.env, RELAY_DIRECTORY: directory, RELAY_OUTBOX: outbox, RELAY_AGENT_ID: 'me' },
+    env: { ...process.env, RELAY_DIRECTORY: directory, RELAY_OUTBOX: outbox, RELAY_REPLIES: replies, RELAY_AGENT_ID: 'me' },
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   const pending = new Map<number, (v: any) => void>();
@@ -41,7 +44,7 @@ async function withServer(fn: (rpc: (method: string, params?: object) => Promise
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
     });
   try {
-    await fn(rpc, { outbox });
+    await fn(rpc, { outbox, replies });
   } finally {
     child.kill();
   }
@@ -53,7 +56,7 @@ test('MCP handshake and tool list', () =>
     assert.equal(init.result.protocolVersion, '2025-06-18');
     assert.deepEqual(init.result.capabilities, { tools: {} });
     const { result } = await rpc('tools/list');
-    assert.deepEqual(result.tools.map((t: { name: string }) => t.name), ['list_agents', 'send_message']);
+    assert.deepEqual(result.tools.map((t: { name: string }) => t.name), ['list_agents', 'send_message', 'spawn_agent', 'stop_agent']);
     assert.equal((await rpc('nope')).error.code, -32601);
   }));
 
@@ -79,4 +82,39 @@ test('send_message appends to the outbox; unknown names and self are errors', ()
     assert.match(unknown.result.content[0].text, /No agent named "ghost". Known: reviewer, codex/);
     const lines = (await readFile(outbox, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
     assert.deepEqual(lines.map((l) => [l.to, l.toId, l.message, l.summary]), [['reviewer', 'r1', 'please review', 'review'], ['codex', 'c1', 'hi', undefined]]);
+  }));
+
+test('spawn_agent and stop_agent wait for the relay to answer', () =>
+  withServer(async (rpc, { outbox, replies }) => {
+    // Play the relay: answer each request once it shows up in the outbox.
+    const answer = async (reply: object) => {
+      for (;;) {
+        const lines = (await readFile(outbox, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean);
+        const last = lines.length ? JSON.parse(lines.at(-1)!) : undefined;
+        if (last && !existsSync(join(replies, `${last.id}.done`))) {
+          await writeFile(join(replies, `${last.id}.done`), '');
+          await writeFile(join(replies, `${last.id}.json`), JSON.stringify(reply));
+          return last;
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    };
+    const [spawned, request] = await Promise.all([
+      rpc('tools/call', { name: 'spawn_agent', arguments: { name: 'rev', dir: '/root/agent/x', task: 'review it' } }),
+      answer({ ok: true, text: 'Started rev' }),
+    ]);
+    assert.deepEqual([request.type, request.name, request.dir, request.task], ['spawn', 'rev', '/root/agent/x', 'review it']);
+    assert.equal(spawned.result.content[0].text, 'Started rev');
+    assert.ok(!existsSync(join(replies, `${request.id}.json`)), 'the reply is consumed');
+
+    const [refused, stop] = await Promise.all([
+      rpc('tools/call', { name: 'stop_agent', arguments: { name: 'other' } }),
+      answer({ ok: false, text: 'not yours' }),
+    ]);
+    assert.deepEqual([stop.type, stop.target], ['stop', 'other']);
+    assert.equal(refused.result.isError, true);
+    assert.equal(refused.result.content[0].text, 'not yours');
+
+    const missing = await rpc('tools/call', { name: 'spawn_agent', arguments: { name: 'x' } });
+    assert.equal(missing.result.isError, true);
   }));
