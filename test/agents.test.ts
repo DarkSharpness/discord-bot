@@ -14,19 +14,30 @@ const record: AgentRecord = {
   status: 'running',
   transcriptOffset: 0,
   eventsOffset: 0,
+  outboxOffset: 0,
+  inbox: [],
   model: 'haiku',
   mode: 'plan',
 };
 
-test('claude launch injects hooks and a session id', () => {
-  const spec = claude.launch({ record, hookCommand: "'node' 'hook.ts' 'ev'", stateDir: '/state', instructions: 'ctx' });
+const mcp = { name: 'relay', command: 'node', args: ['mcp.ts'], env: { RELAY_OUTBOX: '/o' }, tools: ['list_agents', 'send_message'] };
+
+test('claude launch injects hooks, the relay MCP server and a session id', () => {
+  const spec = claude.launch({ record, hookCommand: "'node' 'hook.ts' 'ev'", stateDir: '/state', instructions: 'ctx', mcp });
   assert.ok(spec.sessionId);
-  assert.deepEqual(spec.argv.slice(0, 4), ['--settings', '/state/claude-settings.json', '--append-system-prompt', 'ctx']);
+  const arg = (flag: string) => spec.argv[spec.argv.indexOf(flag) + 1];
+  assert.equal(arg('--settings'), '/state/claude-settings.json');
+  assert.equal(arg('--mcp-config'), '/state/claude-mcp.json');
+  assert.equal(arg('--allowedTools'), 'mcp__relay__list_agents,mcp__relay__send_message');
+  assert.equal(arg('--append-system-prompt'), 'ctx');
+  assert.equal(arg('--name'), 'claude');
+  const mcpConfig = JSON.parse(spec.files!.find((f) => f.path.endsWith('claude-mcp.json'))!.content);
+  assert.deepEqual(mcpConfig.mcpServers.relay, { type: 'stdio', command: 'node', args: ['mcp.ts'], env: { RELAY_OUTBOX: '/o' } });
   assert.ok(spec.argv.includes('--session-id'));
   assert.deepEqual(spec.argv.slice(spec.argv.indexOf('--model'), spec.argv.indexOf('--model') + 2), ['--model', 'haiku']);
   const settings = JSON.parse(spec.files![0]!.content);
   assert.equal(settings.hooks.Stop[0].hooks[0].command, "'node' 'hook.ts' 'ev'");
-  const resumed = claude.launch({ record, resume: 'abc', hookCommand: 'h', stateDir: '/s', instructions: '' });
+  const resumed = claude.launch({ record, resume: 'abc', hookCommand: 'h', stateDir: '/s', instructions: '', mcp });
   assert.ok(resumed.argv.includes('--resume') && !resumed.argv.includes('--session-id'));
 });
 
@@ -87,6 +98,9 @@ test('codex rollout records', () => {
     { type: 'tool', summary: 'exec_command · ls -la' },
   ]);
   assert.deepEqual(codex.parseTranscript({ type: 'event_msg', payload: { type: 'task_complete' } }), [{ type: 'turn-end' }]);
-  const launch = codex.launch({ record: { ...record, mode: 'never' }, resume: 'id1', hookCommand: '', stateDir: '', instructions: '' });
-  assert.deepEqual(launch.argv, ['resume', 'id1', '-C', '/repo', '-m', 'haiku', '-a', 'never']);
+  const launch = codex.launch({ record: { ...record, mode: 'never' }, resume: 'id1', hookCommand: '', stateDir: '', instructions: '', mcp });
+  assert.deepEqual(launch.argv.slice(0, 2), ['resume', 'id1']);
+  assert.ok(launch.argv.includes('mcp_servers.relay.command="node"'));
+  assert.ok(launch.argv.includes('mcp_servers.relay.env={ RELAY_OUTBOX = "/o" }'));
+  assert.deepEqual(launch.argv.slice(-6), ['-C', '/repo', '-m', 'haiku', '-a', 'never']);
 });

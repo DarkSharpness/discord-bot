@@ -6,6 +6,7 @@ import type { HookSignal, TranscriptItem } from './agents/types.ts';
 import type { AgentLaunchConfig } from './config.ts';
 import { fileSize, readJsonl } from './jsonl.ts';
 import { findMenu, type MenuOption } from './screen.ts';
+import type { OutboxEntry } from './mcp/server.ts';
 import type { AgentRecord } from './store.ts';
 import * as tmux from './tmux.ts';
 
@@ -22,6 +23,8 @@ export interface AgentSink {
   attention(reason: string, menu: MenuOption[] | null, screen: string): Promise<void>;
   sessionChanged(source: string): Promise<void>;
   exited(): Promise<void>;
+  /** The agent called send_message. */
+  outgoing(message: OutboxEntry): Promise<void>;
 }
 
 export interface SessionContext {
@@ -29,6 +32,8 @@ export interface SessionContext {
   terminal: { width: number; height: number };
   launch: AgentLaunchConfig;
   instructions: string;
+  /** The server's agent directory, read by the MCP server's list_agents. */
+  directoryFile: string;
   save(): Promise<void>;
   /** Transcripts already owned by other agents (for discovery). */
   claimedTranscripts(): Set<string>;
@@ -39,6 +44,8 @@ export interface SessionContext {
 export class UserError extends Error {}
 
 const HOOK_SCRIPT = fileURLToPath(new URL('./hooks/hook.ts', import.meta.url));
+const MCP_SCRIPT = fileURLToPath(new URL('./mcp/server.ts', import.meta.url));
+export const MCP_TOOLS = ['list_agents', 'send_message'];
 const POLL_MS = 700;
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 const normalize = (s: string) => s.replace(/\s+/g, ' ').trim();
@@ -87,6 +94,15 @@ export class AgentSession {
     return join(this.ctx.dataDir, 'agents', this.record.id);
   }
 
+  private get outboxFile(): string {
+    return join(this.stateDir, 'outbox.jsonl');
+  }
+
+  /** Running and waiting for input: not mid-turn, not on a dialog. */
+  get idle(): boolean {
+    return this.record.status === 'running' && !this.busy && !this.awaitingAnswer && !this.turnEndAt;
+  }
+
   private get eventsFile(): string {
     return join(this.stateDir, 'events.jsonl');
   }
@@ -102,6 +118,13 @@ export class AgentSession {
       stateDir: this.stateDir,
       hookCommand: [process.execPath, HOOK_SCRIPT, this.eventsFile].map(quote).join(' '),
       instructions: this.ctx.instructions,
+      mcp: {
+        name: 'relay',
+        command: process.execPath,
+        args: [MCP_SCRIPT],
+        env: { RELAY_DIRECTORY: this.ctx.directoryFile, RELAY_OUTBOX: this.outboxFile, RELAY_AGENT_ID: r.id },
+        tools: MCP_TOOLS,
+      },
     });
     for (const file of spec.files ?? []) await writeFile(file.path, file.content, { mode: 0o600 });
     const binary = await resolveCommand(this.ctx.launch.command);
@@ -114,6 +137,7 @@ export class AgentSession {
       transcript: undefined,
       transcriptOffset: 0,
       eventsOffset: await fileSize(this.eventsFile),
+      outboxOffset: await fileSize(this.outboxFile),
     } satisfies Partial<AgentRecord>);
     await this.ctx.save();
 
@@ -220,6 +244,7 @@ export class AgentSession {
       await this.pollTranscript();
       const before = this.record.transcript;
       await this.pollEvents();
+      await this.pollOutbox();
       await this.discover();
       if (this.record.transcript !== before) await this.pollTranscript();
       this.finishTurn();
@@ -233,6 +258,16 @@ export class AgentSession {
     } finally {
       this.ticking = false;
     }
+  }
+
+  /** Messages the agent sent with send_message (written by the MCP server). */
+  private async pollOutbox(): Promise<void> {
+    const { records, offset } = await readJsonl(this.outboxFile, this.record.outboxOffset);
+    if (offset === this.record.outboxOffset) return;
+    // Advance first: a message must never be sent twice, even if delivery fails.
+    this.record.outboxOffset = offset;
+    await this.ctx.save();
+    for (const entry of records) await this.sink.outgoing(entry as OutboxEntry);
   }
 
   private async pollEvents(): Promise<void> {

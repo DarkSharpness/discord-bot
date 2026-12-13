@@ -33,6 +33,10 @@ export async function hasSession(name: string): Promise<boolean> {
   }
 }
 
+export async function renameSession(from: string, to: string): Promise<void> {
+  await tmux('rename-session', '-t', `=${from}`, to);
+}
+
 export async function killSession(name: string): Promise<void> {
   await tmux('kill-session', '-t', `=${name}`).catch(() => {});
 }

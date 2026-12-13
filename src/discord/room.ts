@@ -6,12 +6,12 @@ import { AgentSession, UserError, type AgentSink } from '../agent-session.ts';
 import { adapterFor } from '../agents/index.ts';
 import type { Config } from '../config.ts';
 import { renderReply } from '../format/render.ts';
-import { handoffMessage, relayInstructions } from '../instructions.ts';
-import type { AgentRecord, RoomRecord, Store } from '../store.ts';
+import { agentMessage, relayInstructions } from '../instructions.ts';
+import type { OutboxEntry } from '../mcp/server.ts';
+import type { InboxMessage, RoomRecord, Store } from '../store.ts';
 import { withinRoots } from './files.ts';
 import { restartButton, terminalPanel } from './panels.ts';
-import type { Post, Poster } from './poster.ts';
-import { parseHandoff } from './routing.ts';
+import type { Identity, Post, Poster } from './poster.ts';
 
 export interface RelayContext {
   client: Client;
@@ -20,18 +20,13 @@ export interface RelayContext {
   store: Store;
   log(message: string): void;
   claimedTranscripts(): Set<string>;
+  /** Where the server's agent directory (for list_agents) is written. */
+  directoryFile(guildId: string): string;
+  /** Deliver a send_message from one agent to another agent of the same server. */
+  routeAgentMessage(from: Room, entry: OutboxEntry, sourceUrl: string): Promise<void>;
 }
 
-export interface NewAgent {
-  kind: string;
-  handle: string;
-  cwd: string;
-  model?: string;
-  mode?: string;
-  resume?: string;
-}
-
-/** Pending tool lines for one agent, shown as a single message that is edited as it grows. */
+/** Tool lines shown as one message that is edited as it grows. */
 interface Activity {
   lines: string[];
   posted: number;
@@ -39,117 +34,112 @@ interface Activity {
   timer?: NodeJS.Timeout;
 }
 
-/** Reaction on a delivered message while the agent works on it; replaced by ✅ when its turn ends. */
+/** Reactions: queued in the inbox → typed into the agent → its turn ended. */
+const QUEUED = '⏳';
 const WORKING = '👀';
 const DONE = '✅';
 const ACTIVITY_DEBOUNCE_MS = 1200;
 const TYPING_REFRESH_MS = 8000;
 const TYPING_MAX_MS = 60 * 60 * 1000;
-const HANDOFF_INLINE_LIMIT = 3000;
+const INLINE_MESSAGE_LIMIT = 3000;
 
-/** A Discord thread hosting one or more agents. Owns their sessions and their Discord output. */
+/** A Discord thread and its one agent. Owns the agent's session and everything it shows in Discord. */
 export class Room {
-  readonly sessions = new Map<string, AgentSession>();
   readonly record: RoomRecord;
+  readonly session: AgentSession;
+  /** Last human who spoke here; pinged on permission prompts. */
+  lastSpeaker: string | undefined;
   private readonly ctx: RelayContext;
   private output: Promise<unknown> = Promise.resolve();
-  private readonly activity = new Map<string, Activity>();
+  private activity: Activity | undefined;
   private typing: NodeJS.Timeout | undefined;
   private typingSince = 0;
-  /** Delivered messages awaiting a turn end, with the agents still working on them. */
-  private readonly inFlight = new Map<string, { message: Message; agents: Set<string> }>();
-  /** Last human who addressed an agent here; pinged on permission prompts. */
-  lastSpeaker: string | undefined;
+  /** Messages typed into the agent whose turn has not ended yet. */
+  private inFlight: Message[] = [];
+  private draining = false;
+  private pauseNoticed = false;
 
   constructor(record: RoomRecord, ctx: RelayContext) {
     this.record = record;
     this.ctx = ctx;
+    const agent = record.agent;
+    this.session = new AgentSession(agent, adapterFor(agent.kind), this.sink(), {
+      dataDir: ctx.config.dataDir,
+      terminal: ctx.config.terminal,
+      launch: ctx.config.agents[agent.kind] ?? { command: agent.kind, args: [] },
+      // A getter, so a launch after /rename uses the new name.
+      get instructions() {
+        return relayInstructions(agent.handle);
+      },
+      directoryFile: ctx.directoryFile(record.guildId),
+      save: () => ctx.store.save(),
+      claimedTranscripts: () => ctx.claimedTranscripts(),
+      log: ctx.log,
+    });
+  }
+
+  /** A record for a new agent, not yet launched. */
+  static newRecord(o: { channelId: string; guildId: string; name: string; kind: string; cwd: string; model?: string; mode?: string }): RoomRecord {
+    const id = randomUUID();
+    return {
+      channelId: o.channelId,
+      guildId: o.guildId,
+      agentTurns: 0,
+      relayMessages: [],
+      agent: {
+        id,
+        handle: o.name,
+        kind: o.kind,
+        cwd: o.cwd,
+        tmux: `relay-${o.name}-${id.slice(0, 6)}`,
+        model: o.model,
+        mode: o.mode,
+        launchedAt: Date.now(),
+        status: 'exited',
+        transcriptOffset: 0,
+        eventsOffset: 0,
+        outboxOffset: 0,
+        inbox: [],
+      },
+    };
   }
 
   get id(): string {
     return this.record.channelId;
   }
 
-  get handles(): string[] {
-    return this.record.agents.map((a) => a.handle);
+  get name(): string {
+    return this.record.agent.handle;
   }
 
-  /** The named session, or the room's default one. */
-  session(handle?: string | null): AgentSession {
-    const name = handle || this.record.defaultHandle;
-    const session = this.sessions.get(name);
-    if (!session) throw new UserError(`No agent @${name} in this thread. Agents here: ${this.handles.map((h) => '@' + h).join(', ')}`);
-    return session;
-  }
-
-  /** Re-create sessions from saved records after a relay restart. */
+  /** Reattach after a relay restart. */
   restore(): void {
-    for (const record of this.record.agents) {
-      const session = this.attach(record);
-      if (record.status === 'running') session.watch();
-    }
+    if (this.record.agent.status === 'running') this.session.watch();
   }
 
-  async addAgent(spec: NewAgent): Promise<AgentSession> {
-    const id = randomUUID();
-    const record: AgentRecord = {
-      id,
-      handle: spec.handle,
-      kind: spec.kind,
-      cwd: spec.cwd,
-      tmux: `relay-${spec.handle}-${id.slice(0, 6)}`,
-      model: spec.model ?? this.ctx.config.agents[spec.kind]?.model,
-      mode: spec.mode ?? this.ctx.config.agents[spec.kind]?.mode,
-      launchedAt: Date.now(),
-      status: 'exited',
-      transcriptOffset: 0,
-      eventsOffset: 0,
-    };
-    this.record.agents.push(record);
-    const session = this.attach(record);
-    try {
-      await session.start(spec.resume);
-    } catch (error) {
-      this.record.agents = this.record.agents.filter((a) => a !== record);
-      this.sessions.delete(record.handle);
-      throw error;
-    }
-    await this.ctx.store.save();
-    return session;
+  async restart(): Promise<void> {
+    if (await this.session.alive()) throw new UserError(`${this.name} is already running.`);
+    await this.session.start(this.record.agent.sessionId);
+    void this.afterStart();
   }
 
-  /** Resume an exited agent's native session in a fresh tmux session. */
-  async restart(handle: string): Promise<void> {
-    const session = this.session(handle);
-    if (await session.alive()) throw new UserError(`@${handle} is already running.`);
-    await session.start(session.record.sessionId);
-    void this.afterStart(session);
-  }
-
-  /** Watch an agent's startup; surface dialogs, then send an optional first prompt. */
-  async afterStart(session: AgentSession, prompt?: string): Promise<void> {
-    const state = await session.waitUntilReady();
+  /** Watch startup; surface dialogs, then send an optional first prompt. */
+  async afterStart(prompt?: string): Promise<void> {
+    const state = await this.session.waitUntilReady();
     if (!prompt) return;
     if (state === 'ready') {
-      await session.send(prompt).catch((e) => this.notice(`⚠️ Could not send the first prompt: ${(e as Error).message}`));
+      await this.session.send(prompt).catch((e) => this.notice(`⚠️ Could not send the first prompt: ${(e as Error).message}`));
     } else {
-      await this.notice(`-# The first prompt was not sent because @${session.record.handle} is not ready. Resend it when it is.`);
+      await this.notice(`-# The first prompt was not sent because ${this.name} is not ready. Resend it when it is.`);
     }
   }
 
-  private attach(record: AgentRecord): AgentSession {
-    const session = new AgentSession(record, adapterFor(record.kind), this.sink(record.handle), {
-      dataDir: this.ctx.config.dataDir,
-      terminal: this.ctx.config.terminal,
-      launch: this.ctx.config.agents[record.kind] ?? { command: record.kind, args: [] },
-      instructions: relayInstructions(record.handle),
-      save: () => this.ctx.store.save(),
-      claimedTranscripts: () => this.ctx.claimedTranscripts(),
-      log: this.ctx.log,
-    });
-    this.sessions.set(record.handle, session);
-    return session;
+  async close(): Promise<void> {
+    await this.session.kill();
+    this.stopTyping();
   }
+
+  // ---- Discord output ------------------------------------------------------------
 
   async channel(): Promise<SendableChannels> {
     const channel = await this.ctx.client.channels.fetch(this.id);
@@ -165,11 +155,11 @@ export class Room {
     return next;
   }
 
-  /** Post as an agent (when `handle` is set) or as the relay itself. */
-  post(post: Post, handle?: string): Promise<Message> {
+  /** Post as `as` (an agent or forwarded identity) or as the relay itself. */
+  post(post: Post, as?: Identity): Promise<Message> {
     return this.enqueue(async () => {
-      const message = await this.ctx.poster.send(await this.channel(), post, handle ? { name: handle } : undefined);
-      this.remember(message.id, handle ?? '');
+      const message = await this.ctx.poster.send(await this.channel(), post, as);
+      this.remember(message.id);
       return message;
     });
   }
@@ -178,135 +168,173 @@ export class Room {
     return this.post({ content, ...extra });
   }
 
-  private remember(messageId: string, handle: string): void {
-    const map = this.record.authorship;
-    map[messageId] = handle;
-    const ids = Object.keys(map);
-    if (ids.length > 300) for (const id of ids.slice(0, ids.length - 300)) delete map[id];
+  private remember(messageId: string): void {
+    this.record.relayMessages.push(messageId);
+    if (this.record.relayMessages.length > 300) this.record.relayMessages.splice(0, this.record.relayMessages.length - 300);
   }
 
-  /**
-   * Deliver text from a human (or another agent) to an agent. With `message`,
-   * the Discord message shows 👀 until the agent's turn ends, then ✅. A message
-   * sent mid-turn joins that turn, so "the next turn end" covers both cases.
-   */
-  async deliver(handle: string, text: string, message?: Message): Promise<void> {
-    const session = this.session(handle);
-    await session.send(text);
-    if (!message) return;
-    const tracked = this.inFlight.get(message.id) ?? { message, agents: new Set<string>() };
-    tracked.agents.add(session.record.handle);
-    this.inFlight.set(message.id, tracked);
-    await message.react(WORKING).catch(() => {});
+  isRelayMessage(id: string): boolean {
+    return this.record.relayMessages.includes(id);
   }
 
-  /** The agent finished a turn (done = true) or exited: settle the messages it was working on. */
-  private async settle(handle: string, done: boolean): Promise<void> {
-    for (const [id, tracked] of this.inFlight) {
-      if (!tracked.agents.delete(handle) || tracked.agents.size) continue;
-      this.inFlight.delete(id);
-      const me = this.ctx.client.user?.id;
-      await tracked.message.reactions.cache.get(WORKING)?.users.remove(me).catch(() => {});
-      if (done) await tracked.message.react(DONE).catch(() => {});
-    }
-  }
-
-  async close(): Promise<void> {
-    for (const session of this.sessions.values()) await session.kill();
-    this.stopTyping();
-  }
-
-  // ---- agent output ----------------------------------------------------------
-
-  private sink(handle: string): AgentSink {
-    return {
-      text: (text) => this.agentText(handle, text),
-      tool: async (summary) => this.agentTool(handle, summary),
-      terminalPrompt: async (text) => {
-        const quoted = text.slice(0, 1500).split('\n').map((l) => `> ${l}`).join('\n');
-        await this.notice(`-# 🖥️ typed in @${handle}'s terminal\n${quoted}`);
-      },
-      error: async (text) => {
-        await this.notice(`⚠️ **@${handle}**: ${text.slice(0, 1800)}`);
-      },
-      busy: () => this.updateTyping(),
-      turnEnded: () => void this.settle(handle, true),
-      attention: async (reason, menu, screen) => {
-        await this.closeActivity(handle);
-        await this.post(
-          terminalPanel({ channelId: this.id, handle, screen, menu, title: `🔐 **@${handle}** — ${reason}`, ping: this.pingTarget() }),
-        );
-      },
-      sessionChanged: async (source) => {
-        await this.notice(`-# ↪️ @${handle} switched to a new session (${source}).`);
-      },
-      exited: async () => {
-        await this.settle(handle, false);
-        await this.closeActivity(handle);
-        this.updateTyping();
-        await this.notice(`⏹️ **@${handle}** exited.`, { components: [restartButton(this.id, handle)] });
-      },
-    };
-  }
-
-  private pingTarget(): string[] {
-    const who = this.lastSpeaker ?? this.ctx.config.allowedUsers[0];
-    return who ? [who] : [];
-  }
-
-  private async agentText(handle: string, text: string): Promise<void> {
-    await this.closeActivity(handle);
-    const record = this.session(handle).record;
+  private async render(text: string): Promise<Post[]> {
     const { config } = this.ctx;
-    const messages = await renderReply(text, {
-      cwd: record.cwd,
+    return renderReply(text, {
+      cwd: this.record.agent.cwd,
       maxParts: config.maxReplyParts,
       maxUploadBytes: config.maxUploadBytes,
       allowEmbed: async (path) => !(await withinRoots(path, [config.dataDir], [])), // the relay's token lives there
     });
-    for (const message of messages) await this.post(message, handle);
-    await this.handoff(handle, text);
   }
 
-  /** If the reply starts with @other, pass it to that agent (bounded by maxAgentTurns). */
-  private async handoff(from: string, text: string): Promise<void> {
-    const handoff = parseHandoff(text, this.handles, from);
-    if (!handoff) return;
+  // ---- input ---------------------------------------------------------------------
+
+  /**
+   * A human's message: typed in at once, like typing in the terminal (Claude
+   * folds it into a running turn). `message` shows 👀 until the turn ends, then ✅.
+   */
+  async fromHuman(text: string, message?: Message): Promise<void> {
+    this.lastSpeaker = message?.author.id ?? this.lastSpeaker;
+    this.record.agentTurns = 0; // a human spoke: agent messages may flow again
+    this.pauseNoticed = false;
+    await this.session.send(text);
+    if (message) await this.track(message);
+    void this.drain();
+  }
+
+  private async track(message: Message): Promise<void> {
+    this.inFlight.push(message);
+    await message.reactions.cache.get(QUEUED)?.users.remove(this.ctx.client.user?.id).catch(() => {});
+    await message.react(WORKING).catch(() => {});
+  }
+
+  /** The turn ended (done) or the agent stopped: settle the messages it was working on. */
+  private async settle(done: boolean): Promise<void> {
+    const messages = this.inFlight;
+    this.inFlight = [];
+    for (const message of messages) {
+      await message.reactions.cache.get(WORKING)?.users.remove(this.ctx.client.user?.id).catch(() => {});
+      if (done) await message.react(DONE).catch(() => {});
+    }
+  }
+
+  /** A message from another agent: shown here at once, typed in when the agent is idle. */
+  async receive(entry: OutboxEntry, from: string, fromId: string, sourceUrl: string): Promise<void> {
+    const header = `-# 📨 from **${from}** · [source](${sourceUrl})`;
+    const [first, ...rest] = await this.render(entry.text);
+    const notice = await this.post({ ...first, content: `${header}\n${first?.content ?? ''}`.slice(0, 2000), files: first?.files }, { name: `📨 ${from}` });
+    for (const part of rest) await this.post(part, { name: `📨 ${from}` });
+    await notice.react(QUEUED).catch(() => {});
+    const item: InboxMessage = { id: entry.id, from, fromId, text: entry.text, at: entry.at, sourceUrl, noticeId: notice.id };
+    this.record.agent.inbox.push(item);
+    await this.ctx.store.save();
+    if (this.record.agent.status !== 'running') {
+      await this.notice(`-# ${this.name} is stopped; the message waits in its inbox. /restart delivers it.`);
+    }
+    void this.drain();
+  }
+
+  /** Type the next queued agent message into the agent, if it is idle and the loop guard allows. */
+  async drain(): Promise<void> {
+    const agent = this.record.agent;
+    if (this.draining || !agent.inbox.length || !this.session.idle) return;
     const limit = this.ctx.config.maxAgentTurns;
     if (this.record.agentTurns >= limit) {
-      await this.notice(`⏸️ Paused agent-to-agent hand-off after ${limit} turns. Address an agent yourself to continue.`);
+      if (!this.pauseNoticed) {
+        this.pauseNoticed = true;
+        await this.notice(`⏸️ ${limit} agent messages in a row without a human: holding ${agent.inbox.length} queued message(s). Say anything here to resume.`);
+      }
       return;
     }
-    this.record.agentTurns++;
-    let file: string | undefined;
-    if (handoff.body.length > HANDOFF_INLINE_LIMIT) {
-      const dir = join(this.ctx.config.dataDir, 'handoff', this.id);
-      await mkdir(dir, { recursive: true, mode: 0o700 });
-      file = join(dir, `${Date.now()}-${from}-to-${handoff.target}.md`);
-      await writeFile(file, handoff.body, { mode: 0o600 });
-    }
+    this.draining = true;
     try {
-      await this.deliver(handoff.target, handoffMessage(from, handoff.body, file));
-      await this.notice(`-# ↪️ handed to @${handoff.target} (${this.record.agentTurns}/${limit})`);
-    } catch (error) {
-      await this.notice(`⚠️ Could not hand off to @${handoff.target}: ${(error as Error).message}`);
+      const item = agent.inbox[0]!;
+      let file: string | undefined;
+      if (item.text.length > INLINE_MESSAGE_LIMIT) {
+        const dir = join(this.ctx.config.dataDir, 'messages', agent.id);
+        await mkdir(dir, { recursive: true, mode: 0o700 });
+        file = join(dir, `${item.at}-${item.from}.md`);
+        await writeFile(file, item.text, { mode: 0o600 });
+      }
+      try {
+        await this.session.send(agentMessage(item.from, item.text, file));
+      } catch (error) {
+        if (!(error instanceof UserError)) this.ctx.log(`${this.name}: inbox delivery failed: ${(error as Error).message}`);
+        return; // e.g. a dialog is open: retry on a later drain
+      }
+      agent.inbox.shift();
+      this.record.agentTurns++;
+      await this.ctx.store.save();
+      const notice = item.noticeId ? await (await this.channel()).messages.fetch(item.noticeId).catch(() => null) : null;
+      if (notice) await this.track(notice);
+    } finally {
+      this.draining = false;
     }
-    await this.ctx.store.save();
   }
 
-  private agentTool(handle: string, summary: string): void {
+  // ---- agent output --------------------------------------------------------------
+
+  private sink(): AgentSink {
+    return {
+      text: (text) => this.agentText(text),
+      tool: async (summary) => this.agentTool(summary),
+      terminalPrompt: async (text) => {
+        if (text.startsWith('[Message from agent ')) return; // our own delivery, already shown as 📨
+        const quoted = text.slice(0, 1500).split('\n').map((l) => `> ${l}`).join('\n');
+        await this.notice(`-# 🖥️ typed in ${this.name}'s terminal\n${quoted}`);
+      },
+      error: async (text) => {
+        await this.notice(`⚠️ **${this.name}**: ${text.slice(0, 1800)}`);
+      },
+      busy: () => this.updateTyping(),
+      turnEnded: () => {
+        void this.settle(true).then(() => this.drain());
+      },
+      attention: async (reason, menu, screen) => {
+        await this.closeActivity();
+        const ping = this.lastSpeaker ?? this.ctx.config.allowedUsers[0];
+        await this.post(terminalPanel({ channelId: this.id, handle: this.name, screen, menu, title: `🔐 **${this.name}** — ${reason}`, ping: ping ? [ping] : [] }));
+      },
+      sessionChanged: async (source) => {
+        await this.notice(`-# ↪️ ${this.name} switched to a new session (${source}).`);
+      },
+      exited: async () => {
+        await this.settle(false);
+        await this.closeActivity();
+        this.updateTyping();
+        await this.notice(`⏹️ **${this.name}** stopped.`, { components: [restartButton(this.id, this.name)] });
+      },
+      outgoing: (entry) => this.agentSent(entry),
+    };
+  }
+
+  private async agentText(text: string): Promise<void> {
+    await this.closeActivity();
+    for (const message of await this.render(text)) await this.post(message, { name: this.name });
+  }
+
+  /** The agent called send_message: show it here, then hand it to the recipient. */
+  private async agentSent(entry: OutboxEntry): Promise<void> {
+    await this.closeActivity();
+    const [first, ...rest] = await this.render(entry.text);
+    const as = { name: `${this.name} → ${entry.to}` };
+    const shown = await this.post({ ...first, content: `-# 📤 to **${entry.to}**\n${first?.content ?? ''}`.slice(0, 2000), files: first?.files }, as);
+    for (const part of rest) await this.post(part, as);
+    await this.ctx.routeAgentMessage(this, entry, shown.url).catch((e) => this.notice(`⚠️ Could not deliver to ${entry.to}: ${(e as Error).message}`));
+  }
+
+  private agentTool(summary: string): void {
     if (!this.ctx.config.showTools) return;
+    if (summary.startsWith('mcp__relay__send_message')) return; // shown as 📤 instead
     const [name, ...rest] = summary.split(' · ');
     const detail = rest.join(' · ').replaceAll('`', 'ˋ');
-    const line = `-# 🔧 ${name}${detail ? ` \`${detail}\`` : ''}`;
-    let activity = this.activity.get(handle);
-    if (!activity) this.activity.set(handle, (activity = { lines: [], posted: 0 }));
-    activity.lines.push(line);
-    activity.timer ??= setTimeout(() => void this.flushActivity(handle), ACTIVITY_DEBOUNCE_MS);
+    const activity = (this.activity ??= { lines: [], posted: 0 });
+    activity.lines.push(`-# 🔧 ${name}${detail ? ` \`${detail}\`` : ''}`);
+    activity.timer ??= setTimeout(() => void this.flushActivity(), ACTIVITY_DEBOUNCE_MS);
   }
 
-  private flushActivity(handle: string): Promise<void> {
-    const activity = this.activity.get(handle);
+  private flushActivity(): Promise<void> {
+    const activity = this.activity;
     if (!activity) return Promise.resolve();
     clearTimeout(activity.timer);
     activity.timer = undefined;
@@ -321,22 +349,21 @@ export class Room {
         activity.lines = activity.lines.slice(activity.message ? activity.posted : 0);
         while (activity.lines.join('\n').length > 1900) activity.lines.shift();
         content = activity.lines.join('\n');
-        activity.message = await this.ctx.poster.send(channel, { content }, { name: handle });
-        this.remember(activity.message.id, handle);
+        activity.message = await this.ctx.poster.send(channel, { content }, { name: this.name });
+        this.remember(activity.message.id);
       }
       activity.posted = activity.lines.length;
     });
   }
 
   /** Flush pending tool lines; the next tool call starts a new activity message. */
-  private async closeActivity(handle: string): Promise<void> {
-    await this.flushActivity(handle);
-    this.activity.delete(handle);
+  private async closeActivity(): Promise<void> {
+    await this.flushActivity();
+    this.activity = undefined;
   }
 
   private updateTyping(): void {
-    const busy = [...this.sessions.values()].some((s) => s.busy);
-    if (!busy) return this.stopTyping();
+    if (!this.session.busy) return this.stopTyping();
     if (this.typing) return;
     this.typingSince = Date.now();
     const pulse = () => {
@@ -350,5 +377,11 @@ export class Room {
   private stopTyping(): void {
     clearInterval(this.typing);
     this.typing = undefined;
+  }
+
+  /** One-line state for /status and the agent directory. */
+  get state(): 'idle' | 'working' | 'stopped' {
+    if (this.record.agent.status !== 'running') return 'stopped';
+    return this.session.idle ? 'idle' : 'working';
   }
 }

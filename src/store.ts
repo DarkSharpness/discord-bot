@@ -1,10 +1,24 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
+/** A message from another agent, waiting in an agent's inbox until it is idle. */
+export interface InboxMessage {
+  id: string;
+  /** Sender's name and agent id at the time of sending. */
+  from: string;
+  fromId: string;
+  text: string;
+  at: number;
+  /** Link to the sender's copy of the message in its own thread. */
+  sourceUrl?: string;
+  /** The 📨 message showing it in the recipient's thread (for reactions). */
+  noticeId?: string;
+}
+
 /** Persistent record of one agent process living in a tmux session. */
 export interface AgentRecord {
   id: string;
-  /** Name used to address the agent inside its room, e.g. `claude`, `codex-2`. */
+  /** The agent's name, unique within its server; also the thread title. */
   handle: string;
   kind: string;
   cwd: string;
@@ -18,27 +32,52 @@ export interface AgentRecord {
   transcript?: string;
   transcriptOffset: number;
   eventsOffset: number;
+  outboxOffset: number;
+  inbox: InboxMessage[];
   /** Launched with --resume: skip the history already in the transcript. */
   resumed?: boolean;
   /** Relay instructions delivered (agents without a system-prompt flag get them with the first message). */
   introduced?: boolean;
 }
 
-/** A Discord thread (or channel) hosting one or more agents. */
+/** A Discord thread with its one agent. */
 export interface RoomRecord {
   channelId: string;
   guildId: string;
-  title: string;
-  agents: AgentRecord[];
-  defaultHandle: string;
-  /** Consecutive agent→agent hand-offs since a human last spoke. */
+  agent: AgentRecord;
+  /** Agent messages delivered since a human last spoke here (loop guard). */
   agentTurns: number;
-  /** Discord message id → handle of the agent that produced it (for reply routing). */
-  authorship: Record<string, string>;
+  /** Ids of recent messages the relay posted here; replying to one addresses the agent. */
+  relayMessages: string[];
 }
 
 export interface State {
   rooms: Record<string, RoomRecord>;
+}
+
+/** Bring state written by older versions up to date. */
+function migrate(state: State): State {
+  const taken = new Map<string, Set<string>>();
+  for (const room of Object.values(state.rooms)) {
+    const old = room as RoomRecord & { agents?: AgentRecord[]; authorship?: Record<string, string>; defaultHandle?: string; title?: string };
+    // v1 rooms could hold several agents; a room now has exactly one.
+    if (old.agents) {
+      old.agent = old.agents.find((a) => a.handle === old.defaultHandle) ?? old.agents[0]!;
+      old.relayMessages = Object.keys(old.authorship ?? {});
+      delete old.agents, delete old.authorship, delete old.defaultHandle, delete old.title;
+    }
+    room.agent.inbox ??= [];
+    room.agent.outboxOffset ??= 0;
+    room.relayMessages ??= [];
+    // Names are unique per server.
+    const names = taken.get(room.guildId) ?? new Set<string>();
+    taken.set(room.guildId, names);
+    let name = room.agent.handle;
+    for (let n = 2; names.has(name); n++) name = `${room.agent.handle}-${n}`;
+    room.agent.handle = name;
+    names.add(name);
+  }
+  return state;
 }
 
 /** JSON file with atomic, serialized writes. Callers mutate `data` then call `save()`. */
@@ -53,8 +92,9 @@ export class Store {
 
   async load(): Promise<void> {
     try {
-      this.data = JSON.parse(await readFile(this.file, 'utf8')) as State;
-      this.data.rooms ??= {};
+      const data = JSON.parse(await readFile(this.file, 'utf8')) as State;
+      data.rooms ??= {};
+      this.data = migrate(data);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }

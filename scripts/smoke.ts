@@ -2,7 +2,7 @@
 // AgentSession and print everything the sink receives.
 //   node scripts/smoke.ts [claude] [model]
 // Uses a cheap model, answers one permission prompt, runs /clear, then exits.
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AgentSession, type AgentSink } from '../src/agent-session.ts';
@@ -39,6 +39,7 @@ const sink: AgentSink = {
   error: async (t) => emit('error', t),
   busy: (b) => emit(b ? 'busy' : 'idle'),
   turnEnded: () => emit('turn-ended'),
+  outgoing: async (m) => emit('outgoing', m.to, JSON.stringify(m.text.slice(0, 80))),
   attention: async (reason, menu) => emit('attention', reason, menu),
   sessionChanged: async (source) => emit(`session:${source}`),
   exited: async () => emit('exited'),
@@ -56,12 +57,15 @@ const record: AgentRecord = {
   status: 'exited',
   transcriptOffset: 0,
   eventsOffset: 0,
+  outboxOffset: 0,
+  inbox: [],
 };
 const session = new AgentSession(record, adapterFor(kind), sink, {
   dataDir,
   terminal: { width: 120, height: 40 },
   launch: { command: kind, args: [] },
   instructions: relayInstructions(kind),
+  directoryFile: join(dataDir, 'directory.json'),
   save: async () => {},
   claimedTranscripts: () => new Set(),
   log: (m) => log('log:', m),
@@ -72,6 +76,12 @@ try {
   log('ready:', await session.waitUntilReady());
   await session.send('Reply with a 2-row markdown table of two fruits and their colors. No tools.');
   await waitFor('text');
+  await waitFor('idle');
+
+  // The relay's MCP tools: send_message must work without a permission prompt.
+  await writeFile(join(dataDir, 'directory.json'), JSON.stringify({ agents: [{ id: 'peer', name: 'reviewer', kind: 'claude', cwd, status: 'idle', queued: 0 }] }));
+  await session.send('Use your send_message tool to send the text "ping from smoke" to the agent named reviewer. Then say "sent".');
+  await waitFor('outgoing');
   await waitFor('idle');
 
   await session.send('Use the Bash tool to run exactly: touch smoke.txt . Then say "done".');

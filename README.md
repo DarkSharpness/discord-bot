@@ -2,12 +2,12 @@
 
 Run coding agents (Claude Code, Codex) on your machine and drive them from Discord.
 
-- `/new dir:~/project` starts an agent **in a tmux session** and opens a **Discord thread** for it.
+- `/new dir:~/project` starts an agent **in a tmux session** and opens a **Discord thread** for it: one thread, one agent.
 - Mention the bot in the thread to talk to the agent. Its replies, tool activity, images and permission prompts come back to the thread.
-- Several agents can share a thread and hand work to each other.
+- Agents message each other through the relay's `send_message` tool; each thread shows what its agent sent and received.
 - Every agent is an ordinary tmux session: `tmux attach -t relay-claude-…` to watch or take over locally.
 
-The relay launches the agent itself, so it knows exactly which process and session it is talking to. For Claude Code it injects lifecycle hooks through `--settings`, so session changes (`/clear`, `/resume`), turn start/end and permission prompts are *reported* by Claude rather than guessed from the screen.
+The relay launches the agent itself, so it knows exactly which process and session it is talking to. For Claude Code it injects lifecycle hooks through `--settings`, so session changes, turn start/end and permission prompts are *reported* by Claude rather than guessed from the screen.
 
 ## Setup
 
@@ -43,7 +43,7 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 | `agents` | claude, codex | Per kind: `command`, extra `args`, default `model` and `mode`. |
 | `showTools` | `true` | Show tool calls as a compact activity message. |
 | `agentIdentities` | `true` | Post replies through a webhook under each agent's name. |
-| `maxAgentTurns` | `6` | Agent→agent hand-offs allowed before a human must speak again. |
+| `maxAgentTurns` | `6` | Agent messages a thread accepts in a row before a human must speak there again. |
 | `maxReplyParts` | `4` | Longer replies become a preview plus `reply.md`. |
 | `maxUploadBytes` | 10 MiB | Largest local file an agent can embed. |
 | `terminal` | `120×40` | tmux window size. Narrower renders better on phones. |
@@ -52,18 +52,17 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 
 | Command | |
 | --- | --- |
-| `/new dir [agent] [name] [prompt] [model] [mode] [resume]` | New thread with a new agent. `dir` autocompletes paths; `resume` lists previous sessions in that directory. |
-| `/add [agent] [dir] [name] …` | Add another agent to the current thread. |
-| `/status` | Agents in this thread (or all threads), with their tmux names and session ids. |
-| `/screen [to]` | Terminal snapshot with buttons: menu options, ↑ ↓ Enter Esc, refresh. |
-| `/keys keys [to]` | Send tmux keys, e.g. `Escape`, `C-c`, `Down Enter`. |
-| `/interrupt [to]` | Press Escape (stop the current turn). |
-| `/kill [to]` · `/restart [to]` | Stop an agent, or resume its session in a new tmux session. |
-| `/default to` | Which agent gets messages that do not name one. |
-| `/close` | Stop every agent in the thread and archive it. |
+| `/new dir [agent] [name] [prompt] [model] [mode] [resume]` | New thread with a new agent. `name` is unique per server (default `claude`, `claude-2`, …) and becomes the thread title. `dir` autocompletes paths; `resume` lists previous sessions in that directory. |
+| `/status` | This thread's agent (state, tmux name, session id, queued messages), or every agent of the server. |
+| `/screen` | Terminal snapshot with buttons: menu options, ↑ ↓ Enter Esc, refresh. |
+| `/keys keys` | Send tmux keys, e.g. `Escape`, `C-c`, `Down Enter`. |
+| `/interrupt` | Press Escape (stop the current turn). |
+| `/kill` · `/restart` | Stop the agent (its conversation is kept), or resume it in a new tmux session. |
+| `/rename name` | Rename the agent; the thread title and tmux session follow. |
+| `/close` | Stop the agent and archive the thread. |
 | `/file path [private]` | Show a local file or directory without involving an agent. Images are attached (SVG is rendered to PNG, original attached too), Markdown is rendered (with its local images), code is shown highlighted, and long or binary files are attached. Paths may be relative to the thread's agent directory, and they autocomplete. Only paths under `workspaceRoots` or an agent's directory are allowed; the relay's data directory is always refused. |
 
-**Talking.** In an agent thread, `@Bot fix the failing test`. The message gets 👀 once it is typed into the agent, and ✅ when the agent finishes that turn. A message sent while the agent is still working joins the current turn (Claude reads it at its next step), so its ✅ comes with that turn's end. Mentioning the bot where there is no agent gets a short hint on how to start one. Replying to an agent's message also counts as addressing it. Text starting with `/` goes to the agent as a slash command (`@Bot /compact`). Attachments are saved locally and their paths appended to the prompt, so agents can read images and files you send.
+**Talking.** In an agent thread, `@Bot fix the failing test`. The message gets 👀 once it is typed into the agent, and ✅ when the agent finishes that turn. A message sent while the agent is still working joins the current turn (Claude reads it at its next step), so its ✅ comes with that turn's end. Mentioning the bot where there is no agent gets a short hint on how to start one. Replying to an agent's message also counts as addressing it. Text starting with `/` goes to the agent as a slash command (`@Bot /compact`), except `/clear` and `/resume`, which would swap out the thread's conversation and are refused. Attachments are saved locally and their paths appended to the prompt, so agents can read images and files you send.
 
 **Output.**
 - Replies are converted for Discord. Long text is split without breaking code blocks (a split block is closed and reopened with its language), and pipe tables become aligned monospace blocks. Very long replies are sent as a preview plus the full text as `reply.md`.
@@ -76,14 +75,24 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 
 ## Collaboration
 
-A thread is a *room*. It can hold several agents, each with a handle (`claude`, `codex`, `reviewer`, …):
+One thread holds one agent, so a thread is that agent's whole context. Agents reach each other through two tools the relay adds to every agent (an MCP server, pre-approved, so no permission prompts):
 
-- `@Bot codex: review the diff` or `@Bot @codex …` addresses one agent; `all: …` addresses every running agent. Otherwise the message goes to the agent you replied to, or to the room default.
-- An agent hands work to another by **starting its reply with `@handle`**. The relay posts the reply as usual and also delivers it to that agent as `[from @claude] …`. Long hand-offs are written to a file and the agent is pointed at it.
-- Hand-offs are capped at `maxAgentTurns` in a row; any human message resets the count.
-- Each agent is told its handle and these conventions in its system prompt. Codex has no system-prompt flag, so it gets them with its first message.
+- `list_agents()`: the other agents of the same server, with kind, state and directory.
+- `send_message(to, text)`: asynchronous; returns at once. A reply, if any, comes back the same way.
 
-Separate threads are independent rooms, so you can run any number of agents in parallel.
+What each thread shows:
+
+- 📤 `claude → reviewer`: a message its agent sent.
+- 📨 `claude`: a message it received, with a link to the sender's copy. Reactions track it: ⏳ queued, 👀 typed in, ✅ the turn that handled it ended.
+
+Delivery rules:
+
+- Messages from **humans** are typed in at once, like typing in the terminal: Claude folds them into a running turn.
+- Messages from **agents** wait in the recipient's inbox until it is idle, so they never interrupt a turn or land on an open dialog. The inbox survives relay restarts; a stopped agent gets its messages after `/restart`.
+- After `maxAgentTurns` agent messages in a row without a human speaking in that thread, delivery pauses until someone says something there.
+- Agents can only reach agents of the **same Discord server**.
+
+Each agent is told its name and these tools in its system prompt. Codex has no system-prompt flag, so it gets them with its first message.
 
 ## Agents
 
@@ -114,6 +123,7 @@ src/
   agent-session.ts     one agent in tmux: launch, input, hook events + transcript → AgentSink
   agents/              adapters (claude, codex) and tool-call summaries
   hooks/hook.ts        hook entry point: appends the payload to the agent's events.jsonl
+  mcp/server.ts        MCP server for agents (list_agents, send_message), file-based like the hooks
   format/              Markdown → Discord (splitting, tables, file links, uploads)
   discord/             bot (commands, messages, buttons), rooms, routing, webhooks, panels
 test/                  unit tests (node:test)
@@ -123,7 +133,7 @@ scripts/smoke.ts       end-to-end run against a real agent in tmux, no Discord
 ```bash
 npm run check   # typecheck
 npm test        # unit tests
-npm run smoke   # real Claude (haiku) in tmux: reply, permission prompt, /clear, exit
+npm run smoke   # real Claude (haiku) in tmux: reply, send_message, permission prompt, /clear, exit
 ```
 
 ## Security notes

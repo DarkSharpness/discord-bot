@@ -31,16 +31,29 @@ export const claude: AgentAdapter = {
   systemPrompt: true,
   attentionHook: true,
 
-  launch({ record, resume, hookCommand, stateDir, instructions }: LaunchRequest): LaunchSpec {
+  launch({ record, resume, hookCommand, stateDir, instructions, mcp }: LaunchRequest): LaunchSpec {
     const hook = [{ hooks: [{ type: 'command', command: hookCommand, timeout: 10 }] }];
     const settings = { hooks: { SessionStart: hook, UserPromptSubmit: hook, Stop: hook, Notification: hook } };
     const settingsFile = join(stateDir, 'claude-settings.json');
+    const mcpFile = join(stateDir, 'claude-mcp.json');
+    const mcpConfig = { mcpServers: { [mcp.name]: { type: 'stdio', command: mcp.command, args: mcp.args, env: mcp.env } } };
     const sessionId = resume ? undefined : randomUUID();
-    const argv = ['--settings', settingsFile, '--append-system-prompt', instructions];
+    const argv = [
+      '--settings', settingsFile,
+      '--mcp-config', mcpFile,
+      // The relay's own tools never need a permission prompt.
+      '--allowedTools', mcp.tools.map((t) => `mcp__${mcp.name}__${t}`).join(','),
+      '--append-system-prompt', instructions,
+      '--name', record.handle,
+    ];
     if (record.model) argv.push('--model', record.model);
     if (record.mode) argv.push('--permission-mode', record.mode);
     argv.push(...(resume ? ['--resume', resume] : ['--session-id', sessionId!]));
-    return { argv, files: [{ path: settingsFile, content: JSON.stringify(settings, null, 2) }], sessionId };
+    const files = [
+      { path: settingsFile, content: JSON.stringify(settings, null, 2) },
+      { path: mcpFile, content: JSON.stringify(mcpConfig, null, 2) },
+    ];
+    return { argv, files, sessionId };
   },
 
   parseHook(payload): HookSignal | null {

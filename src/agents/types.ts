@@ -31,6 +31,17 @@ export interface LaunchRequest {
   stateDir: string;
   /** Relay context for the agent's system prompt. */
   instructions: string;
+  /** The relay's MCP server (list_agents, send_message), to register with the agent. */
+  mcp: McpServer;
+}
+
+export interface McpServer {
+  name: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  /** Tool names, for agents that need them pre-approved. */
+  tools: string[];
 }
 
 export interface LaunchSpec {

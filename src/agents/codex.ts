@@ -24,8 +24,16 @@ export const codex: AgentAdapter = {
   systemPrompt: false,
   attentionHook: false,
 
-  launch({ record, resume }: LaunchRequest): LaunchSpec {
+  launch({ record, resume, mcp }: LaunchRequest): LaunchSpec {
     const argv = resume ? ['resume', resume] : [];
+    // Register the relay's MCP server through config overrides (values are TOML).
+    const toml = (v: unknown) => JSON.stringify(v);
+    const env = `{ ${Object.entries(mcp.env).map(([k, v]) => `${k} = ${toml(v)}`).join(', ')} }`;
+    argv.push(
+      '-c', `mcp_servers.${mcp.name}.command=${toml(mcp.command)}`,
+      '-c', `mcp_servers.${mcp.name}.args=${toml(mcp.args)}`,
+      '-c', `mcp_servers.${mcp.name}.env=${env}`,
+    );
     argv.push('-C', record.cwd);
     if (record.model) argv.push('-m', record.model);
     if (record.mode === 'bypass') argv.push('--dangerously-bypass-approvals-and-sandbox');
