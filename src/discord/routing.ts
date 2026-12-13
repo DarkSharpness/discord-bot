@@ -11,9 +11,13 @@ export function stripBotMention(content: string, botId: string, roleIds: readonl
   return { mentioned, text: content.replace(pattern, ' ').replace(/^[ \t]+|[ \t]+$/g, '').replace(/ {2,}/g, ' ') };
 }
 
-/** Agent slash commands refused from Discord: they would silently swap the thread's conversation. */
+/**
+ * Agent slash commands refused from Discord: /resume would swap the thread's
+ * conversation for an unrelated one (use /new resume: instead). /clear is
+ * allowed; the thread marks where the context was cleared.
+ */
 export function blockedCommand(text: string): string | null {
-  const m = text.match(/^\/(clear|resume|new)\b/i);
+  const m = text.match(/^\/(resume)\b/i);
   return m ? m[1]!.toLowerCase() : null;
 }
 

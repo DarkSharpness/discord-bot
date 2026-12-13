@@ -23,7 +23,7 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
  ✅ 这一轮回复完了
 4. **撤回**：消息还是 ⏳ 时把它删掉，就从队列里撤回；已经 👀 了就当作已发送。
 5. 附件（图片、文件）会存到本地交给它。它回复里的图片和长文会自动上传、分段。
-6. 发给 Claude 本身的指令写在 @bot 之后，例如 \`@bot /compact\`。\`/clear\`、\`/resume\` 会被拦截（想重新开始就 \`/new\`）。
+6. 发给 Claude 本身的指令写在 @bot 之后，例如 \`@bot /compact\`、\`@bot /clear\`（清空上下文，子区里会画一条分隔线）。\`/resume\` 会被拦截，接旧会话请用 \`/new resume:\`。
 7. 它需要你确认权限时，会贴出终端画面和选项按钮，点按钮即可。`,
 
   collab: () => `**多 agent 协作**

@@ -188,7 +188,7 @@ export class Relay {
     const blocked = blockedCommand(text);
     if (blocked) {
       await m.reply({
-        content: `\`/${blocked}\` would replace this thread's conversation, so it is not sent from Discord. Use \`/new\` for a fresh agent.`,
+        content: `\`/${blocked}\` would swap this thread's conversation for another one, so it is not sent from Discord. Use \`/new resume:\` to continue an old session in its own thread.`,
         allowedMentions: { repliedUser: false },
       });
       return;

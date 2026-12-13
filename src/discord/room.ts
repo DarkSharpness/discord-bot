@@ -373,6 +373,15 @@ export class Room {
         await this.post(terminalPanel({ channelId: this.id, handle: this.name, screen, menu, title: `🔐 **${this.name}** — ${reason}`, ping: ping ? [ping] : [] }));
       },
       sessionChanged: async (source) => {
+        if (source === 'clear') {
+          await this.settle(true); // /clear ends no turn of its own
+          await this.closeActivity();
+          await this.notice(
+            `🧹 ───── **${this.name}**'s context was cleared ─────\n` +
+              `-# It no longer remembers anything above this line. The old conversation is kept locally; \`/new resume:\` can reopen it in a new thread.`,
+          );
+          return;
+        }
         await this.notice(`-# ↪️ ${this.name} switched to a new session (${source}).`);
       },
       exited: async () => {

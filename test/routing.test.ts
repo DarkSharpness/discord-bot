@@ -10,7 +10,7 @@ test('strips bot user and role mentions', () => {
 });
 
 test('commands that would swap the conversation are blocked', () => {
-  assert.equal(blockedCommand('/clear'), 'clear');
+  assert.equal(blockedCommand('/clear'), null);
   assert.equal(blockedCommand('/resume abc'), 'resume');
   assert.equal(blockedCommand('/compact'), null);
   assert.equal(blockedCommand('please /clear the cache'), null);
