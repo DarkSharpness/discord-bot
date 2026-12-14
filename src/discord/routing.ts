@@ -21,6 +21,18 @@ export function blockedCommand(text: string): string | null {
   return m ? m[1]!.toLowerCase() : null;
 }
 
+/**
+ * Sliding-window limit on agent messages delivered to one agent: at most
+ * `limit` within `windowMs`. With windowMs 0 the window never slides (only a
+ * human resets it). Returns the deliveries still in the window, and when the
+ * next one may go if it is full.
+ */
+export function agentWindow(deliveries: readonly number[], now: number, limit: number, windowMs: number): { recent: number[]; nextAt: number | null } {
+  const recent = windowMs > 0 ? deliveries.filter((t) => t > now - windowMs) : [...deliveries];
+  if (recent.length < limit) return { recent, nextAt: null };
+  return { recent, nextAt: windowMs > 0 ? recent[recent.length - limit]! + windowMs : Infinity };
+}
+
 /** Pick a name not used in the server yet: `claude`, `claude-2`, ... */
 export function uniqueName(base: string, taken: readonly string[]): string {
   const clean = base.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 28) || 'agent';

@@ -47,6 +47,8 @@ export interface RoomRecord {
   agent: AgentRecord;
   /** Agent messages delivered since a human last spoke here (loop guard). */
   agentTurns: number;
+  /** When agent messages were typed in, within the current window (rate limit). */
+  agentDeliveries?: number[];
   /** Ids of recent messages the relay posted here; replying to one addresses the agent. */
   relayMessages: string[];
   /** The agent that started this one with spawn_agent, if any. */

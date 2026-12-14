@@ -34,8 +34,14 @@ export interface Config {
   showTools: boolean;
   /** Post agent replies through a webhook so each agent has its own name. */
   agentIdentities: boolean;
-  /** Consecutive agent→agent hand-offs before the relay waits for a human. */
+  /**
+   * Agent messages a thread accepts per `agentMessageWindowMinutes`; more wait
+   * in its inbox until the window has room again. A human speaking there
+   * resets the count.
+   */
   maxAgentTurns: number;
+  /** Sliding window for maxAgentTurns, in minutes. 0: hold until a human speaks. */
+  agentMessageWindowMinutes: number;
   /** Running agents per server above which spawn_agent is refused. */
   maxAgentsPerServer: number;
   /** Replies longer than this many Discord messages are sent as a file. */
@@ -59,6 +65,7 @@ const DEFAULTS: Omit<Config, 'dataDir' | 'token'> = {
   showTools: true,
   agentIdentities: true,
   maxAgentTurns: 6,
+  agentMessageWindowMinutes: 30,
   maxAgentsPerServer: 12,
   maxReplyParts: 4,
   maxUploadBytes: 10 * 1024 * 1024,
@@ -68,6 +75,21 @@ const DEFAULTS: Omit<Config, 'dataDir' | 'token'> = {
 export function defaultDataDir(): string {
   return resolve(process.env.RELAY_HOME ?? join(homedir(), '.local/share/discord-agent-relay'));
 }
+
+/** Settings re-read from config.json while the relay runs (see Relay.watchConfig). */
+export const HOT_SETTINGS = [
+  'allowedUsers',
+  'allowedGuilds',
+  'owners',
+  'requireMention',
+  'workspaceRoots',
+  'showTools',
+  'maxAgentTurns',
+  'agentMessageWindowMinutes',
+  'maxAgentsPerServer',
+  'maxReplyParts',
+  'maxUploadBytes',
+] as const satisfies readonly (keyof Config)[];
 
 export async function loadConfig(dataDir = defaultDataDir()): Promise<Config> {
   const file = join(dataDir, 'config.json');

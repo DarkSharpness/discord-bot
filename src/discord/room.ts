@@ -12,6 +12,7 @@ import type { ControlEntry, ControlReply, OutboxEntry } from '../mcp/server.ts';
 import type { InboxMessage, RoomRecord, Store } from '../store.ts';
 import { withinRoots } from './files.ts';
 import { restartButton, terminalPanel } from './panels.ts';
+import { agentWindow } from './routing.ts';
 import type { Identity, Post, Poster } from './poster.ts';
 
 export interface RelayContext {
@@ -219,7 +220,7 @@ export class Room {
    */
   async fromHuman(text: string, message?: Message): Promise<void> {
     this.lastSpeaker = message?.author.id ?? this.lastSpeaker;
-    this.record.agentTurns = 0; // a human spoke: agent messages may flow again
+    this.record.agentDeliveries = []; // a human spoke: agent messages may flow again
     this.pauseNoticed = false;
     const waits = !this.session.idle && !!adapterFor(this.record.agent.kind).inputQueue;
     await this.session.send(text);
@@ -308,14 +309,23 @@ export class Room {
   async drain(): Promise<void> {
     const agent = this.record.agent;
     if (this.draining || !agent.inbox.length || !this.session.idle) return;
-    const limit = this.ctx.config.maxAgentTurns;
-    if (this.record.agentTurns >= limit) {
+    const { maxAgentTurns: limit, agentMessageWindowMinutes: minutes } = this.ctx.config;
+    const { recent, nextAt } = agentWindow(this.record.agentDeliveries ?? [], Date.now(), limit, minutes * 60_000);
+    this.record.agentDeliveries = recent;
+    if (nextAt !== null) {
+      // Housekeeping retries every few seconds, so delivery resumes on its own when the window has room.
       if (!this.pauseNoticed) {
         this.pauseNoticed = true;
-        await this.notice(`⏸️ ${limit} agent messages in a row without a human: holding ${agent.inbox.length} queued message(s). Say anything here to resume.`);
+        const when = Number.isFinite(nextAt)
+          ? `until <t:${Math.ceil(nextAt / 1000)}:t> (<t:${Math.ceil(nextAt / 1000)}:R>)`
+          : 'until a human says something here';
+        await this.notice(
+          `⏸️ ${limit} agent messages ${minutes > 0 ? `within ${minutes} min` : 'in a row'}: holding ${agent.inbox.length} queued message(s) ${when}. Saying anything here releases them now.`,
+        );
       }
       return;
     }
+    this.pauseNoticed = false;
     this.draining = true;
     try {
       const item = agent.inbox[0]!;
@@ -333,7 +343,7 @@ export class Room {
         return; // e.g. a dialog is open: retry on a later drain
       }
       agent.inbox.shift();
-      this.record.agentTurns++;
+      this.record.agentDeliveries = [...(this.record.agentDeliveries ?? []), Date.now()];
       await this.ctx.store.save();
       const notice = item.noticeId ? await (await this.channel()).messages.fetch(item.noticeId).catch(() => null) : null;
       if (notice) await this.track(notice, agentMessage(item.from, item.text, file), 'working');

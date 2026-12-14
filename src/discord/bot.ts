@@ -22,7 +22,8 @@ import {
 } from 'discord.js';
 import { UserError } from '../agent-session.ts';
 import { adapterFor, adapters } from '../agents/index.ts';
-import type { Config } from '../config.ts';
+import { HOT_SETTINGS, loadConfig, type Config } from '../config.ts';
+import { unwatchFile, watchFile } from 'node:fs';
 import type { ControlEntry, DirectoryEntry, OutboxEntry } from '../mcp/server.ts';
 import { agentMessage } from '../instructions.ts';
 import { localSessions } from '../claude-registry.ts';
@@ -96,12 +97,36 @@ export class Relay {
     this.client.on(Events.MessageCreate, (m) => void this.onMessage(m).catch((e) => this.ctx.log(`message: ${e.message}`)));
     this.client.on(Events.InteractionCreate, (i) => void this.onInteraction(i));
     this.housekeeping = setInterval(() => void this.housekeep(), HOUSEKEEPING_MS);
+    this.watchConfig();
     await this.client.login(this.config.token);
+  }
+
+  private get configFile(): string {
+    return join(this.config.dataDir, 'config.json');
+  }
+
+  /**
+   * Apply edits to config.json without a restart, for the settings read at use
+   * time (HOT_SETTINGS). Others (token, agents, terminal…) need a restart.
+   */
+  private watchConfig(): void {
+    watchFile(this.configFile, { interval: 2000 }, async (now, before) => {
+      if (now.mtimeMs === before.mtimeMs) return;
+      try {
+        const fresh = await loadConfig(this.config.dataDir);
+        const changed = HOT_SETTINGS.filter((k) => JSON.stringify(fresh[k]) !== JSON.stringify(this.config[k]));
+        for (const key of changed) (this.config as unknown as Record<string, unknown>)[key] = fresh[key];
+        if (changed.length) this.ctx.log(`config reloaded: ${changed.join(', ')}`);
+      } catch (error) {
+        this.ctx.log(`config.json not reloaded (${(error as Error).message}); keeping the current settings`);
+      }
+    });
   }
 
   /** Stop polling and disconnect. Agents keep running in tmux. */
   async stop(): Promise<void> {
     clearInterval(this.housekeeping);
+    unwatchFile(this.configFile);
     for (const room of this.rooms.values()) room.session.stopWatching();
     await this.store.save();
     await this.client.destroy();

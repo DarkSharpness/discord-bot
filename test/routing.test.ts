@@ -42,3 +42,20 @@ test('finds a numbered menu with a cursor', () => {
 test('a numbered list without a cursor is not a menu', () => {
   assert.equal(findMenu('Plan:\n1. read code\n2. write tests\n3. ship'), null);
 });
+
+test('agent messages are limited per sliding window', async () => {
+  const { agentWindow } = await import('../src/discord/routing.ts');
+  const min = 60_000;
+  const window = 30 * min;
+  // 5 recent deliveries: room for one more.
+  assert.equal(agentWindow([1, 2, 3, 4, 5].map((m) => m * min), 10 * min, 6, window).nextAt, null);
+  // 6 within 30 min: the next may go when the oldest of them leaves the window.
+  const six = [1, 2, 3, 4, 5, 6].map((m) => m * min);
+  assert.equal(agentWindow(six, 10 * min, 6, window).nextAt, 31 * min);
+  // Old deliveries drop out.
+  const later = agentWindow(six, 31 * min + 1, 6, window);
+  assert.equal(later.nextAt, null);
+  assert.deepEqual(later.recent, six.slice(1));
+  // Window 0: the old behaviour, held until a human speaks.
+  assert.equal(agentWindow(six, 10 ** 12, 6, 0).nextAt, Infinity);
+});

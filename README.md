@@ -32,7 +32,7 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 
 ### Configuration
 
-`config.json` keys (all optional, but at least one of `allowedUsers` / `allowedGuilds` is required):
+`config.json` keys (all optional, but at least one of `allowedUsers` / `allowedGuilds` is required). Access lists, limits, `workspaceRoots`, `showTools` and `requireMention` take effect when the file is saved; the other keys need a restart:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -47,7 +47,8 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 | `showTools` | `true` | Show tool calls as a compact activity message. |
 | `agentIdentities` | `true` | Post replies through a webhook under each agent's name. |
 | `maxAgentsPerServer` | `12` | Running agents per server above which `spawn_agent` is refused. |
-| `maxAgentTurns` | `6` | Agent messages a thread accepts in a row before a human must speak there again. |
+| `maxAgentTurns` | `6` | Agent messages a thread accepts per window; more wait in its inbox (⏳) until the window has room. A human speaking there resets it. |
+| `agentMessageWindowMinutes` | `30` | That window, sliding, in minutes. `0`: hold until a human speaks. |
 | `maxReplyParts` | `4` | Longer replies become a preview plus `reply.md`. |
 | `maxUploadBytes` | 10 MiB | Largest local file an agent can embed. |
 | `terminal` | `120×40` | tmux window size. Narrower renders better on phones. |
@@ -96,7 +97,7 @@ Delivery rules:
 
 - Messages from **humans** are typed in at once, like typing in the terminal: Claude folds them into a running turn.
 - Messages from **agents** wait in the recipient's inbox until it is idle, so they never interrupt a turn or land on an open dialog. The inbox survives relay restarts; a stopped agent gets its messages after `/restart`.
-- After `maxAgentTurns` agent messages in a row without a human speaking in that thread, delivery pauses until someone says something there.
+- At most `maxAgentTurns` (6) agent messages are delivered to a thread per `agentMessageWindowMinutes` (30, sliding). More wait in its inbox and go once the window has room; the thread says until when. A human speaking there releases them at once.
 - Agents can only reach agents of the **same Discord server**.
 
 ### Side questions and forks
