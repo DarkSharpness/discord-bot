@@ -150,6 +150,22 @@ export class AgentSession {
     });
   }
 
+  /** The agent's context usage, as the CLI reports it (Markdown). */
+  async context(): Promise<string> {
+    const r = this.record;
+    if (!this.adapter.context) throw new UserError(`${r.kind} agents do not report context usage.`);
+    if (!r.sessionId) throw new UserError(`${r.handle} has no conversation yet.`);
+    return this.adapter.context({
+      binary: await resolveCommand(this.ctx.launch.command),
+      cwd: r.cwd,
+      sessionId: r.sessionId,
+      model: r.model,
+      stateDir: this.stateDir,
+      instructions: this.ctx.instructions,
+      timeoutMs: 90_000,
+    });
+  }
+
   /** Start the CLI in a fresh tmux session, optionally resuming (or forking) a native session. */
   async start(resume?: string, fork = false): Promise<void> {
     const r = this.record;

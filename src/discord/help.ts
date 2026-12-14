@@ -51,6 +51,7 @@ fork 出来的就是普通 agent：能聊、能 \`/rename\`、能 \`/close\`，�
 
   manage: () => `**管理 agent**
 • \`/status\`：这个服务器里所有 agent 和它们的状态。
+• \`/context\`：它的上下文用了多少、各部分占多少（和 Claude 的 /context 一样，不打断它）。
 • \`/screen\`：看它的终端画面（只有你看得到），带方向键、回车、Esc 按钮。
 • \`/keys\`：往终端里发按键。\`/interrupt\`：打断它当前这一轮。
 • \`/kill\`：停掉进程，对话保留；\`/restart\`：接着原来的对话重新启动。

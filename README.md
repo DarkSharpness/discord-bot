@@ -64,6 +64,7 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 | `/interrupt` | Press Escape (stop the current turn). |
 | `/kill` · `/restart` | Stop the agent (its conversation is kept), or resume it in a new tmux session. |
 | `/help` | Private guide card, one page per topic. |
+| `/context` | Context usage as a bar and per-category table: Claude's own `/context`, run on a throwaway fork (no model call, the agent is not touched). |
 | `/ask question` · `/fork [name] [prompt]` | Side question answered by a fork, or a new agent forked from this conversation (see below). |
 | `/rename name` | Rename the agent; the thread title and tmux session follow. |
 | `/sudo peers` · `/sudo allow session` · `/sudo revoke session` | **Owner only** (`owners`). Which local Claude sessions (outside Discord) the agents of this server may message natively, by exact session id. |

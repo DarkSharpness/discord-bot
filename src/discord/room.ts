@@ -9,7 +9,7 @@ import { renderReply } from '../format/render.ts';
 import { AGENT_MESSAGE_PREFIX, agentMessage, relayInstructions } from '../instructions.ts';
 import { localSessions, targetName } from '../claude-registry.ts';
 import type { ControlEntry, ControlReply, OutboxEntry } from '../mcp/server.ts';
-import type { InboxMessage, RoomRecord, Store } from '../store.ts';
+import type { InboxMessage, RoomRecord, Store, TrackedMessage } from '../store.ts';
 import { withinRoots } from './files.ts';
 import { restartButton, terminalPanel } from './panels.ts';
 import { agentWindow } from './routing.ts';
@@ -42,18 +42,6 @@ interface Activity {
   timer?: NodeJS.Timeout;
 }
 
-/**
- * A message typed into the agent, followed until its turn ends. `waiting`: in
- * the agent's input queue (or the relay inbox); `working`: the agent read it.
- */
-interface Tracked {
-  message: Message;
-  text: string;
-  state: 'waiting' | 'working';
-  /** The transcript showed the agent reading it. */
-  read: boolean;
-}
-
 /** Reactions: waiting (relay inbox or the agent's input queue) → read by the agent → its turn ended. */
 const QUEUED = '⏳';
 const WORKING = '👀';
@@ -74,8 +62,8 @@ export class Room {
   private activity: Activity | undefined;
   private typing: NodeJS.Timeout | undefined;
   private typingSince = 0;
-  /** Messages typed into the agent whose turn has not ended yet. */
-  private inFlight: Tracked[] = [];
+  /** Recently seen Discord messages, so reactions need no fetch. */
+  private readonly messages = new Map<string, Message>();
   private draining = false;
   private pauseNoticed = false;
   /** A human asked something in the current turn: spawn_agent is allowed. */
@@ -229,18 +217,36 @@ export class Room {
     void this.drain();
   }
 
-  private async track(message: Message, text: string, state: Tracked['state']): Promise<void> {
-    this.inFlight.push({ message, text, state, read: false });
-    await this.react(message, state === 'waiting' ? QUEUED : WORKING);
+  /** Messages typed into the agent whose turn has not ended yet; stored, so reactions still settle after a restart. */
+  private get inFlight(): TrackedMessage[] {
+    return (this.record.inFlight ??= []);
   }
 
-  /** Show one status reaction of the bot's on `message`. */
-  private async react(message: Message, emoji: string): Promise<void> {
+  private set inFlight(items: TrackedMessage[]) {
+    this.record.inFlight = items;
+    void this.ctx.store.save();
+  }
+
+  private async track(message: Message, text: string, state: TrackedMessage['state']): Promise<void> {
+    this.messages.set(message.id, message);
+    this.inFlight = [...this.inFlight, { id: message.id, text, state, read: false }];
+    await this.react(message.id, state === 'waiting' ? QUEUED : WORKING);
+  }
+
+  /** Show one status reaction of the bot's on a message (none: clear them). */
+  private async react(messageId: string, emoji: string | null): Promise<void> {
+    let message = this.messages.get(messageId);
+    if (!message) {
+      message = await (await this.channel()).messages.fetch(messageId).catch(() => undefined);
+      if (!message) return; // deleted
+      this.messages.set(messageId, message);
+    }
+    if (this.messages.size > 200) this.messages.delete(this.messages.keys().next().value!);
     const me = this.ctx.client.user?.id;
     for (const other of [QUEUED, WORKING, DONE]) {
       if (other !== emoji) await message.reactions.cache.get(other)?.users.remove(me).catch(() => {});
     }
-    await message.react(emoji).catch(() => {});
+    if (emoji) await message.react(emoji).catch(() => {});
   }
 
   /** The agent's input queue moved: update the message it concerns. */
@@ -251,28 +257,25 @@ export class Room {
       // A new turn: whatever an earlier turn read is done.
       const finished = this.inFlight.filter((t) => t.read && t.state === 'working');
       this.inFlight = this.inFlight.filter((t) => !finished.includes(t));
-      for (const t of finished) await this.react(t.message, DONE);
+      for (const t of finished) await this.react(t.id, DONE);
     }
     if (!item) return;
     if (state === 'queued') {
-      if (item.state === 'working') await this.react(item.message, QUEUED);
+      if (item.state === 'working') await this.react(item.id, QUEUED);
       item.state = 'waiting';
-      return;
+    } else {
+      item.read = true;
+      if (item.state === 'waiting') await this.react(item.id, WORKING);
+      item.state = 'working';
     }
-    item.read = true;
-    if (item.state === 'waiting') await this.react(item.message, WORKING);
-    item.state = 'working';
+    await this.ctx.store.save();
   }
 
   /** The turn ended (done) or the agent stopped: settle the messages it was working on. */
   private async settle(done: boolean): Promise<void> {
     const settled = done ? this.inFlight.filter((t) => t.state === 'working') : this.inFlight;
     this.inFlight = this.inFlight.filter((t) => !settled.includes(t));
-    const me = this.ctx.client.user?.id;
-    for (const { message } of settled) {
-      if (done) await this.react(message, DONE);
-      else for (const e of [QUEUED, WORKING]) await message.reactions.cache.get(e)?.users.remove(me).catch(() => {});
-    }
+    for (const { id } of settled) await this.react(id, done ? DONE : null);
   }
 
   /**
@@ -280,7 +283,7 @@ export class Room {
    * input queue, take it back. If the agent already read it, it stays sent.
    */
   async recall(messageId: string): Promise<void> {
-    const item = this.inFlight.find((t) => t.message.id === messageId);
+    const item = this.inFlight.find((t) => t.id === messageId);
     if (!item) return;
     this.inFlight = this.inFlight.filter((t) => t !== item);
     if (item.state !== 'waiting') return;
@@ -359,6 +362,9 @@ export class Room {
       text: (text) => this.agentText(text),
       tool: async (summary) => this.agentTool(summary),
       terminalPrompt: async (text) => {
+        // After a restart the session no longer knows what the relay typed: a tracked message is ours.
+        const key = normalize(text);
+        if (this.inFlight.some((t) => normalize(t.text) === key && !t.read)) return this.inputState(text, 'started');
         if (text.startsWith(AGENT_MESSAGE_PREFIX)) return; // our own delivery, already shown as 📨
         this.humanTurn = true; // someone typed in the terminal
         const quoted = text.slice(0, 1500).split('\n').map((l) => `> ${l}`).join('\n');

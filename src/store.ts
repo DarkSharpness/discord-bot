@@ -47,6 +47,8 @@ export interface RoomRecord {
   agent: AgentRecord;
   /** Agent messages delivered since a human last spoke here (loop guard). */
   agentTurns: number;
+  /** Messages typed into the agent whose status reaction is not final yet (kept across restarts). */
+  inFlight?: TrackedMessage[];
   /** When agent messages were typed in, within the current window (rate limit). */
   agentDeliveries?: number[];
   /** Ids of recent messages the relay posted here; replying to one addresses the agent. */
@@ -55,6 +57,18 @@ export interface RoomRecord {
   spawnedBy?: { id: string; name: string };
   /** The agent whose conversation this one was forked from, if any. */
   forkedFrom?: { id: string; name: string };
+}
+
+/**
+ * A Discord message typed into the agent, followed until its turn ends.
+ * `waiting`: in the agent's input queue (or the relay inbox); `working`: the agent read it.
+ */
+export interface TrackedMessage {
+  id: string;
+  text: string;
+  state: 'waiting' | 'working';
+  /** The transcript showed the agent reading it. */
+  read: boolean;
 }
 
 /** A local Claude session (outside Discord) that agents of one server may message natively. */

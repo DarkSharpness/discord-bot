@@ -34,6 +34,7 @@ import { commandDefinitions } from './commands.ts';
 import { completePath, viewPath, withinRoots } from './files.ts';
 import { buttonId, CONTROL_KEYS, parseButtonId, terminalPanel } from './panels.ts';
 import { renderReply } from '../format/render.ts';
+import { parseContext, renderContext } from '../format/context.ts';
 import { helpCard, isHelpTopic, type HelpTopic } from './help.ts';
 import { Poster } from './poster.ts';
 import { Room, type RelayContext } from './room.ts';
@@ -337,6 +338,13 @@ export class Relay {
         const room = this.roomFor(i);
         await room.session.kill();
         return void (await i.reply({ content: `Stopped ${room.name}. Its conversation is kept; /restart resumes it.`, flags: EPHEMERAL }));
+      }
+      case 'context': {
+        const room = this.roomFor(i);
+        await i.deferReply(i.options.getBoolean('private') ? { flags: EPHEMERAL } : {});
+        const report = await room.session.context();
+        const usage = parseContext(report);
+        return void (await i.editReply(usage ? renderContext(usage, room.name) : report.split(/^### MCP Tools/m)[0]!.slice(0, 1900)));
       }
       case 'help':
         return void (await i.reply({ ...this.help('start', i), flags: EPHEMERAL }));

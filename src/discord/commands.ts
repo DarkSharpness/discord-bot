@@ -28,6 +28,10 @@ export function commandDefinitions(kinds: string[]) {
       .setDescription('Rename the agent (and its thread)')
       .addStringOption((o) => o.setName('name').setDescription('New name, unique in this server').setRequired(true)),
     new SlashCommandBuilder().setName('close').setDescription('Stop the agent and archive its thread'),
+    new SlashCommandBuilder()
+      .setName('context')
+      .setDescription("How full this agent's context is, by category")
+      .addBooleanOption((o) => o.setName('private').setDescription('Only you can see it')),
     new SlashCommandBuilder().setName('help').setDescription('使用说明 / How to use this bot (only you see it)'),
     new SlashCommandBuilder()
       .setName('ask')

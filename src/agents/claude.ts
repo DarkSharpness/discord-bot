@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { summarizeTool } from './tools.ts';
-import type { AgentAdapter, AskRequest, HookSignal, LaunchRequest, LaunchSpec, ModelChoice, SessionSummary, TranscriptItem } from './types.ts';
+import type { AgentAdapter, AskRequest, ContextRequest, HookSignal, LaunchRequest, LaunchSpec, ModelChoice, SessionSummary, TranscriptItem } from './types.ts';
 
 type Json = Record<string, any>;
 
@@ -47,6 +47,21 @@ export const claude: AgentAdapter = {
     }
     if (out.is_error || typeof out.result !== 'string') throw new Error((out.result || stderr || 'no answer').slice(0, 500));
     return { text: out.result, sessionId: out.session_id ?? fork };
+  },
+
+  /** /context on a throwaway fork (not saved): it reports without calling the model. */
+  async context({ binary, cwd, sessionId, model, stateDir, instructions, timeoutMs }: ContextRequest): Promise<string> {
+    const argv = ['-p', '--resume', sessionId, '--fork-session', '--no-session-persistence', '--output-format', 'json'];
+    argv.push('--mcp-config', join(stateDir, 'claude-mcp.json'), '--append-system-prompt', instructions);
+    if (model) argv.push('--model', model);
+    const { stdout, stderr, code } = await run(binary, argv, { cwd, input: '/context', timeoutMs });
+    try {
+      const out = JSON.parse(stdout) as { result?: string; is_error?: boolean };
+      if (!out.is_error && typeof out.result === 'string') return out.result;
+      throw new Error(out.result || 'no report');
+    } catch (error) {
+      throw new Error((stderr || (error as Error).message || `claude exited with ${code}`).trim().slice(0, 500));
+    }
   },
 
   launch({ record, resume, fork, hookCommand, guardCommand, stateDir, instructions, mcp }: LaunchRequest): LaunchSpec {

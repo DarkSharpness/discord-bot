@@ -100,6 +100,19 @@ export interface AgentAdapter {
    * session itself. Returns the answer and the fork's own session id.
    */
   ask?(o: AskRequest): Promise<{ text: string; sessionId: string }>;
+  /** The CLI's context-usage report (Markdown) for `sessionId`, without touching the session. */
+  context?(o: ContextRequest): Promise<string>;
+}
+
+export interface ContextRequest {
+  binary: string;
+  cwd: string;
+  sessionId: string;
+  model?: string;
+  /** Launch files of the agent (to count the same tools and instructions). */
+  stateDir: string;
+  instructions: string;
+  timeoutMs: number;
 }
 
 export interface AskRequest {
