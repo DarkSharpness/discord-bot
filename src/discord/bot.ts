@@ -10,6 +10,7 @@ import {
   Events,
   GatewayIntentBits,
   MessageFlags,
+  Partials,
   ThreadAutoArchiveDuration,
   type AutocompleteInteraction,
   type ButtonInteraction,
@@ -51,6 +52,8 @@ const expandHome = (p: string) => (p === '~' || p.startsWith('~/') ? join(homedi
 export class Relay {
   readonly client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
+    // Deletes of messages not in the cache (e.g. sent before a restart) still arrive, so a queued message can be recalled.
+    partials: [Partials.Message],
     allowedMentions: { parse: [] },
   });
   /** Rooms by thread id. */
