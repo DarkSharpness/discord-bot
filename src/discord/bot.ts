@@ -41,7 +41,7 @@ import { parseContext, renderContext } from '../format/context.ts';
 import { helpCard, isHelpTopic, type HelpTopic } from './help.ts';
 import { Poster } from './poster.ts';
 import { Room, type RelayContext } from './room.ts';
-import { blockedCommand, NAME, stripBotMention, uniqueName } from './routing.ts';
+import { blockedCommand, forAgent, NAME, stripBotMention, uniqueName } from './routing.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const EPHEMERAL = MessageFlags.Ephemeral;
@@ -230,9 +230,9 @@ export class Relay {
       return;
     }
     const repliedToRelay = !!m.reference?.messageId && room.isRelayMessage(m.reference.messageId);
-    if (this.config.requireMention && !mentioned && !repliedToRelay) return;
-
     const text = stripped.text;
+    if (!forAgent({ addressed: mentioned || repliedToRelay, listening: !!room.record.listen, requireMention: this.config.requireMention, text })) return;
+
     const blocked = blockedCommand(text);
     if (blocked) {
       await m.reply({
@@ -386,6 +386,18 @@ export class Relay {
       }
       case 'rename':
         return this.cmdRename(i, opt('name')!);
+      case 'listen': {
+        const room = this.roomFor(i);
+        this.mayManage(room, i.user.id, 'change listening for');
+        const on = i.options.getBoolean('on', true);
+        room.record.listen = on || undefined;
+        await this.store.save();
+        return void (await i.reply(
+          on
+            ? `👂 **${room.name}** is listening: every message here goes to it, no @ needed. Start a message with \`//\` to keep it from the agent; \`@${this.client.user!.username} /…\` sends the agent a slash command. \`/listen on:False\` to stop.`
+            : `🔕 **${room.name}** is no longer listening: @mention the bot to talk to it.`,
+        ));
+      }
       case 'file':
         return this.cmdFile(i, opt('path')!, i.options.getBoolean('private') ?? false);
       case 'close': {
@@ -793,7 +805,7 @@ export class Relay {
     }
     const a = room.record.agent;
     return [
-      `**${a.handle}** · ${a.kind}${a.model ? ` · ${a.model}` : ''}${a.mode ? ` · ${a.mode}` : ''} · ${icon[room.state]}`,
+      `**${a.handle}** · ${a.kind}${a.model ? ` · ${a.model}` : ''}${a.mode ? ` · ${a.mode}` : ''} · ${icon[room.state]}${room.record.listen ? ' · 👂 listening' : ''}`,
       `-# \`${a.cwd}\` · \`tmux attach -t ${a.tmux}\`${a.sessionId ? ` · session \`${a.sessionId}\`` : ''}`,
       ...(a.inbox.length ? [`📨 ${a.inbox.length} queued: ${a.inbox.map((m) => m.from).join(', ')}`] : []),
     ].join('\n');

@@ -12,6 +12,19 @@ export function stripBotMention(content: string, botId: string, roleIds: readonl
 }
 
 /**
+ * Whether a chat message in an agent thread goes to the agent. Addressed
+ * messages (an @mention of the bot, or a reply to the relay) always do.
+ * Otherwise only in a listening thread, or with requireMention off; even then
+ * `//…` is talk among people, and a bare `/…` is never typed into the agent
+ * (likely a mistyped Discord command: use `@bot /…` for the agent's own).
+ */
+export function forAgent(o: { addressed: boolean; listening: boolean; requireMention: boolean; text: string }): boolean {
+  if (o.addressed) return true;
+  if (o.requireMention && !o.listening) return false;
+  return !o.text.trimStart().startsWith('/');
+}
+
+/**
  * Agent slash commands refused from Discord: /resume would swap the thread's
  * conversation for an unrelated one (no local session is reachable from Discord). /clear is
  * allowed; the thread marks where the context was cleared.

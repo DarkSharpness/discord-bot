@@ -32,6 +32,10 @@ export function commandDefinitions(kinds: string[]) {
       .addStringOption((o) => o.setName('name').setDescription('New name, unique in this server').setRequired(true)),
     new SlashCommandBuilder().setName('close').setDescription('Stop the agent and archive its thread'),
     new SlashCommandBuilder()
+      .setName('listen')
+      .setDescription('Whether every message in this thread goes to the agent, without @mentioning the bot')
+      .addBooleanOption((o) => o.setName('on').setDescription('True: listen to every message (// opts out); False: only @mentions').setRequired(true)),
+    new SlashCommandBuilder()
       .setName('context')
       .setDescription("How full this agent's context is, by category")
       .addBooleanOption((o) => o.setName('private').setDescription('Only you can see it')),

@@ -111,6 +111,7 @@ Claude 和 Codex agent 都支持 `/ask` 和 `/fork`。
 | `/interrupt` | 打断它当前这一轮 |
 | `/kill` | 停掉进程，对话保留。只有开这个 agent 的人或 owner 能用 |
 | `/restart` | 接着原来的对话重新启动 |
+| `/listen on:True/False` | 监听模式：这个子区里有权限的人发的每条消息都交给 agent，不用 @。以 `//` 开头的话不会发给它（人之间聊天用）；不带 @ 的 `/xxx` 也不会，给 agent 发指令请用 `@bot /xxx`，或者先关掉监听。只有开这个 agent 的人或 owner 能开关，`/status` 会显示 👂 |
 | `/rename name` | 改名，子区标题跟着改（Discord 限制每 10 分钟 2 次） |
 | `/close` | 停掉它并归档子区。只有开这个 agent 的人或 owner 能用 |
 | `/help` | 简版说明 |

@@ -53,6 +53,8 @@ export interface RoomRecord {
    * then on the agent is never rewound in place.
    */
   everForked?: boolean;
+  /** /listen on: every message of an allowed user goes to the agent, no @mention needed. */
+  listen?: boolean;
   /** Where each finished turn can be forked or rewound to (newest last). */
   checkpoints?: Checkpoint[];
   /** Messages typed into the agent whose status reaction is not final yet (kept across restarts). */

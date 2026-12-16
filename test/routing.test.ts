@@ -59,3 +59,23 @@ test('agent messages are limited per sliding window', async () => {
   // Window 0: the old behaviour, held until a human speaks.
   assert.equal(agentWindow(six, 10 ** 12, 6, 0).nextAt, Infinity);
 });
+
+test('which chat messages go to the agent', async () => {
+  const { forAgent } = await import('../src/discord/routing.ts');
+  const go = (text: string, o: { addressed?: boolean; listening?: boolean; requireMention?: boolean } = {}) =>
+    forAgent({ addressed: false, listening: false, requireMention: true, ...o, text });
+  // Default: only addressed messages.
+  assert.equal(go('fix it'), false);
+  assert.equal(go('fix it', { addressed: true }), true);
+  assert.equal(go('/compact', { addressed: true }), true); // @bot /compact
+  // Listening: everything but // talk and bare slash commands.
+  assert.equal(go('fix it', { listening: true }), true);
+  assert.equal(go('// note to self', { listening: true }), false);
+  assert.equal(go('  //aside', { listening: true }), false);
+  assert.equal(go('/kill', { listening: true }), false);
+  assert.equal(go('/compact', { listening: true, addressed: true }), true);
+  assert.equal(go('a // b', { listening: true }), true);
+  // requireMention off behaves like listening everywhere.
+  assert.equal(go('fix it', { requireMention: false }), true);
+  assert.equal(go('/kill', { requireMention: false }), false);
+});

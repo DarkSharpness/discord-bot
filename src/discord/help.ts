@@ -59,6 +59,7 @@ fork 出来的就是普通 agent：能聊、能 \`/rename\`、能 \`/close\`，�
 • \`/keys\` 和 \`/screen\` 的方向键等按钮：往终端里发按键，仅 owner。回答终端里弹出的菜单所有人都可以。\`/interrupt\`：打断它当前这一轮。
 • \`/kill\`、\`/close\` 只有开这个 agent 的人或 owner 能用。
 • \`/kill\`：停掉进程，对话保留；\`/restart\`：接着原来的对话重新启动。
+• \`/listen on:True\`：这个子区里不用 @ 也会把消息交给 agent。以 \`//\` 开头的话不会发给它；不带 @ 的 \`/xxx\` 也不会（给 agent 发指令请用 \`@bot /xxx\`）。只有开这个 agent 的人或 owner 能开关。
 • \`/rename name\`：改名（子区标题也会跟着改，Discord 限制每 10 分钟 2 次）。
 • \`/close\`：停掉它并归档子区。relay 不会自己归档任何 agent。
 • 本机看现场：\`tmux attach -t <🚀 消息里的会话名>\`。`,
