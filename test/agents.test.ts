@@ -159,3 +159,14 @@ test('Claude: visible thinking is shown as text, hidden thinking is not', async 
   ] } };
   assert.deepEqual(claude.parseTranscript(record), [{ type: 'text', text: 'Codex has not replied yet.' }, { type: 'text', text: 'Done.' }]);
 });
+
+test('Claude: pasted text is unwrapped in queue and prompt records', async () => {
+  const { claude } = await import('../src/agents/claude.ts');
+  const wrapped = '<pasted_content id="6ca0">\n<agent-message from="x">\nhi\n</agent-message>\n</pasted_content id="6ca0">';
+  assert.deepEqual(claude.parseTranscript({ type: 'queue-operation', operation: 'remove', content: wrapped }), [
+    { type: 'queue', op: 'remove', text: '<agent-message from="x">\nhi\n</agent-message>' },
+  ]);
+  assert.deepEqual(claude.parseTranscript({ type: 'user', message: { role: 'user', content: `${wrapped}` } }), [
+    { type: 'prompt', text: '<agent-message from="x">\nhi\n</agent-message>' },
+  ]);
+});

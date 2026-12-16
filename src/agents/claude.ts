@@ -15,6 +15,14 @@ export const projectDir = (cwd: string) => join(homedir(), '.claude/projects', c
 const SYNTHETIC_PROMPT =
   /^\s*<(task-notification|command-name|command-message|command-args|local-command-caveat|local-command-stdout|local-command-stderr|bash-input|bash-stdout|bash-stderr|system-reminder|user-memory-input)[\s>]/i;
 
+/**
+ * Claude Code (2.1.35x) wraps pasted text as `<pasted_content id="6ca0">\n…\n</pasted_content id="6ca0">`
+ * in its queue and prompt records; the relay pastes everything it types, so unwrap it to match.
+ */
+export function unwrapPasted(text: string): string {
+  return text.replace(/<pasted_content(?: id="[^"]*")?>\n?/g, '').replace(/\n?<\/pasted_content(?: id="[^"]*")?>/g, '');
+}
+
 /** Aliases that always point at the latest model of each family. */
 const MODEL_ALIASES: [string, string][] = [
   ['fable', 'latest Fable'],
@@ -156,7 +164,7 @@ export const claude: AgentAdapter = {
   parseTranscript(record): TranscriptItem[] {
     const o = record as Json;
     if (o?.type === 'queue-operation' && ['enqueue', 'dequeue', 'remove', 'popAll'].includes(o.operation)) {
-      return [{ type: 'queue', op: o.operation, text: typeof o.content === 'string' ? o.content : '' }];
+      return [{ type: 'queue', op: o.operation, text: typeof o.content === 'string' ? unwrapPasted(o.content) : '' }];
     }
     if ((o?.type !== 'user' && o?.type !== 'assistant') || o.isSidechain || o.isCompactSummary) return [];
     // A native cross-session message from another Claude (SendMessage) is a meta record marked as from a peer.
@@ -177,7 +185,8 @@ export const claude: AgentAdapter = {
             text: typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((c: Json) => c.text ?? '').join('\n') : '',
           }));
       }
-      const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter((b: Json) => b.type === 'text').map((b: Json) => b.text).join('\n') : '';
+      const raw = typeof content === 'string' ? content : Array.isArray(content) ? content.filter((b: Json) => b.type === 'text').map((b: Json) => b.text).join('\n') : '';
+      const text = unwrapPasted(raw);
       if (!text.trim() || SYNTHETIC_PROMPT.test(text)) return [];
       return [{ type: 'prompt', text: text.trim() }];
     }
