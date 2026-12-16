@@ -6,8 +6,9 @@
 import { open, readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { run } from './process.ts';
 import { summarizeTool } from './tools.ts';
-import type { AgentAdapter, LaunchRequest, LaunchSpec, ModelChoice, SessionSummary, TranscriptItem } from './types.ts';
+import type { AgentAdapter, AskRequest, LaunchRequest, LaunchSpec, ModelChoice, SessionSummary, TranscriptItem } from './types.ts';
 
 type Json = Record<string, any>;
 
@@ -24,8 +25,36 @@ export const codex: AgentAdapter = {
   systemPrompt: true,
   attentionHook: false,
 
-  launch({ record, resume, mcp, instructions }: LaunchRequest): LaunchSpec {
-    const argv = resume ? ['resume', resume] : [];
+  /**
+   * Side question in a fork (`codex exec fork`): the session is not touched.
+   * Read-only sandbox, so a side question cannot change files.
+   */
+  async ask({ binary, cwd, sessionId, question, model, timeoutMs }: AskRequest): Promise<{ text: string; sessionId: string }> {
+    const argv = ['exec', '--skip-git-repo-check', '--json', '-s', 'read-only', '-C', cwd];
+    if (model) argv.push('-m', model);
+    argv.push('fork', sessionId, '-'); // the question comes on stdin
+    const { stdout, stderr, code } = await run(binary, argv, { cwd, input: question, timeoutMs });
+    let thread = '';
+    const texts: string[] = [];
+    let failure = '';
+    for (const line of stdout.split('\n')) {
+      let e: Json;
+      try {
+        e = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (e.type === 'thread.started') thread = e.thread_id;
+      else if (e.type === 'item.completed' && e.item?.type === 'agent_message' && e.item.text) texts.push(e.item.text);
+      else if (e.type === 'error' || e.type === 'turn.failed') failure = e.message ?? e.error?.message ?? JSON.stringify(e);
+    }
+    if (!texts.length || !thread) throw new Error((failure || stderr.trim() || `codex exited with ${code}`).slice(0, 500));
+    return { text: texts.join('\n\n'), sessionId: thread };
+  },
+
+  launch({ record, resume, fork, mcp, instructions }: LaunchRequest): LaunchSpec {
+    // A fork continues a copy of the session; the copy gets its own id, found by discover().
+    const argv = resume ? [fork ? 'fork' : 'resume', resume] : [];
     // Register the relay's MCP server through config overrides (values are TOML).
     const toml = (v: unknown) => JSON.stringify(v);
     const env = `{ ${Object.entries(mcp.env).map(([k, v]) => `${k} = ${toml(v)}`).join(', ')} }`;
@@ -90,7 +119,8 @@ export const codex: AgentAdapter = {
         if ((await stat(file)).mtimeMs < record.launchedAt - 2000) continue;
         const meta = await firstRecord(file);
         const m = meta?.payload;
-        if (meta?.type !== 'session_meta' || m?.cwd !== record.cwd || m?.source?.subagent) continue;
+        // Skip subagents and `codex exec` runs (e.g. an /ask fork in the same directory).
+        if (meta?.type !== 'session_meta' || m?.cwd !== record.cwd || m?.source?.subagent || m?.source === 'exec') continue;
         candidates.push({ file, id: m.id, started: Date.parse(m.timestamp) });
       }
     }

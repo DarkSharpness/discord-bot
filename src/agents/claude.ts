@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { open, readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { run } from './process.ts';
 import { summarizeTool } from './tools.ts';
 import type { AgentAdapter, AskRequest, ContextRequest, HookSignal, LaunchRequest, LaunchSpec, ModelChoice, SessionSummary, TranscriptItem } from './types.ts';
 
@@ -208,26 +208,3 @@ async function sessionTitle(file: string): Promise<string | undefined> {
   }
 }
 
-/** Run a command to completion with `input` on stdin; killed after `timeoutMs`. */
-function run(binary: string, argv: string[], o: { cwd: string; input: string; timeoutMs: number }): Promise<{ stdout: string; stderr: string; code: number | null }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(binary, argv, { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    const timer = setTimeout(() => {
-      child.kill('SIGTERM');
-      reject(new Error(`no answer within ${Math.round(o.timeoutMs / 60000)} min`));
-    }, o.timeoutMs);
-    child.stdout.on('data', (c) => (stdout += c));
-    child.stderr.on('data', (c) => (stderr += c));
-    child.on('error', (e) => {
-      clearTimeout(timer);
-      reject(e);
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve({ stdout, stderr, code });
-    });
-    child.stdin.end(o.input);
-  });
-}

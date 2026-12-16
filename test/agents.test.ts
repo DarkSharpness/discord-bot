@@ -126,6 +126,9 @@ test('codex rollout records', () => {
   assert.ok(launch.argv.includes('mcp_servers.relay.command="node"'));
   assert.ok(launch.argv.includes('mcp_servers.relay.env={ RELAY_OUTBOX = "/o" }'));
   assert.deepEqual(launch.argv.slice(-6), ['-C', '/repo', '-m', 'haiku', '-a', 'never']);
+  const forked = codex.launch({ record, resume: 'id1', fork: true, hookCommand: '', guardCommand: '', stateDir: '', instructions: '', mcp });
+  assert.deepEqual(forked.argv.slice(0, 2), ['fork', 'id1']);
+  assert.equal(forked.sessionId, undefined, 'the fork id is discovered, never the source id');
 });
 
 test('codex exec calls are summarized by the tools they call', () => {

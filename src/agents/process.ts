@@ -1,0 +1,24 @@
+import { spawn } from 'node:child_process';
+/** Run a command to completion with `input` on stdin; killed after `timeoutMs`. */
+export function run(binary: string, argv: string[], o: { cwd: string; input: string; timeoutMs: number }): Promise<{ stdout: string; stderr: string; code: number | null }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, argv, { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      child.kill('SIGTERM');
+      reject(new Error(`no answer within ${Math.round(o.timeoutMs / 60000)} min`));
+    }, o.timeoutMs);
+    child.stdout.on('data', (c) => (stdout += c));
+    child.stderr.on('data', (c) => (stderr += c));
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ stdout, stderr, code });
+    });
+    child.stdin.end(o.input);
+  });
+}

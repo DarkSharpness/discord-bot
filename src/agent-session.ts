@@ -194,7 +194,8 @@ export class AgentSession {
       status: 'running',
       launchedAt: Date.now(),
       resumed: Boolean(resume),
-      sessionId: spec.sessionId ?? resume,
+      // A fork's own id comes from the adapter or is discovered later, never the source's.
+      sessionId: spec.sessionId ?? (fork ? undefined : resume),
       transcript: undefined,
       transcriptOffset: 0,
       eventsOffset: await fileSize(this.eventsFile),
