@@ -1,5 +1,4 @@
-// Codex CLI adapter. UNTESTED against a logged-in Codex: the rollout format was
-// read from existing ~/.codex/sessions files (codex-cli 0.17x).
+// Codex CLI adapter, tested with codex-cli 0.178.
 //
 // Codex hooks live in a global hooks.json, so the relay does not inject them.
 // Instead it discovers the rollout file after launch, takes turn boundaries
@@ -21,10 +20,11 @@ const SYNTHETIC_PROMPT = /^\s*(?:<environment_context>|<permissions instructions
 export const codex: AgentAdapter = {
   kind: 'codex',
   modes: ['untrusted', 'on-request', 'never', 'bypass'],
-  systemPrompt: false,
+  // The relay's instructions go in as developer_instructions.
+  systemPrompt: true,
   attentionHook: false,
 
-  launch({ record, resume, mcp }: LaunchRequest): LaunchSpec {
+  launch({ record, resume, mcp, instructions }: LaunchRequest): LaunchSpec {
     const argv = resume ? ['resume', resume] : [];
     // Register the relay's MCP server through config overrides (values are TOML).
     const toml = (v: unknown) => JSON.stringify(v);
@@ -33,6 +33,9 @@ export const codex: AgentAdapter = {
       '-c', `mcp_servers.${mcp.name}.command=${toml(mcp.command)}`,
       '-c', `mcp_servers.${mcp.name}.args=${toml(mcp.args)}`,
       '-c', `mcp_servers.${mcp.name}.env=${env}`,
+      // The relay's own tools never need an approval prompt (as --allowedTools for Claude).
+      '-c', `mcp_servers.${mcp.name}.default_tools_approval_mode="approve"`,
+      '-c', `developer_instructions=${toml(instructions)}`,
     );
     argv.push('-C', record.cwd);
     if (record.model) argv.push('-m', record.model);
@@ -71,7 +74,7 @@ export const codex: AgentAdapter = {
       } catch {}
       return [{ type: 'tool', summary: summarizeTool(p.name, args, '') }];
     }
-    if (p.type === 'custom_tool_call') return [{ type: 'tool', summary: summarizeTool(p.name, p.input, '') }];
+    if (p.type === 'custom_tool_call') return [{ type: 'tool', summary: p.name === 'exec' ? summarizeExec(String(p.input ?? '')) : summarizeTool(p.name, p.input, '') }];
     return [];
   },
 
@@ -127,6 +130,18 @@ export const codex: AgentAdapter = {
     return out.sort((a, b) => b.mtime - a.mtime);
   },
 };
+
+/**
+ * Codex runs tools from JavaScript (`exec`), e.g.
+ * `await tools.exec_command({cmd: "ls"})`: name the tools it calls and their
+ * main argument rather than showing the code.
+ */
+export function summarizeExec(code: string): string {
+  const names = [...new Set([...code.matchAll(/\btools\.([A-Za-z_][\w]*)\s*\(/g)].map((m) => m[1]!))];
+  if (!names.length) return summarizeTool('exec', code, '');
+  const arg = code.match(/\b(?:cmd|command|file_path|path|pattern|query|url|to)\s*:\s*(["'`])((?:(?!\1)[^\\]|\\.)*)\1/)?.[2];
+  return summarizeTool(names.join(', '), arg ?? '', '');
+}
 
 async function firstRecord(file: string): Promise<Json | undefined> {
   const handle = await open(file, 'r').catch(() => null);

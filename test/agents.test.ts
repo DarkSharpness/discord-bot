@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { claude } from '../src/agents/claude.ts';
-import { codex } from '../src/agents/codex.ts';
+import { codex, summarizeExec } from '../src/agents/codex.ts';
 import type { AgentRecord } from '../src/store.ts';
 
 const record: AgentRecord = {
@@ -119,9 +119,17 @@ test('codex rollout records', () => {
     { type: 'tool', summary: 'exec_command · ls -la' },
   ]);
   assert.deepEqual(codex.parseTranscript({ type: 'event_msg', payload: { type: 'task_complete' } }), [{ type: 'turn-end' }]);
-  const launch = codex.launch({ record: { ...record, mode: 'never' }, resume: 'id1', hookCommand: '', guardCommand: '', stateDir: '', instructions: '', mcp });
+  const launch = codex.launch({ record: { ...record, mode: 'never' }, resume: 'id1', hookCommand: '', guardCommand: '', stateDir: '', instructions: 'Be "brief"', mcp });
   assert.deepEqual(launch.argv.slice(0, 2), ['resume', 'id1']);
+  assert.ok(launch.argv.includes('mcp_servers.relay.default_tools_approval_mode="approve"'));
+  assert.ok(launch.argv.includes('developer_instructions="Be \\"brief\\""'));
   assert.ok(launch.argv.includes('mcp_servers.relay.command="node"'));
   assert.ok(launch.argv.includes('mcp_servers.relay.env={ RELAY_OUTBOX = "/o" }'));
   assert.deepEqual(launch.argv.slice(-6), ['-C', '/repo', '-m', 'haiku', '-a', 'never']);
+});
+
+test('codex exec calls are summarized by the tools they call', () => {
+  assert.equal(summarizeExec('const r = await tools.mcp__relay__send_message({to:"reviewer", message:"hi"});'), 'mcp__relay__send_message · reviewer');
+  assert.equal(summarizeExec('await tools.exec_command({cmd: "npm test"})'), 'exec_command · npm test');
+  assert.match(summarizeExec('text(ALL_TOOLS.length)'), /^exec · text/);
 });

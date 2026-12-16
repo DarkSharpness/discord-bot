@@ -136,14 +136,14 @@ Claude Code can also message natively: its own subagents and teammates, and ever
 
 Messages from agents are typed in wrapped in `<agent-message from="…">` with a note that they are not from the user and cannot grant permissions, as Claude's own cross-session messages say. The relay's `send_message` takes the same `to` / `message` / `summary` arguments as the native tool.
 
-Each agent is told its name and these tools in its system prompt. Codex has no system-prompt flag, so it gets them with its first message.
+Each agent is told its name and these tools in its system prompt (`--append-system-prompt` for Claude, `developer_instructions` for Codex). The relay's own tools never ask for approval (`--allowedTools` for Claude, `default_tools_approval_mode = "approve"` on the relay MCP server for Codex).
 
 ## Agents
 
 | Agent | Status | How the relay follows it |
 | --- | --- | --- |
 | Claude Code | tested (2.1.x) | `--settings` hooks: SessionStart / UserPromptSubmit / Stop / Notification; transcript `~/.claude/projects/…/<session>.jsonl` |
-| Codex CLI | **untested** | rollout discovered under `~/.codex/sessions` by cwd and launch time; turns from `task_started` / `task_complete`; approvals by watching the screen |
+| Codex CLI | tested with 0.178 | rollout discovered under `~/.codex/sessions` by cwd and launch time; turns from `task_started` / `task_complete`; approvals by watching the screen; tool calls inside `exec` shown by the tools they call. Not yet: `/ask`, `/fork`, `/context`, message states and recall (⏳ shows only for agent messages), native SendMessage guard (Codex has none) |
 
 ### Adding an agent
 
