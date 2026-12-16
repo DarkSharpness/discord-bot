@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
+import { isInheritedIdentity, unsetPrefix } from './env.ts';
 
 const exec = promisify(execFile);
 
@@ -21,7 +22,14 @@ export interface NewSessionOptions {
 /** Start a detached session that runs `command` directly (no shell quoting involved). */
 export async function newSession(o: NewSessionOptions): Promise<void> {
   const env = Object.entries(o.env).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
-  await tmux('new-session', '-d', '-s', o.name, '-c', o.cwd, '-x', String(o.width), '-y', String(o.height), ...env, '--', ...o.command);
+  // The tmux server hands its global environment to every session; if a Claude
+  // session started the server, that includes its identity. Drop it.
+  const global = (await tmux('show-environment', '-g').catch(() => ''))
+    .split('\n')
+    .map((l) => l.replace(/^-/, '').split('=')[0]!)
+    .filter(isInheritedIdentity);
+  const command = [...unsetPrefix(global, Object.keys(o.env)), ...o.command];
+  await tmux('new-session', '-d', '-s', o.name, '-c', o.cwd, '-x', String(o.width), '-y', String(o.height), ...env, '--', ...command);
 }
 
 export async function hasSession(name: string): Promise<boolean> {
