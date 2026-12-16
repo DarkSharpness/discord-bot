@@ -1,6 +1,6 @@
 # 使用说明
 
-这个 bot 把本机上的 Claude（以及以后的 Codex）接到 Discord：每个 agent 住在一个 Discord 子区里，你在子区里 @bot 和它对话，它在本机的 tmux 里干活。在 Discord 里输入 `/help` 可以随时看简版说明。
+这个 bot 把本机上的 Claude 和 Codex 接到 Discord：每个 agent 住在一个 Discord 子区里，你在子区里 @bot 和它对话，它在本机的 tmux 里干活。在 Discord 里输入 `/help` 可以随时看简版说明。
 
 ## 1. 开一个 agent
 
@@ -57,6 +57,14 @@ Discord 的指令是直接输 `/` 选；发给 Claude 的斜杠指令写在 @bot
 - `/fork [name] [prompt]`：带着当前对话的全部上下文分出一个新 agent。
 
 fork 出来的就是普通 agent：有自己的子区，能聊、能 `/rename`、能 `/close`；原来的 agent 不受任何影响。Discord 的子区不能嵌套，所以新子区和原来的并列，两边互相有链接。
+
+Claude 和 Codex agent 都支持 `/ask` 和 `/fork`。Codex 的 `/ask` 在只读沙箱里运行，只能查看，不能改文件。
+
+### Codex agent
+
+- 新建：`/new dir:… agent:codex`。先选 `agent:codex`，`model` 的自动补全就会列出 Codex 的模型；不填 `mode` 就用本机 Codex 配置里的审批策略。
+- 它忙的时候你发的消息，会在当前这次工具调用结束后并入这一轮（Codex 的 steer），显示 ⏳ → 👀 → ✅。Codex 没法收回已经发出的消息，所以没有 ↩️，删掉消息也不会撤回。
+- `/context` 只有总量（Codex 不提供分类明细），另外附上 Codex 账号 5 小时和 7 天的用量额度。
 
 ## 4. 多 agent 协作
 
