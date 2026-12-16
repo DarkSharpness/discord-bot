@@ -42,6 +42,7 @@ const sink: AgentSink = {
   outgoing: async (m) => emit('outgoing', m.to, JSON.stringify(m.message.slice(0, 80))),
   nativeSent: async (to, t, blocked) => emit(blocked ? 'native-blocked' : 'native-sent', to, JSON.stringify(t.slice(0, 80))),
   nativeReceived: async (from, t) => emit('native-received', from, JSON.stringify(t.slice(0, 80))),
+  inputState: (t, state) => emit('input', state, JSON.stringify(t.slice(0, 40))),
   attention: async (reason, menu) => emit('attention', reason, menu),
   sessionChanged: async (source) => emit(`session:${source}`),
   exited: async () => emit('exited'),

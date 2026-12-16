@@ -233,10 +233,10 @@ export class Room {
     void this.ctx.store.save();
   }
 
-  private async track(message: Message, text: string, state: TrackedMessage['state']): Promise<void> {
+  private async track(message: Message, text: string, state: TrackedMessage['state'], recallable = this.canRecall): Promise<void> {
     this.messages.set(message.id, message);
     this.inFlight = [...this.inFlight, { id: message.id, text, state, read: false }];
-    await this.react(message.id, state === 'waiting' ? QUEUED : WORKING, this.canRecall);
+    await this.react(message.id, state === 'waiting' ? QUEUED : WORKING, recallable);
   }
 
   /** The agent's CLI can hand back a message it has not read yet (Claude can; Codex steers it in). */
@@ -329,7 +329,11 @@ export class Room {
     return true;
   }
 
-  /** A message from another agent: shown here at once, typed in when the agent is idle. */
+  /**
+   * A message from another agent: shown here at once and typed in right away,
+   * like Claude's own SendMessage: a busy agent takes it in at its next step
+   * (Claude's input queue, Codex steering), never interrupted.
+   */
   async receive(entry: OutboxEntry, from: string, fromId: string, sourceUrl: string): Promise<void> {
     const header = `-# 📨 from **${from}** · [source](${sourceUrl})`;
     const [first, ...rest] = await this.render(entry.message);
@@ -346,10 +350,21 @@ export class Room {
     void this.drain();
   }
 
-  /** Type the next queued agent message into the agent, if it is idle and the loop guard allows. */
+  /** Type queued agent messages into the agent while it can take input and the loop guard allows. */
   async drain(): Promise<void> {
     const agent = this.record.agent;
-    if (this.draining || !agent.inbox.length || !this.session.idle) return;
+    if (this.draining) return;
+    this.draining = true; // one loop at a time; also keeps the head of the inbox from being recalled mid-typing
+    try {
+      while (agent.inbox.length && this.session.canType && (await this.deliverNext()));
+    } finally {
+      this.draining = false;
+    }
+  }
+
+  /** Type the first inbox message in; false if it must wait (window full, or it could not be typed). */
+  private async deliverNext(): Promise<boolean> {
+    const agent = this.record.agent;
     const { maxAgentTurns: limit, agentMessageWindowMinutes: minutes } = this.ctx.config;
     const { recent, nextAt } = agentWindow(this.record.agentDeliveries ?? [], Date.now(), limit, minutes * 60_000);
     this.record.agentDeliveries = recent;
@@ -364,33 +379,31 @@ export class Room {
           `⏸️ ${limit} agent messages ${minutes > 0 ? `within ${minutes} min` : 'in a row'}: holding ${agent.inbox.length} queued message(s) ${when}. Saying anything here releases them now.`,
         );
       }
-      return;
+      return false;
     }
     this.pauseNoticed = false;
-    this.draining = true;
-    try {
-      const item = agent.inbox[0]!;
-      let file: string | undefined;
-      if (item.text.length > INLINE_MESSAGE_LIMIT) {
-        const dir = join(this.ctx.config.dataDir, 'messages', agent.id);
-        await mkdir(dir, { recursive: true, mode: 0o700 });
-        file = join(dir, `${item.at}-${item.from}.md`);
-        await writeFile(file, item.text, { mode: 0o600 });
-      }
-      try {
-        await this.session.send(agentMessage(item.from, item.text, file));
-      } catch (error) {
-        if (!(error instanceof UserError)) this.ctx.log(`${this.name}: inbox delivery failed: ${(error as Error).message}`);
-        return; // e.g. a dialog is open: retry on a later drain
-      }
-      agent.inbox.shift();
-      this.record.agentDeliveries = [...(this.record.agentDeliveries ?? []), Date.now()];
-      await this.ctx.store.save();
-      const notice = item.noticeId ? await (await this.channel()).messages.fetch(item.noticeId).catch(() => null) : null;
-      if (notice) await this.track(notice, agentMessage(item.from, item.text, file), 'working');
-    } finally {
-      this.draining = false;
+    const item = agent.inbox[0]!;
+    let file: string | undefined;
+    if (item.text.length > INLINE_MESSAGE_LIMIT) {
+      const dir = join(this.ctx.config.dataDir, 'messages', agent.id);
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      file = join(dir, `${item.at}-${item.from}.md`);
+      await writeFile(file, item.text, { mode: 0o600 });
     }
+    const waits = !this.session.idle;
+    try {
+      await this.session.send(agentMessage(item.from, item.text, file));
+    } catch (error) {
+      if (!(error instanceof UserError)) this.ctx.log(`${this.name}: inbox delivery failed: ${(error as Error).message}`);
+      return false; // e.g. a dialog is open: retry on a later drain
+    }
+    agent.inbox.shift();
+    this.record.agentDeliveries = [...(this.record.agentDeliveries ?? []), Date.now()];
+    await this.ctx.store.save();
+    const notice = item.noticeId ? await (await this.channel()).messages.fetch(item.noticeId).catch(() => null) : null;
+    // Once typed in, it is the agent's input: no longer recalled from the inbox.
+    if (notice) await this.track(notice, agentMessage(item.from, item.text, file), waits ? 'waiting' : 'working', false);
+    return true;
   }
 
   // ---- agent output --------------------------------------------------------------

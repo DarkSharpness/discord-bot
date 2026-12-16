@@ -70,7 +70,7 @@ test('claude transcript records', () => {
     cwd: '/repo',
     message: {
       content: [
-        { type: 'thinking', thinking: '...' },
+        { type: 'thinking', thinking: '', signature: 'hidden' },
         { type: 'text', text: 'Done.' },
         { type: 'tool_use', name: 'Bash', input: { command: 'npm test\nmore' } },
         { type: 'tool_use', name: 'Edit', input: { file_path: '/repo/src/a.ts' } },
@@ -148,4 +148,14 @@ test('codex model choices carry the reasoning effort', () => {
 test('side questions only get tools that cannot change anything', () => {
   for (const tool of ['Write', 'Edit', 'NotebookEdit', 'Bash', 'Bash(find:*)', 'Bash(rm:*)']) assert.ok(!READ_ONLY_TOOLS.includes(tool), tool);
   assert.ok(READ_ONLY_TOOLS.includes('Read') && READ_ONLY_TOOLS.includes('Bash(git log:*)'));
+});
+
+test('Claude: visible thinking is shown as text, hidden thinking is not', async () => {
+  const { claude } = await import('../src/agents/claude.ts');
+  const record = { type: 'assistant', uuid: 'u', message: { role: 'assistant', content: [
+    { type: 'thinking', thinking: '', signature: 'x' },
+    { type: 'thinking', thinking: 'Codex has not replied yet.\n\n', signature: 'y' },
+    { type: 'text', text: 'Done.' },
+  ] } };
+  assert.deepEqual(claude.parseTranscript(record), [{ type: 'text', text: 'Codex has not replied yet.' }, { type: 'text', text: 'Done.' }]);
 });

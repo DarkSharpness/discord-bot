@@ -127,6 +127,11 @@ export class AgentSession {
   }
 
   /** Running and waiting for input: not mid-turn, not on a dialog. */
+  /** Text can be typed in now: running, with no menu or question open (a busy agent queues it). */
+  get canType(): boolean {
+    return this.record.status === 'running' && !this.awaitingAnswer;
+  }
+
   get idle(): boolean {
     return this.record.status === 'running' && !this.busy && !this.awaitingAnswer && !this.turnEndAt;
   }

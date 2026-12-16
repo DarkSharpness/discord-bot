@@ -191,6 +191,10 @@ export const claude: AgentAdapter = {
     for (const block of content as Json[]) {
       if (block.type === 'text' && block.text?.trim() && block.text.trim() !== 'No response requested.') {
         items.push({ type: 'text', text: block.text.trim() });
+      } else if (block.type === 'thinking' && typeof block.thinking === 'string' && block.thinking.trim()) {
+        // Shown like a reply, as the Claude app does. Most thinking is hidden (empty, signature only); the
+        // visible kind is short notes to the user, sometimes the only answer to a message sent mid-turn.
+        items.push({ type: 'text', text: block.thinking.trim() });
       } else if (block.type === 'tool_use') {
         if (block.name === 'AskUserQuestion') items.push({ type: 'question' });
         else if (block.name === 'SendMessage') {

@@ -99,7 +99,7 @@ What each thread shows:
 Delivery rules:
 
 - Messages from **humans** are typed in at once, like typing in the terminal: Claude folds them into a running turn.
-- Messages from **agents** wait in the recipient's inbox until it is idle, so they never interrupt a turn or land on an open dialog. The inbox survives relay restarts; a stopped agent gets its messages after `/restart`.
+- Messages from **agents** are typed in right away, like Claude's own SendMessage: a busy recipient takes them in at its next step (Claude's input queue, Codex steering) and is never interrupted. They wait in the relay's inbox only while a dialog is open, the agent is stopped (`/restart` delivers them) or the window limit holds them; the inbox survives relay restarts.
 - At most `maxAgentTurns` (6) agent messages are delivered to a thread per `agentMessageWindowMinutes` (30, sliding). More wait in its inbox and go once the window has room; the thread says until when. A human speaking there releases them at once.
 - Agents can only reach agents of the **same Discord server**.
 
