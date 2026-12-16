@@ -53,3 +53,12 @@ test('rendered view: 20-cell bar, legend, deferred marked as not loaded', () => 
   assert.ok(!/Free space/.test(text.split('```')[1]!));
   assert.ok(text.length < 2000);
 });
+
+test('a report without categories but with usage limits (Codex)', () => {
+  const md = '**Model:** gpt-6.2-sol\n**Tokens:** 16200 / 475000 (3.4%)\n\n### Estimated usage by category\n\n| Category | Tokens | Percentage |\n|---|---|---|\n| Context used | 16200 | 3.4% |\n| Free space | 458800 | 96.6% |\n\n### Rate limits\n\n- 5-hour limit: 1% used\n- 7-day limit: 11% used\n';
+  const u = parseContext(md)!;
+  assert.deepEqual(u.limits, ['5-hour limit: 1% used', '7-day limit: 11% used']);
+  const text = renderContext(u, 'cx');
+  assert.match(text, /🟩 used 16\.2k/);
+  assert.match(text, /Usage limits: 5-hour limit: 1% used · 7-day limit: 11% used/);
+});

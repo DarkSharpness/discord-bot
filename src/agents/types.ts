@@ -111,6 +111,8 @@ export interface ContextRequest {
   model?: string;
   /** Launch files of the agent (to count the same tools and instructions). */
   stateDir: string;
+  /** The agent's transcript, for CLIs that record usage there. */
+  transcript?: string;
   instructions: string;
   timeoutMs: number;
 }

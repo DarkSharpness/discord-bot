@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { run } from './process.ts';
 import { summarizeTool } from './tools.ts';
-import type { AgentAdapter, AskRequest, LaunchRequest, LaunchSpec, ModelChoice, SessionSummary, TranscriptItem } from './types.ts';
+import type { AgentAdapter, AskRequest, ContextRequest, LaunchRequest, LaunchSpec, ModelChoice, SessionSummary, TranscriptItem } from './types.ts';
 
 type Json = Record<string, any>;
 
@@ -50,6 +50,56 @@ export const codex: AgentAdapter = {
     }
     if (!texts.length || !thread) throw new Error((failure || stderr.trim() || `codex exited with ${code}`).slice(0, 500));
     return { text: texts.join('\n\n'), sessionId: thread };
+  },
+
+  /**
+   * Context usage from the rollout's latest token_count (Codex has no
+   * per-category breakdown), plus the account's usage limits, as /status shows them.
+   */
+  async context({ transcript }: ContextRequest): Promise<string> {
+    if (!transcript) throw new Error('The session has no rollout yet: send it a message first.');
+    let tokens: Json | undefined;
+    let model = '';
+    for (const line of (await readTail(transcript, 4 << 20)).split('\n').reverse()) {
+      if (tokens && model) break;
+      let o: Json;
+      try {
+        o = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!tokens && o.payload?.type === 'token_count' && o.payload.info) tokens = o.payload;
+      if (!model && o.type === 'turn_context' && o.payload?.model) model = o.payload.model;
+    }
+    const info = tokens?.info;
+    const total = Number(info?.model_context_window);
+    const used = Number(info?.last_token_usage?.total_tokens);
+    if (!total || !Number.isFinite(used)) throw new Error('Codex has not reported token usage for this session yet.');
+    const pct = (n: number) => `${((n / total) * 100).toFixed(1)}%`;
+    const lines = [
+      '## Context Usage',
+      '',
+      `**Model:** ${model || 'codex'}`,
+      `**Tokens:** ${used} / ${total} (${pct(used)})`,
+      '',
+      '### Estimated usage by category',
+      '',
+      '| Category | Tokens | Percentage |',
+      '|---|---|---|',
+      `| Context used | ${used} | ${pct(used)} |`,
+      `| Free space | ${total - used} | ${pct(total - used)} |`,
+    ];
+    const limits = tokens?.rate_limits;
+    const windows = [limits?.primary, limits?.secondary].filter((w: Json | undefined) => w && Number.isFinite(w.used_percent));
+    if (windows.length) {
+      lines.push('', '### Rate limits', '');
+      for (const w of windows as Json[]) {
+        const m = Number(w.window_minutes);
+        const span = m >= 1440 ? `${Math.round(m / 1440)}-day` : `${Math.round(m / 60)}-hour`;
+        lines.push(`- ${span} limit: ${w.used_percent}% used${w.resets_at ? `, resets <t:${w.resets_at}:R>` : ''}`);
+      }
+    }
+    return lines.join('\n');
   },
 
   launch({ record, resume, fork, mcp, instructions }: LaunchRequest): LaunchSpec {
@@ -171,6 +221,20 @@ export function summarizeExec(code: string): string {
   if (!names.length) return summarizeTool('exec', code, '');
   const arg = code.match(/\b(?:cmd|command|file_path|path|pattern|query|url|to)\s*:\s*(["'`])((?:(?!\1)[^\\]|\\.)*)\1/)?.[2];
   return summarizeTool(names.join(', '), arg ?? '', '');
+}
+
+/** The last `bytes` of a file (rollouts can be large). */
+async function readTail(file: string, bytes: number): Promise<string> {
+  const handle = await open(file, 'r');
+  try {
+    const { size } = await handle.stat();
+    const length = Math.min(size, bytes);
+    const buffer = Buffer.alloc(length);
+    await handle.read(buffer, 0, length, size - length);
+    return buffer.toString('utf8');
+  } finally {
+    await handle.close();
+  }
 }
 
 async function firstRecord(file: string): Promise<Json | undefined> {

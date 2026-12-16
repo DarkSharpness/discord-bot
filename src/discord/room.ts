@@ -213,7 +213,8 @@ export class Room {
     this.lastSpeaker = message?.author.id ?? this.lastSpeaker;
     this.record.agentDeliveries = []; // a human spoke: agent messages may flow again
     this.pauseNoticed = false;
-    const waits = !this.session.idle && !!adapterFor(this.record.agent.kind).inputQueue;
+    // Busy: it waits until the agent reads it (Claude's input queue, or Codex steering it in after the current tool call).
+    const waits = !this.session.idle;
     await this.session.send(text);
     this.humanTurn = true;
     if (message) await this.track(message, text, waits ? 'waiting' : 'working');
@@ -233,11 +234,16 @@ export class Room {
   private async track(message: Message, text: string, state: TrackedMessage['state']): Promise<void> {
     this.messages.set(message.id, message);
     this.inFlight = [...this.inFlight, { id: message.id, text, state, read: false }];
-    await this.react(message.id, state === 'waiting' ? QUEUED : WORKING);
+    await this.react(message.id, state === 'waiting' ? QUEUED : WORKING, this.canRecall);
+  }
+
+  /** The agent's CLI can hand back a message it has not read yet (Claude can; Codex steers it in). */
+  private get canRecall(): boolean {
+    return !!adapterFor(this.record.agent.kind).inputQueue;
   }
 
   /** Show one status reaction of the bot's on a message (none: clear them). ⏳ comes with a ↩️ to recall it. */
-  private async react(messageId: string, emoji: string | null): Promise<void> {
+  private async react(messageId: string, emoji: string | null, recallable = true): Promise<void> {
     let message = this.messages.get(messageId);
     if (!message) {
       message = await (await this.channel()).messages.fetch(messageId).catch(() => undefined);
@@ -246,7 +252,7 @@ export class Room {
     }
     if (this.messages.size > 200) this.messages.delete(this.messages.keys().next().value!);
     const me = this.ctx.client.user?.id;
-    const keep = emoji === QUEUED ? [QUEUED, RECALL] : emoji ? [emoji] : [];
+    const keep = emoji === QUEUED ? (recallable ? [QUEUED, RECALL] : [QUEUED]) : emoji ? [emoji] : [];
     for (const other of [QUEUED, RECALL, WORKING, DONE, RECALLED]) {
       if (!keep.includes(other)) await message.reactions.cache.get(other)?.users.remove(me).catch(() => {});
     }
@@ -289,6 +295,10 @@ export class Room {
   async recall(messageId: string, deleted = true): Promise<void> {
     const item = this.inFlight.find((t) => t.id === messageId);
     if (!item || item.state !== 'waiting') return;
+    if (!this.canRecall) {
+      if (deleted) await this.notice(`-# ${this.record.agent.kind} agents cannot take back a message once it is sent: ${this.name} will still read the deleted one.`);
+      return;
+    }
     const recalled = await this.session.recall(item.text).catch(() => false);
     if (!recalled) {
       // Already read: it counts as sent and keeps its status.

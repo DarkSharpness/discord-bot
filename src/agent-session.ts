@@ -83,6 +83,8 @@ export class AgentSession {
   private lastDiscover = 0;
   private lastMenuCheck = 0;
   private reportedMenu: string | null = null;
+  /** A turn started in the transcript and its prompt has not shown up yet. */
+  private freshTurn = false;
   /** Native sends awaiting their tool result. */
   private readonly pendingSends = new Map<string, { to: string; text: string }>();
   /** Reported a dialog and not yet seen the agent continue. */
@@ -161,6 +163,7 @@ export class AgentSession {
       sessionId: r.sessionId,
       model: r.model,
       stateDir: this.stateDir,
+      transcript: r.transcript,
       instructions: this.ctx.instructions,
       timeoutMs: 90_000,
     });
@@ -495,7 +498,10 @@ export class AgentSession {
         const i = this.sent.indexOf(normalize(item.text));
         if (i >= 0) {
           this.sent.splice(i, 1);
-          this.sink.inputState(item.text, 'started');
+          // Without input-queue records (Codex steering), a prompt that follows a turn start began
+          // that turn; one that arrives mid-turn was folded into the running turn.
+          this.sink.inputState(item.text, this.adapter.inputQueue || this.freshTurn ? 'started' : 'absorbed');
+          this.freshTurn = false;
         } else await this.sink.terminalPrompt(item.text);
         return;
       }
@@ -509,6 +515,7 @@ export class AgentSession {
         return this.reportAttention(`@${this.record.handle} is asking a question`);
       case 'turn-start':
         this.turnEndAt = 0;
+        this.freshTurn = true;
         return this.setBusy(true);
       case 'turn-end':
         this.turnEndAt = Date.now() + 1000;

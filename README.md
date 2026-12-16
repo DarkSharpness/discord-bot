@@ -143,7 +143,7 @@ Each agent is told its name and these tools in its system prompt (`--append-syst
 | Agent | Status | How the relay follows it |
 | --- | --- | --- |
 | Claude Code | tested (2.1.x) | `--settings` hooks: SessionStart / UserPromptSubmit / Stop / Notification; transcript `~/.claude/projects/…/<session>.jsonl` |
-| Codex CLI | tested with 0.178 | rollout discovered under `~/.codex/sessions` by cwd and launch time; turns from `task_started` / `task_complete`; approvals by watching the screen; tool calls inside `exec` shown by the tools they call. `/ask` runs `codex exec fork` in a read-only sandbox; `/fork` starts `codex fork`. Not yet: `/context`, message states and recall (⏳ shows only for agent messages), native SendMessage guard (Codex has none) |
+| Codex CLI | tested with 0.178 | rollout discovered under `~/.codex/sessions` by cwd and launch time; turns from `task_started` / `task_complete`; approvals by watching the screen; tool calls inside `exec` shown by the tools they call. `/ask` runs `codex exec fork` in a read-only sandbox; `/fork` starts `codex fork`. Messages sent while it works are steered into the running turn (⏳ until the current tool call ends, then 👀); they cannot be recalled, so no ↩️. `/context` shows the latest token count against the context window, and the account's usage limits (no per-category breakdown). Native SendMessage guard: not needed (Codex has none) |
 
 ### Adding an agent
 

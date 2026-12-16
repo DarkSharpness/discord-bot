@@ -6,6 +6,8 @@ export interface ContextUsage {
   used: number;
   total: number;
   categories: { name: string; tokens: number }[];
+  /** Lines of a "Rate limits" section, if the CLI reports one. */
+  limits: string[];
 }
 
 /** "3.5k" → 3500, "1m" → 1000000, "649" → 649. */
@@ -27,7 +29,9 @@ export function parseContext(markdown: string): ContextUsage | null {
     const n = parseTokens(cells[1]!);
     if (Number.isFinite(n)) categories.push({ name: cells[0]!, tokens: n });
   }
-  return { model, used: parseTokens(tokens[1]!), total: parseTokens(tokens[2]!), categories };
+  const limitSection = markdown.split(/^###\s+/m).find((s) => /^Rate limits/i.test(s)) ?? '';
+  const limits = limitSection.split('\n').filter((l) => l.startsWith('- ')).map((l) => l.slice(2));
+  return { model, used: parseTokens(tokens[1]!), total: parseTokens(tokens[2]!), categories, limits };
 }
 
 export const formatTokens = (n: number) =>
@@ -38,7 +42,7 @@ const SQUARE: Record<Exclude<Group, 'deferred'>, string> = { system: '🟦', mes
 
 function group(name: string): Group {
   if (/deferred/i.test(name)) return 'deferred'; // listed, but not loaded into the context
-  if (/^messages$/i.test(name)) return 'messages';
+  if (/^messages$|^context used$/i.test(name)) return 'messages';
   if (/autocompact/i.test(name)) return 'buffer';
   if (/^free/i.test(name)) return 'free';
   return 'system';
@@ -55,7 +59,7 @@ export function renderContext(u: ContextUsage, agent: string, cells = 20): strin
   const pct = (n: number) => `${((n / u.total) * 100).toFixed(n / u.total < 0.1 ? 1 : 0)}%`;
   const legend = (['system', 'messages', 'buffer'] as const)
     .filter((g) => sums[g])
-    .map((g) => `${SQUARE[g]} ${g === 'buffer' ? 'autocompact buffer' : g} ${formatTokens(sums[g])}`)
+    .map((g) => `${SQUARE[g]} ${g === 'buffer' ? 'autocompact buffer' : g === 'messages' && u.categories.some((c) => /^context used$/i.test(c.name)) ? 'used' : g} ${formatTokens(sums[g])}`)
     .concat(`${SQUARE.free} free ${formatTokens(Math.max(0, u.total - u.used - sums.buffer))}`)
     .join(' · ');
   const width = Math.max(...u.categories.map((c) => c.name.length), 8);
@@ -69,5 +73,6 @@ export function renderContext(u: ContextUsage, agent: string, cells = 20): strin
     '```',
     ...rows,
     '```',
+    ...(u.limits.length ? [`-# Usage limits: ${u.limits.join(' · ')}`] : []),
   ].join('\n');
 }
