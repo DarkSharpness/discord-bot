@@ -19,6 +19,7 @@ import {
   type GuildTextBasedChannel,
   type Interaction,
   type Message,
+  type PartialMessage,
   type ThreadChannel,
 } from 'discord.js';
 import { UserError } from '../agent-session.ts';
@@ -51,9 +52,9 @@ const expandHome = (p: string) => (p === '~' || p.startsWith('~/') ? join(homedi
 
 export class Relay {
   readonly client = new Client({
-    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildMessageReactions],
     // Deletes of messages not in the cache (e.g. sent before a restart) still arrive, so a queued message can be recalled.
-    partials: [Partials.Message],
+    partials: [Partials.Message, Partials.Reaction, Partials.User],
     allowedMentions: { parse: [] },
   });
   /** Rooms by thread id. */
@@ -98,6 +99,7 @@ export class Relay {
     });
     this.client.on(Events.GuildCreate, (guild) => void this.registerCommands(guild));
     this.client.on(Events.MessageDelete, (m) => void this.rooms.get(m.channelId)?.recall(m.id).catch((e) => this.ctx.log(`recall: ${e.message}`)));
+    this.client.on(Events.MessageReactionAdd, (reaction, user) => void this.onReaction(reaction.message, reaction.emoji.name, user.id, user.bot).catch((e) => this.ctx.log(`reaction: ${e.message}`)));
     this.client.on(Events.MessageCreate, (m) => void this.onMessage(m).catch((e) => this.ctx.log(`message: ${e.message}`)));
     this.client.on(Events.InteractionCreate, (i) => void this.onInteraction(i));
     this.housekeeping = setInterval(() => void this.housekeep(), HOUSEKEEPING_MS);
@@ -141,6 +143,19 @@ export class Relay {
   }
 
   /** Whitelisted by user id, or a member of an allowed guild. */
+  /**
+   * ↩️ recalls a queued message: a 📨 from another agent still in the inbox
+   * (any allowed user), or your own message still in the agent's queue.
+   */
+  private async onReaction(message: Message | PartialMessage, emoji: string | null, userId: string, bot: boolean | null): Promise<void> {
+    if (bot || emoji?.replace(/\uFE0F/g, '') !== '↩') return;
+    const room = this.rooms.get(message.channelId);
+    if (!room || !this.allowed(userId, message.guildId)) return;
+    if (await room.recallAgentMessage(message.id, userId)) return;
+    const full = message.partial ? await message.fetch().catch(() => null) : message;
+    if (full?.author.id === userId) await room.recall(message.id, false);
+  }
+
   private allowed(userId: string, guildId: string | null): boolean {
     return this.config.allowedUsers.includes(userId) || (!!guildId && this.config.allowedGuilds.includes(guildId));
   }

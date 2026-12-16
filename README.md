@@ -116,7 +116,7 @@ Reactions on your message follow it through the agent's input:
 - 👀 read: the agent took it, at the next step of the running turn or as the next turn
 - ✅ the turn that read it has ended
 
-**Recall:** delete your message while it shows ⏳ and the relay takes it back out of the agent's queue (as ↑ does in the terminal). If the agent read it first, it counts as sent and the relay says so.
+**Recall:** delete your message while it shows ⏳, or react ↩️ to it, and the relay takes it back out of the agent's queue (as ↑ does in the terminal). If the agent read it first, it counts as sent and the relay says so. A 📨 from another agent still showing ⏳ can be recalled with ↩️ too (by any allowed user): it leaves the inbox and is marked 🗑️. This uses the Guild Message Reactions intent, which needs no switch in the developer portal.
 
 ### Spawning peer agents
 

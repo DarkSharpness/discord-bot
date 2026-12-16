@@ -46,6 +46,7 @@ interface Activity {
 const QUEUED = '⏳';
 const WORKING = '👀';
 const DONE = '✅';
+const RECALLED = '🗑️';
 const ACTIVITY_DEBOUNCE_MS = 1200;
 const TYPING_REFRESH_MS = 8000;
 const TYPING_MAX_MS = 60 * 60 * 1000;
@@ -243,7 +244,7 @@ export class Room {
     }
     if (this.messages.size > 200) this.messages.delete(this.messages.keys().next().value!);
     const me = this.ctx.client.user?.id;
-    for (const other of [QUEUED, WORKING, DONE]) {
+    for (const other of [QUEUED, WORKING, DONE, RECALLED]) {
       if (other !== emoji) await message.reactions.cache.get(other)?.users.remove(me).catch(() => {});
     }
     if (emoji) await message.react(emoji).catch(() => {});
@@ -282,14 +283,35 @@ export class Room {
    * The human deleted their message: if it is still waiting in the agent's
    * input queue, take it back. If the agent already read it, it stays sent.
    */
-  async recall(messageId: string): Promise<void> {
+  async recall(messageId: string, deleted = true): Promise<void> {
     const item = this.inFlight.find((t) => t.id === messageId);
-    if (!item) return;
-    this.inFlight = this.inFlight.filter((t) => t !== item);
-    if (item.state !== 'waiting') return;
+    if (!item || item.state !== 'waiting') return;
     const recalled = await this.session.recall(item.text).catch(() => false);
+    if (!recalled) {
+      // Already read: it counts as sent and keeps its status.
+      if (!deleted) return;
+      this.inFlight = this.inFlight.filter((t) => t !== item);
+    } else {
+      this.inFlight = this.inFlight.filter((t) => t !== item);
+      if (!deleted) await this.react(item.id, RECALLED);
+    }
     const quoted = item.text.slice(0, 200).split('\n').map((l) => `> ${l}`).join('\n');
-    await this.notice(recalled ? `-# ↩️ Recalled before ${this.name} read it:\n${quoted}` : `-# ${this.name} had already read the deleted message, so it was not recalled:\n${quoted}`);
+    await this.notice(recalled ? `-# ↩️ Recalled before ${this.name} read it:\n${quoted}` : `-# ${this.name} had already read that message, so it was not recalled:\n${quoted}`);
+  }
+
+  /**
+   * ↩️ on a 📨 still waiting in the relay inbox: drop it, so the agent never
+   * gets it. Returns false if the reaction was not on a queued agent message.
+   */
+  async recallAgentMessage(noticeId: string, by: string): Promise<boolean> {
+    const inbox = this.record.agent.inbox;
+    const at = inbox.findIndex((m) => m.noticeId === noticeId);
+    if (at < 0 || (at === 0 && this.draining)) return false;
+    const [item] = inbox.splice(at, 1);
+    await this.ctx.store.save();
+    await this.react(noticeId, RECALLED);
+    await this.notice(`-# ↩️ <@${by}> recalled the message from **${item!.from}** before ${this.name} got it.`);
+    return true;
   }
 
   /** A message from another agent: shown here at once, typed in when the agent is idle. */
