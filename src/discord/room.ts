@@ -47,6 +47,8 @@ const QUEUED = '⏳';
 const WORKING = '👀';
 const DONE = '✅';
 const RECALLED = '🗑️';
+/** Offered next to ⏳: one tap recalls the message (see Relay.onReaction). */
+const RECALL = '↩️';
 const ACTIVITY_DEBOUNCE_MS = 1200;
 const TYPING_REFRESH_MS = 8000;
 const TYPING_MAX_MS = 60 * 60 * 1000;
@@ -234,7 +236,7 @@ export class Room {
     await this.react(message.id, state === 'waiting' ? QUEUED : WORKING);
   }
 
-  /** Show one status reaction of the bot's on a message (none: clear them). */
+  /** Show one status reaction of the bot's on a message (none: clear them). ⏳ comes with a ↩️ to recall it. */
   private async react(messageId: string, emoji: string | null): Promise<void> {
     let message = this.messages.get(messageId);
     if (!message) {
@@ -244,10 +246,11 @@ export class Room {
     }
     if (this.messages.size > 200) this.messages.delete(this.messages.keys().next().value!);
     const me = this.ctx.client.user?.id;
-    for (const other of [QUEUED, WORKING, DONE, RECALLED]) {
-      if (other !== emoji) await message.reactions.cache.get(other)?.users.remove(me).catch(() => {});
+    const keep = emoji === QUEUED ? [QUEUED, RECALL] : emoji ? [emoji] : [];
+    for (const other of [QUEUED, RECALL, WORKING, DONE, RECALLED]) {
+      if (!keep.includes(other)) await message.reactions.cache.get(other)?.users.remove(me).catch(() => {});
     }
-    if (emoji) await message.react(emoji).catch(() => {});
+    for (const e of keep) await message.react(e).catch(() => {});
   }
 
   /** The agent's input queue moved: update the message it concerns. */
@@ -320,7 +323,8 @@ export class Room {
     const [first, ...rest] = await this.render(entry.message);
     const notice = await this.post({ ...first, content: `${header}\n${first?.content ?? ''}`.slice(0, 2000), files: first?.files }, { name: `📨 ${from}` });
     for (const part of rest) await this.post(part, { name: `📨 ${from}` });
-    await notice.react(QUEUED).catch(() => {});
+    this.messages.set(notice.id, notice);
+    await this.react(notice.id, QUEUED);
     const item: InboxMessage = { id: entry.id, from, fromId, text: entry.message, at: entry.at, sourceUrl, noticeId: notice.id };
     this.record.agent.inbox.push(item);
     await this.ctx.store.save();
