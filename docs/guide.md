@@ -105,18 +105,22 @@ Claude 和 Codex agent 都支持 `/ask` 和 `/fork`。
 | --- | --- |
 | `/status` | 这个服务器里所有 agent 的状态 |
 | `/context` | 它的上下文用了多少：一条进度条（🟦 系统 🟩 对话 🟧 自动压缩预留 ⬜ 空闲）加分类明细。和 Claude 的 `/context` 相同，在副本上算，不打断它。末尾附上**账号**的用量额度（5 小时、7 天、按模型的周额度，所有 agent 共用） |
-| `/screen` | 看它的终端画面（只有你看得到），带方向键、回车、Esc 按钮 |
-| `/keys` | 往终端里发按键，例如 `Down Enter` |
+| `/screen` | 看它的终端画面（只有你看得到）。终端弹出菜单时有选项按钮，所有人都能点；方向键、回车、Esc 按钮仅 owner |
+| `/keys` | 往终端里发按键，例如 `Down Enter`。仅 owner |
 | `/interrupt` | 打断它当前这一轮 |
-| `/kill` | 停掉进程，对话保留 |
+| `/kill` | 停掉进程，对话保留。只有开这个 agent 的人或 owner 能用 |
 | `/restart` | 接着原来的对话重新启动 |
 | `/rename name` | 改名，子区标题跟着改（Discord 限制每 10 分钟 2 次） |
-| `/close` | 停掉它并归档子区 |
+| `/close` | 停掉它并归档子区。只有开这个 agent 的人或 owner 能用 |
 | `/help` | 简版说明 |
 
 ## 7. owner 设置
 
-只有配置里的 owner 能用 `/sudo`。
+权限分两层：
+- **owner**（配置里的 `owners`）：全部权限，包括 `/sudo`、在任意目录开 agent、`/keys` 和终端按键按钮，以及停掉、关闭任何 agent。
+- **其他允许的人**（`allowedUsers`，以及 `allowedGuilds` 里服务器的所有成员）：日常使用。开 agent 只能在工作区（workspaceRoots）下面，`dir` 补全也只列那里；只能 `/kill`、`/close` 自己开的 agent。已有 agent 不论在哪个目录，都可以和它对话。
+
+只有 owner 能用 `/sudo`。
 
 Claude 自带的 SendMessage 能联系本机所有的 Claude 会话。relay 给每个 agent 装了一个守卫：只放行它自己的 subagent 和本服务器的 agent，其他目标会被拦下，子区里显示 🚫 和原因。
 

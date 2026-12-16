@@ -338,6 +338,7 @@ export class Relay {
         return void (await i.reply({ content: panel.content, components: panel.components, flags: EPHEMERAL }));
       }
       case 'keys': {
+        this.ownerOnly(i.user.id, 'Sending raw keys to the terminal');
         const room = this.roomFor(i);
         const keys = opt('keys')!.split(/\s+/);
         await room.session.keys(...keys);
@@ -356,6 +357,7 @@ export class Relay {
       }
       case 'kill': {
         const room = this.roomFor(i);
+        this.mayManage(room, i.user.id, 'stop');
         await room.session.kill();
         return void (await i.reply({ content: `Stopped ${room.name}. Its conversation is kept; /restart resumes it.`, flags: EPHEMERAL }));
       }
@@ -385,6 +387,7 @@ export class Relay {
         return this.cmdFile(i, opt('path')!, i.options.getBoolean('private') ?? false);
       case 'close': {
         const room = this.roomFor(i);
+        this.mayManage(room, i.user.id, 'close');
         await i.reply(`Closing: stopping ${room.name} and archiving this thread.`);
         await room.close();
         this.rooms.delete(room.id);
@@ -411,7 +414,7 @@ export class Relay {
     if (mode && !adapter.modes.includes(mode)) throw new UserError(`Unknown mode for ${kind}. Choose one of: ${adapter.modes.join(', ')}`);
     const name = this.checkName(i.guildId, opt('name'), kind);
     await i.deferReply();
-    const cwd = await this.resolveDir(opt('dir')!);
+    const cwd = await this.resolveDir(opt('dir')!, i.user.id);
     const room = await this.createAgent({
       channel: channel as GuildTextBasedChannel,
       guildId: i.guildId,
@@ -488,6 +491,7 @@ export class Relay {
 
     const record = Room.newRecord({ channelId: thread.id, guildId: o.guildId, name: o.name, kind: o.kind, cwd: o.cwd, model: o.model, mode: o.mode });
     if (o.spawnedBy) record.spawnedBy = { id: o.spawnedBy.record.agent.id, name: o.spawnedBy.name };
+    if (o.member) record.createdBy = o.member;
     if (o.forkedFrom) record.forkedFrom = { id: o.forkedFrom.record.agent.id, name: o.forkedFrom.name };
     const room = new Room(record, this.ctx);
     this.rooms.set(thread.id, room);
@@ -612,7 +616,7 @@ export class Relay {
     }
     const kind = from.record.agent.kind;
     const name = this.checkName(guildId, request.name, kind);
-    const cwd = await this.resolveDir(request.dir);
+    const cwd = await this.resolveDir(request.dir, from.lastSpeaker);
     const thread = await this.client.channels.fetch(from.id);
     const parent = thread?.isThread() ? thread.parent : null;
     if (!parent || !parent.isTextBased()) throw new UserError("Could not find the channel of this agent's thread.");
@@ -630,15 +634,48 @@ export class Relay {
     });
   }
 
-  /** Validate `dir`; a missing directory is created only inside a workspace root. */
-  private async resolveDir(dirOption: string): Promise<string> {
+  /** Inside a workspace root (the root itself counts), symlinks resolved as far as they exist. */
+  private async inWorkspace(path: string): Promise<boolean> {
+    let real = path;
+    for (let p = path, rest = ''; ; rest = `/${basename(p)}${rest}`, p = dirname(p)) {
+      const r = await realpath(p).catch(() => null);
+      if (r) {
+        real = r + rest;
+        break;
+      }
+      if (p === dirname(p)) break;
+    }
+    const roots = await Promise.all(this.config.workspaceRoots.map((r) => realpath(resolve(expandHome(r))).catch(() => resolve(expandHome(r)))));
+    return roots.some((root) => real === root || real.startsWith(root.replace(/\/?$/, '/')));
+  }
+
+  private ownerOnly(userId: string, what: string): void {
+    if (!this.isOwner(userId)) throw new UserError(`${what} is limited to the relay owner.`);
+  }
+
+  /** /kill and /close: the agent's creator or the owner. */
+  private mayManage(room: Room, userId: string, verb: string): void {
+    if (this.isOwner(userId) || room.record.createdBy === userId) return;
+    throw new UserError(`Only whoever started ${room.name}${room.record.createdBy ? ` (<@${room.record.createdBy}>)` : ''} or the relay owner can ${verb} it.`);
+  }
+
+  /**
+   * Validate `dir` for a new agent started for `userId`. Outside the owner,
+   * agents start only inside a workspace root; a missing directory is created
+   * only there.
+   */
+  private async resolveDir(dirOption: string, userId: string | undefined): Promise<string> {
     if (!isAbsolute(expandHome(dirOption))) throw new UserError('`dir` must be an absolute path (or start with ~).');
     const cwd = resolve(expandHome(dirOption));
+    const roots = this.config.workspaceRoots.map((r) => resolve(expandHome(r)));
+    const inside = await this.inWorkspace(cwd);
+    if (!inside && !(userId && this.isOwner(userId))) {
+      throw new UserError(`Agents start only under ${roots.map((r) => `\`${r}\``).join(', ')} (other directories are for the relay owner).`);
+    }
     const info = await stat(cwd).catch(() => null);
     if (info && !info.isDirectory()) throw new UserError(`\`${cwd}\` is not a directory.`);
     if (!info) {
-      const roots = this.config.workspaceRoots.map((r) => resolve(expandHome(r)));
-      if (!roots.some((root) => cwd.startsWith(root.replace(/\/?$/, '/')))) {
+      if (!inside) {
         throw new UserError(`\`${cwd}\` does not exist. Directories are created automatically only under: ${roots.map((r) => `\`${r}\``).join(', ')}`);
       }
       await mkdir(cwd, { recursive: true });
@@ -794,6 +831,10 @@ export class Relay {
           await session.keys(parsed.arg);
         }
       } else {
+        if (!this.isOwner(i.user.id)) {
+          await i.followUp({ content: 'Only the relay owner can press terminal keys. Answering an open menu works for everyone.', flags: EPHEMERAL });
+          return;
+        }
         await session.keys(named.key);
       }
       await sleep(900);
@@ -813,7 +854,7 @@ export class Relay {
     const kind = i.options.getString('agent') ?? this.config.defaultAgent;
     let choices: { name: string; value: string }[] = [];
     if (focused.name === 'dir') {
-      choices = await this.completeDir(value, i.guildId);
+      choices = await this.completeDir(value, i.guildId, this.isOwner(i.user.id));
     } else if (focused.name === 'mode') {
       choices = (adapters[kind]?.modes ?? []).filter((m) => m.startsWith(value)).map((m) => ({ name: m, value: m }));
     } else if (focused.name === 'path') {
@@ -853,9 +894,13 @@ export class Relay {
   }
 
   /** Directory completion: recent agent dirs and roots, then path-prefix completion. */
-  private async completeDir(value: string, guildId: string | null): Promise<{ name: string; value: string }[]> {
+  private async completeDir(value: string, guildId: string | null, owner: boolean): Promise<{ name: string; value: string }[]> {
+    const rootDirs = this.config.workspaceRoots.map((r) => resolve(expandHome(r)));
+    const under = (p: string) => rootDirs.some((root) => p === root || p.startsWith(root.replace(/\/?$/, '/')));
+    // Everyone but the owner browses only inside the workspace roots.
+    if (!owner && value.includes('/') && !(await this.inWorkspace(dirname(expandHome(value).replace(/\/$/, '/x'))))) value = '';
     if (!value.includes('/')) {
-      const recent = this.roomsIn(guildId).map((r) => r.record.agent.cwd);
+      const recent = this.roomsIn(guildId).map((r) => r.record.agent.cwd).filter((d) => owner || under(d));
       return [...new Set([...recent, ...this.config.workspaceRoots])]
         .filter((d) => !value || d.toLowerCase().includes(value.toLowerCase()))
         .map((d) => ({ name: d, value: d }));

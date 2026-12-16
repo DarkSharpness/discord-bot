@@ -15,7 +15,7 @@ const LABELS: Record<HelpTopic, string> = {
 
 const PAGES: Record<HelpTopic, (root: string) => string> = {
   start: (root) => `**快速上手**
-1. 在频道里执行 \`/new dir:${root}/项目名\`：开一个子区，里面住着一个 Claude。目录不存在会自动创建（仅限 \`${root}\` 下）。可选 \`name\`、\`model\`、\`mode\`、\`prompt\`。
+1. 在频道里执行 \`/new dir:${root}/项目名\`：开一个子区，里面住着一个 Claude。目录必须在 \`${root}\` 下（不存在会自动创建）；其他目录只有 owner 能用。可选 \`name\`、\`model\`、\`mode\`、\`prompt\`。
 2. 在那个子区里 **@bot + 内容** 就是和它说话；回复 relay 发的消息也算。不 @ 的消息它看不到。
 3. 你的消息上的表情：
  ⏳ 它在忙，消息在排队，还没读到
@@ -56,7 +56,8 @@ fork 出来的就是普通 agent：能聊、能 \`/rename\`、能 \`/close\`，�
 • \`/status\`：这个服务器里所有 agent 和它们的状态。
 • \`/context\`：它的上下文用了多少、各部分占多少（和 Claude 的 /context 一样，不打断它）。
 • \`/screen\`：看它的终端画面（只有你看得到），带方向键、回车、Esc 按钮。
-• \`/keys\`：往终端里发按键。\`/interrupt\`：打断它当前这一轮。
+• \`/keys\` 和 \`/screen\` 的方向键等按钮：往终端里发按键，仅 owner。回答终端里弹出的菜单所有人都可以。\`/interrupt\`：打断它当前这一轮。
+• \`/kill\`、\`/close\` 只有开这个 agent 的人或 owner 能用。
 • \`/kill\`：停掉进程，对话保留；\`/restart\`：接着原来的对话重新启动。
 • \`/rename name\`：改名（子区标题也会跟着改，Discord 限制每 10 分钟 2 次）。
 • \`/close\`：停掉它并归档子区。relay 不会自己归档任何 agent。

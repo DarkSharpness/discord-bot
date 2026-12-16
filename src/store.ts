@@ -57,6 +57,8 @@ export interface RoomRecord {
   relayMessages: string[];
   /** The agent that started this one with spawn_agent, if any. */
   spawnedBy?: { id: string; name: string };
+  /** Discord user who started it (/new, /fork, or the human whose turn spawned it): may /kill and /close it. */
+  createdBy?: string;
   /** The agent whose conversation this one was forked from, if any. */
   forkedFrom?: { id: string; name: string };
 }

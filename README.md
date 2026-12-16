@@ -38,7 +38,7 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 | --- | --- | --- |
 | `allowedUsers` | `[]` | Discord user ids that may talk to agents and press buttons. |
 | `allowedGuilds` | `[]` | Server ids whose members are all allowed (including people who join later). Everyone not covered by either list is ignored. |
-| `owners` | `allowedUsers` | Users who may run `/sudo`. |
+| `owners` | `allowedUsers` | The relay owner(s): `/sudo`, agents in any directory, raw terminal keys (`/keys`, the key buttons of `/screen`), `/kill` and `/close` of any agent. Everyone else allowed starts agents only under `workspaceRoots` (`dir` completion stays there too, symlinks resolved), and may `/kill` or `/close` only agents they started; answering an open terminal menu works for all. |
 | `guilds` | `[]` (all) | Servers to serve. |
 | `requireMention` | `true` | Only act on messages that mention the bot or reply to a relay message. |
 | `workspaceRoots` | `[$HOME]` | Suggestions for the `dir` option; a missing `dir` inside one of these is created. |
@@ -60,7 +60,7 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 | `/new dir [agent] [name] [prompt] [model] [mode]` | New thread with a new agent. `name` is unique per server (default `claude`, `claude-2`, …) and becomes the thread title. `dir` autocompletes paths. There is deliberately no way to resume an arbitrary local session: that would let one server read or take over conversations that are not its own. |
 | `/status` | This thread's agent (state, tmux name, session id, queued messages), or every agent of the server. |
 | `/screen` | Terminal snapshot with buttons: menu options, ↑ ↓ Enter Esc, refresh. |
-| `/keys keys` | Send tmux keys, e.g. `Escape`, `C-c`, `Down Enter`. |
+| `/keys keys` | Send tmux keys, e.g. `Escape`, `C-c`, `Down Enter`. Owner only. |
 | `/interrupt` | Press Escape (stop the current turn). |
 | `/kill` · `/restart` | Stop the agent (its conversation is kept), or resume it in a new tmux session. |
 | `/help` | Private guide card, one page per topic. |
