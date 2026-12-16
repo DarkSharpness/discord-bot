@@ -8,6 +8,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { run } from './process.ts';
 import { summarizeTool } from './tools.ts';
+import { withAppServer } from './codex-app-server.ts';
 import type { AgentAdapter, AskRequest, ContextRequest, LaunchRequest, LaunchSpec, ModelChoice, TranscriptItem } from './types.ts';
 
 type Json = Record<string, any>;
@@ -100,6 +101,57 @@ export const codex: AgentAdapter = {
       }
     }
     return lines.join('\n');
+  },
+
+  /** A finished (or interrupted) turn, by its turn id: what app-server's fork and revert address. */
+  checkpoint(record) {
+    const o = record as Json;
+    const p = o?.payload;
+    return o?.type === 'event_msg' && (p?.type === 'task_complete' || p?.type === 'turn_aborted') && typeof p.turn_id === 'string' ? p.turn_id : undefined;
+  },
+
+  /** thread/fork through the last turn to keep; only reads the source, so its TUI may keep running. */
+  async forkAt({ binary, cwd, sessionId, at, timeoutMs }) {
+    const out = await withAppServer(binary, cwd, timeoutMs, (s) => s.request('thread/fork', { threadId: sessionId, lastTurnId: at, excludeTurns: true }));
+    const id = out?.thread?.id;
+    if (typeof id !== 'string') throw new Error('codex app-server returned no thread id');
+    return id;
+  },
+
+  /**
+   * thread/revert takes out the turn after `at` and everything later. It needs
+   * the session's single writer, so the TUI must have exited. The session
+   * keeps its id and continues in a new rollout file (the old one stays as is:
+   * it is the history base of the new one, and of any forks).
+   */
+  async revert({ binary, cwd, sessionId, at, timeoutMs }) {
+    return withAppServer(binary, cwd, timeoutMs, async (s) => {
+      const turns: string[] = [];
+      for (let cursor: string | null = null, i = 0; i < 100; i++) {
+        const page: Json = await s.request('thread/turns/list', { threadId: sessionId, sortDirection: 'asc', ...(cursor ? { cursor } : {}) });
+        turns.push(...((page?.data ?? []) as Json[]).map((t) => String(t.id)));
+        cursor = page?.nextCursor ?? null;
+        if (!cursor) break;
+      }
+      const index = turns.indexOf(at);
+      if (index < 0) throw new Error('That point is no longer in the conversation.');
+      const next = turns[index + 1];
+      if (!next) return null;
+      // The writer may still be letting go after the TUI exited: retry briefly.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await s.request('thread/resume', { threadId: sessionId, excludeTurns: true });
+          break;
+        } catch (error) {
+          if (attempt >= 10 || !/active writer/i.test((error as Error).message)) throw error;
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      }
+      const out = await s.request('thread/revert', { threadId: sessionId, beforeTurnId: next });
+      const transcript = out?.thread?.path;
+      if (typeof transcript !== 'string') throw new Error('codex app-server returned no rollout path');
+      return { transcript };
+    });
   },
 
   launch({ record, resume, fork, mcp, instructions }: LaunchRequest): LaunchSpec {

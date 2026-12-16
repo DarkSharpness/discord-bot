@@ -80,6 +80,11 @@ export const claude: AgentAdapter = {
     }
   },
 
+  checkpoint(record) {
+    const o = record as { type?: string; uuid?: string; isSidechain?: boolean };
+    return o?.type === 'assistant' && o.uuid && !o.isSidechain ? o.uuid : undefined;
+  },
+
   /** /context on a throwaway fork (not saved): it reports without calling the model. */
   async context({ binary, cwd, sessionId, model, stateDir, instructions, timeoutMs }: ContextRequest): Promise<string> {
     const argv = ['-p', '--resume', sessionId, '--fork-session', '--no-session-persistence', '--output-format', 'json'];

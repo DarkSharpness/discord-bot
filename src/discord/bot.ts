@@ -88,6 +88,9 @@ export class Relay {
 
   async start(): Promise<void> {
     await this.store.load();
+    // Forks made before everForked existed still count.
+    const rooms = Object.values(this.store.data.rooms);
+    for (const r of rooms) if (rooms.some((f) => f.forkedFrom?.id === r.agent.id)) r.everForked = true;
     await this.store.save(); // persist migrations
     for (const record of Object.values(this.store.data.rooms)) {
       const room = new Room(record, this.ctx);
@@ -570,10 +573,10 @@ export class Relay {
       return void (await i.editReply(`🔀 Forked **${room.name}** from [this point](${i.targetMessage.url}) → <#${fork.id}>`));
     }
     if (i.commandName === REWIND_HERE) {
-      if (agent.kind !== 'claude') throw new UserError(`${agent.kind} agents cannot rewind yet. Use Fork from here.`);
       const forks = this.roomsIn(room.record.guildId).filter((r) => r.record.forkedFrom?.id === agent.id);
-      if (forks.length) {
-        throw new UserError(`${room.name} has been forked (${forks.map((r) => `<#${r.id}>`).join(', ')}), so it is not rewound in place. Use 🔀 Fork from here instead.`);
+      if (room.record.everForked || forks.length) {
+        const where = forks.length ? ` (${forks.map((r) => `<#${r.id}>`).join(', ')})` : '';
+        throw new UserError(`${room.name} has been forked${where}, so it is not rewound in place. Use 🔀 Fork from here instead.`);
       }
       await i.deferReply({ flags: EPHEMERAL });
       await room.rewindTo(cp);
@@ -588,6 +591,9 @@ export class Relay {
     const thread = await this.client.channels.fetch(source.id);
     const parent = thread?.isThread() ? thread.parent : thread;
     if (!parent || !parent.isTextBased()) throw new UserError("Could not find this thread's channel.");
+    // Set before the fork exists, so a rewind can never race it.
+    source.record.everForked = true;
+    await this.store.save();
     const room = await this.createAgent({
       channel: parent as GuildTextBasedChannel,
       guildId,

@@ -463,7 +463,7 @@ export class Room {
   /** A turn ended: its replies become a point to fork or rewind to. */
   private checkpoint(): void {
     const { sessionId } = this.record.agent;
-    const uuid = this.session.lastAssistant;
+    const uuid = this.session.lastPoint;
     const messageIds = this.turnMessages;
     this.turnMessages = [];
     if (!sessionId || !uuid || !messageIds.length) return;
@@ -484,11 +484,12 @@ export class Room {
   async rewindTo(cp: Checkpoint): Promise<string> {
     if (cp.sessionId !== this.record.agent.sessionId) throw new UserError('That point belongs to an earlier session of this agent (before a /clear). Use Fork from here.');
     if (!this.session.idle) throw new UserError(`${this.name} is working. Wait for it to finish or /interrupt it, then rewind.`);
-    const next = await this.session.promptAfter(cp.uuid);
-    if (!next) throw new UserError(`${this.name} is already at that point.`);
-    if (!(await this.session.rewind(next.text, next.laterTwins))) {
-      throw new UserError("The rewind menu did not show that point (it may be before a compaction), so nothing was changed. Use Fork from here instead.");
+    const outcome = await this.session.rewindTo(cp.uuid);
+    if (outcome === 'latest') throw new UserError(`${this.name} is already at that point.`);
+    if (outcome === 'failed') {
+      throw new UserError('That point could not be reached (it may be before a compaction), so nothing was changed. Use Fork from here instead.');
     }
+    if (this.session.adapter.revert) void this.afterStart();
     const last = BigInt(cp.messageIds.at(-1)!);
     const later = this.record.relayMessages.filter((id) => BigInt(id) > last);
     const folded = await this.fold(later);

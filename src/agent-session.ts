@@ -83,8 +83,8 @@ export class AgentSession {
   private lastDiscover = 0;
   private lastMenuCheck = 0;
   private reportedMenu: string | null = null;
-  /** Transcript id of the agent's latest message: where a turn that just ended can be forked or rewound to. */
-  lastAssistant: string | undefined;
+  /** The latest fork / rewind point in the transcript: where a turn that just ended can be returned to. */
+  lastPoint: string | undefined;
   /** A turn started in the transcript and its prompt has not shown up yet. */
   private freshTurn = false;
   /** Native sends awaiting their tool result. */
@@ -171,6 +171,36 @@ export class AgentSession {
     });
   }
 
+  /**
+   * Rewind this session in place to point `at`, conversation only. Claude
+   * drives its own /rewind; Codex is stopped, reverted through app-server and
+   * resumed. 'latest' when there is nothing after `at`; 'failed' when nothing
+   * was changed.
+   */
+  async rewindTo(at: string): Promise<'done' | 'latest' | 'failed'> {
+    const r = this.record;
+    if (!this.idle) return 'failed';
+    if (this.adapter.revert) {
+      if (!r.sessionId) return 'failed';
+      const binary = await resolveCommand(this.ctx.launch.command);
+      // Stop quietly (this is not the agent stopping), then revert with the writer free.
+      await this.pollTranscript(Infinity);
+      this.stopWatching();
+      await tmux.killSession(r.tmux);
+      r.status = 'exited';
+      let result: { transcript: string } | null = null;
+      try {
+        result = await this.adapter.revert({ binary, cwd: r.cwd, sessionId: r.sessionId, at, timeoutMs: 120_000 });
+      } finally {
+        await this.start(r.sessionId, false, result?.transcript);
+      }
+      return result ? 'done' : 'latest';
+    }
+    const next = await this.promptAfter(at);
+    if (!next) return 'latest';
+    return (await this.rewind(next.text, next.laterTwins)) ? 'done' : 'failed';
+  }
+
   /** A new session continuing this one only up to transcript message `at`. */
   async forkAt(at: string): Promise<string> {
     const r = this.record;
@@ -249,8 +279,11 @@ export class AgentSession {
     });
   }
 
-  /** Start the CLI in a fresh tmux session, optionally resuming (or forking) a native session. */
-  async start(resume?: string, fork = false): Promise<void> {
+  /**
+   * Start the CLI in a fresh tmux session, optionally resuming (or forking) a
+   * native session; `transcript` names the file it continues in, if known.
+   */
+  async start(resume?: string, fork = false, transcript?: string): Promise<void> {
     const r = this.record;
     if (await tmux.hasSession(r.tmux)) throw new UserError(`tmux session \`${r.tmux}\` already exists.`);
     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
@@ -279,8 +312,8 @@ export class AgentSession {
       resumed: Boolean(resume),
       // A fork's own id comes from the adapter or is discovered later, never the source's.
       sessionId: spec.sessionId ?? (fork ? undefined : resume),
-      transcript: undefined,
-      transcriptOffset: 0,
+      transcript,
+      transcriptOffset: transcript ? await fileSize(transcript) : 0,
       eventsOffset: await fileSize(this.eventsFile),
       outboxOffset: await fileSize(this.outboxFile),
     } satisfies Partial<AgentRecord>);
@@ -539,8 +572,7 @@ export class AgentSession {
         // first written to, so an offset taken at startup cannot skip it.
         const at = Date.parse((record as { timestamp?: string })?.timestamp ?? '');
         if (r.resumed && at < r.launchedAt - 1000) continue;
-        const o = record as { type?: string; uuid?: string; isSidechain?: boolean };
-        if (o.type === 'assistant' && o.uuid && !o.isSidechain) this.lastAssistant = o.uuid;
+        this.lastPoint = this.adapter.checkpoint?.(record) ?? this.lastPoint;
         for (const item of this.adapter.parseTranscript(record)) await this.onItem(item);
       }
       if (this.popped.length) {
