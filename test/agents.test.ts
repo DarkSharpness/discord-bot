@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { claude } from '../src/agents/claude.ts';
-import { codex, summarizeExec } from '../src/agents/codex.ts';
+import { codex, modelArgs, summarizeExec } from '../src/agents/codex.ts';
+import { READ_ONLY_TOOLS } from '../src/agents/claude.ts';
 import type { AgentRecord } from '../src/store.ts';
 
 const record: AgentRecord = {
@@ -135,4 +136,16 @@ test('codex exec calls are summarized by the tools they call', () => {
   assert.equal(summarizeExec('const r = await tools.mcp__relay__send_message({to:"reviewer", message:"hi"});'), 'mcp__relay__send_message · reviewer');
   assert.equal(summarizeExec('await tools.exec_command({cmd: "npm test"})'), 'exec_command · npm test');
   assert.match(summarizeExec('text(ALL_TOOLS.length)'), /^exec · text/);
+});
+
+test('codex model choices carry the reasoning effort', () => {
+  assert.deepEqual(modelArgs('gpt-6.3-astra:high'), ['-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort="high"']);
+  assert.deepEqual(modelArgs('gpt-6.3-astra · max'), ['-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort="max"']);
+  assert.deepEqual(modelArgs('gpt-6.3-astra'), ['-m', 'gpt-6.3-astra']);
+  assert.deepEqual(modelArgs(undefined), []);
+});
+
+test('side questions only get tools that cannot change anything', () => {
+  for (const tool of ['Write', 'Edit', 'NotebookEdit', 'Bash', 'Bash(find:*)', 'Bash(rm:*)']) assert.ok(!READ_ONLY_TOOLS.includes(tool), tool);
+  assert.ok(READ_ONLY_TOOLS.includes('Read') && READ_ONLY_TOOLS.includes('Bash(git log:*)'));
 });

@@ -31,7 +31,7 @@ export const codex: AgentAdapter = {
    */
   async ask({ binary, cwd, sessionId, question, model, timeoutMs }: AskRequest): Promise<{ text: string; sessionId: string }> {
     const argv = ['exec', '--skip-git-repo-check', '--json', '-s', 'read-only', '-C', cwd];
-    if (model) argv.push('-m', model);
+    argv.push(...modelArgs(model));
     argv.push('fork', sessionId, '-'); // the question comes on stdin
     const { stdout, stderr, code } = await run(binary, argv, { cwd, input: question, timeoutMs });
     let thread = '';
@@ -117,7 +117,7 @@ export const codex: AgentAdapter = {
       '-c', `developer_instructions=${toml(instructions)}`,
     );
     argv.push('-C', record.cwd);
-    if (record.model) argv.push('-m', record.model);
+    argv.push(...modelArgs(record.model));
     if (record.mode === 'bypass') argv.push('--dangerously-bypass-approvals-and-sandbox');
     else if (record.mode) argv.push('-a', record.mode);
     return { argv };
@@ -182,11 +182,22 @@ export const codex: AgentAdapter = {
   },
 
   /** Models from the CLI's own cache of the server's model list, as shown in its picker. */
+  /**
+   * Model and reasoning effort together, as Codex's own /model picker offers
+   * them: `gpt-6.3-astra:high`. A bare slug uses the configured effort.
+   */
   async models(): Promise<ModelChoice[]> {
     const cache = await readFile(join(codexHome(), 'models_cache.json'), 'utf8').then(JSON.parse, () => null);
-    return ((cache?.models ?? []) as Json[])
-      .filter((m) => m.visibility === 'list' && typeof m.slug === 'string')
-      .map((m) => ({ value: m.slug, label: `${m.slug} — ${m.description ?? m.display_name ?? ''}`.trim() }));
+    const choices: ModelChoice[] = [];
+    for (const m of ((cache?.models ?? []) as Json[]).filter((m) => m.visibility === 'list' && typeof m.slug === 'string')) {
+      for (const level of (m.supported_reasoning_levels ?? []) as Json[]) {
+        if (typeof level.effort !== 'string') continue;
+        const isDefault = level.effort === m.default_reasoning_level ? ' (default)' : '';
+        choices.push({ value: `${m.slug}:${level.effort}`, label: `${m.slug} · ${level.effort}${isDefault} — ${level.description ?? ''}`.trim() });
+      }
+      if (!m.supported_reasoning_levels?.length) choices.push({ value: m.slug, label: `${m.slug} — ${m.description ?? ''}`.trim() });
+    }
+    return choices;
   },
 
   async listSessions(cwd): Promise<SessionSummary[]> {
@@ -221,6 +232,16 @@ export function summarizeExec(code: string): string {
   if (!names.length) return summarizeTool('exec', code, '');
   const arg = code.match(/\b(?:cmd|command|file_path|path|pattern|query|url|to)\s*:\s*(["'`])((?:(?!\1)[^\\]|\\.)*)\1/)?.[2];
   return summarizeTool(names.join(', '), arg ?? '', '');
+}
+
+const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+/** `gpt-6.3-astra:high` (or `… high`) → -m gpt-6.3-astra -c model_reasoning_effort="high". */
+export function modelArgs(model: string | undefined): string[] {
+  if (!model) return [];
+  const m = model.trim().match(/^(.+?)[:\s·]+([a-z]+)$/);
+  if (m && EFFORTS.includes(m[2]!)) return ['-m', m[1]!, '-c', `model_reasoning_effort="${m[2]}"`];
+  return ['-m', model.trim()];
 }
 
 /** The last `bytes` of a file (rollouts can be large). */

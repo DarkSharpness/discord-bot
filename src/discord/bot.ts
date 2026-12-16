@@ -416,7 +416,7 @@ export class Relay {
       name,
       kind,
       cwd,
-      model: opt('model') ?? this.config.agents[kind]?.model,
+      model: (await this.cleanModel(kind, opt('model'))) ?? this.config.agents[kind]?.model,
       mode,
       resume: opt('resume'),
       prompt: opt('prompt'),
@@ -424,6 +424,18 @@ export class Relay {
     });
     const started = this.startedLine(room);
     await i.editReply(room.id === i.channelId ? started : `Started **${name}** in <#${room.id}>.`);
+  }
+
+  /**
+   * The model as the CLI expects it. Discord can submit an autocomplete
+   * choice's label instead of its value (after the choice was edited), e.g.
+   * "gpt-6.3-astra — Our most capable…": map it back, or drop the description.
+   */
+  private async cleanModel(kind: string, model: string | undefined): Promise<string | undefined> {
+    const typed = model?.trim();
+    if (!typed) return undefined;
+    const known = (await adapters[kind]?.models?.()) ?? [];
+    return known.find((m) => m.value === typed || m.label === typed)?.value ?? typed.replace(/\s+[—–-]\s.*$/, '').trim();
   }
 
   /** A free agent name for the server: `requested` checked, or one made from `kind`. */

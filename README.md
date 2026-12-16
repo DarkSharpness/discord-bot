@@ -103,7 +103,7 @@ Delivery rules:
 
 ### Side questions and forks
 
-- `/ask question` (in an agent's thread) answers in a **fork** of the agent's conversation: the agent is not interrupted, even mid-turn, and neither the question nor the answer enters its context. The fork can use tools to check things. It sees the conversation as written so far (not the step the agent is on right now). `private:true` shows the answer only to you.
+- `/ask question` (in an agent's thread) answers in a **fork** of the agent's conversation: the agent is not interrupted, even mid-turn, and neither the question nor the answer enters its context. The fork is read-only: Claude runs it in `dontAsk` mode with only reading tools allowed (Read, Grep, Glob, web, read-only git/ls/cat), Codex in a read-only sandbox. It sees the conversation as written so far (not the step the agent is on right now). `private:true` shows the answer only to you.
 - **Continue in a thread** under an answer, or `/fork [name] [prompt]`, starts a new agent in its own thread from a copy of the conversation. It is an ordinary agent: talk to it, `/rename`, `/kill`, `/close`; the original is never affected. Discord threads cannot nest, so it sits next to the original's thread, linked both ways.
 
 Claude Code's own `/btw` only shows its answer in the terminal, so from Discord use `/ask`.
@@ -143,7 +143,7 @@ Each agent is told its name and these tools in its system prompt (`--append-syst
 | Agent | Status | How the relay follows it |
 | --- | --- | --- |
 | Claude Code | tested (2.1.x) | `--settings` hooks: SessionStart / UserPromptSubmit / Stop / Notification; transcript `~/.claude/projects/…/<session>.jsonl` |
-| Codex CLI | tested with 0.178 | rollout discovered under `~/.codex/sessions` by cwd and launch time; turns from `task_started` / `task_complete`; approvals by watching the screen; tool calls inside `exec` shown by the tools they call. `/ask` runs `codex exec fork` in a read-only sandbox; `/fork` starts `codex fork`. Messages sent while it works are steered into the running turn (⏳ until the current tool call ends, then 👀); they cannot be recalled, so no ↩️. `/context` shows the latest token count against the context window, and the account's usage limits (no per-category breakdown). Native SendMessage guard: not needed (Codex has none) |
+| Codex CLI | tested with 0.178 | rollout discovered under `~/.codex/sessions` by cwd and launch time; turns from `task_started` / `task_complete`; approvals by watching the screen; tool calls inside `exec` shown by the tools they call. `/ask` runs `codex exec fork` in a read-only sandbox; `/fork` starts `codex fork`. `model` offers model and reasoning effort together (`gpt-6.3-astra:high` → `-m gpt-6.3-astra -c model_reasoning_effort="high"`), like Codex's /model. Messages sent while it works are steered into the running turn (⏳ until the current tool call ends, then 👀); they cannot be recalled, so no ↩️. `/context` shows the latest token count against the context window, and the account's usage limits (no per-category breakdown). Native SendMessage guard: not needed (Codex has none) |
 
 ### Adding an agent
 

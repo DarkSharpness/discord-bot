@@ -51,18 +51,18 @@ Discord 的指令是直接输 `/` 选；发给 Claude 的斜杠指令写在 @bot
 
 ## 3. 临时提问和 fork
 
-- `/ask 问题`：由一个 **fork**（当前对话的副本）回答。它**不会被打断**，这次问答也**不会进入它的上下文**，所以它正在干活时也可以问。fork 能读文件、跑命令来核实。加 `private:true` 只有你看得到。
+- `/ask 问题`：由一个 **fork**（当前对话的副本）回答。它**不会被打断**，这次问答也**不会进入它的上下文**，所以它正在干活时也可以问。fork 是**只读**的：能读文件、搜代码、看 git 历史、查网页来核实，但不能改文件或执行有副作用的命令。加 `private:true` 只有你看得到。
   - fork 看得到到目前为止写下的对话，但看不到它此刻正在做的那一步。
 - 答案下面的 **🔀 Continue in a thread**：以这次问答为起点开一个新子区，继续追问。
 - `/fork [name] [prompt]`：带着当前对话的全部上下文分出一个新 agent。
 
 fork 出来的就是普通 agent：有自己的子区，能聊、能 `/rename`、能 `/close`；原来的 agent 不受任何影响。Discord 的子区不能嵌套，所以新子区和原来的并列，两边互相有链接。
 
-Claude 和 Codex agent 都支持 `/ask` 和 `/fork`。Codex 的 `/ask` 在只读沙箱里运行，只能查看，不能改文件。
+Claude 和 Codex agent 都支持 `/ask` 和 `/fork`。
 
 ### Codex agent
 
-- 新建：`/new dir:… agent:codex`。先选 `agent:codex`，`model` 的自动补全就会列出 Codex 的模型；不填 `mode` 就用本机 Codex 配置里的审批策略。
+- 新建：`/new dir:… agent:codex`。先选 `agent:codex`，`model` 的自动补全就会列出 Codex 的“模型 · 推理强度”组合（例如 `gpt-6.3-astra · high`，和 Codex 自己的 /model 一样），输入几个字可以筛选；只写模型名就用配置里的默认强度。不填 `mode` 就用本机 Codex 配置里的审批策略。
 - 它忙的时候你发的消息，会在当前这次工具调用结束后并入这一轮（Codex 的 steer），显示 ⏳ → 👀 → ✅。Codex 没法收回已经发出的消息，所以没有 ↩️，删掉消息也不会撤回。
 - `/context` 只有总量（Codex 不提供分类明细），另外附上 Codex 账号 5 小时和 7 天的用量额度。
 

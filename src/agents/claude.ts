@@ -26,6 +26,16 @@ const MODEL_ALIASES: [string, string][] = [
 /** Notification types that mean "blocked until someone answers". */
 const ATTENTION = new Set(['permission_prompt', 'elicitation_dialog']);
 
+/** What a side question (/ask) may use: look, never change. */
+export const READ_ONLY_TOOLS = [
+  'Read',
+  'Grep',
+  'Glob',
+  'WebFetch',
+  'WebSearch',
+  ...['git log', 'git diff', 'git show', 'git status', 'git blame', 'ls', 'cat', 'head', 'tail', 'wc', 'rg'].map((c) => `Bash(${c}:*)`),
+];
+
 export const claude: AgentAdapter = {
   kind: 'claude',
   modes: ['default', 'acceptEdits', 'auto', 'plan', 'bypassPermissions'],
@@ -33,11 +43,12 @@ export const claude: AgentAdapter = {
   attentionHook: true,
   inputQueue: true,
 
-  async ask({ binary, cwd, sessionId, question, model, mode, timeoutMs }: AskRequest): Promise<{ text: string; sessionId: string }> {
+  async ask({ binary, cwd, sessionId, question, model, timeoutMs }: AskRequest): Promise<{ text: string; sessionId: string }> {
     const fork = randomUUID();
     const argv = ['-p', '--resume', sessionId, '--fork-session', '--session-id', fork, '--output-format', 'json'];
     if (model) argv.push('--model', model);
-    if (mode) argv.push('--permission-mode', mode);
+    // Read-only: dontAsk refuses every tool not listed, without prompting.
+    argv.push('--permission-mode', 'dontAsk', '--allowedTools', READ_ONLY_TOOLS.join(','));
     const { stdout, stderr, code } = await run(binary, argv, { cwd, input: question, timeoutMs });
     let out: { result?: string; is_error?: boolean; session_id?: string } = {};
     try {

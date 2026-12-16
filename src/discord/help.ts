@@ -36,7 +36,7 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
 • 它自己的 subagent 只在活动消息里占一行，由它自己调度。`,
 
   side: () => `**临时提问 / fork**
-• \`/ask 问题\`：由一个 fork 回答，**不打断**它、也**不进它的上下文**，它正在干活时也能问。加 \`private:true\` 只有你看得到。
+• \`/ask 问题\`：由一个只读的 fork 回答（能查文件，不能改），**不打断**它、也**不进它的上下文**，它正在干活时也能问。加 \`private:true\` 只有你看得到。
  fork 能看到到目前为止写下的对话，但看不到它此刻正在做的那一步。
 • 答案下面的 **🔀 Continue in a thread**：以这次问答为起点开一个新子区继续聊。
 • \`/fork [name] [prompt]\`：带着当前对话的全部上下文，分出一个新 agent（新子区）。
