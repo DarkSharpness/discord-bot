@@ -40,6 +40,9 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
  fork 能看到到目前为止写下的对话，但看不到它此刻正在做的那一步。
 • 答案下面的 **🔀 Continue in a thread**：以这次问答为起点开一个新子区继续聊。
 • \`/fork [name] [prompt]\`：带着当前对话的全部上下文，分出一个新 agent（新子区）。
+• 右键（手机长按）agent 某一轮的回复 → 应用：
+ **🔀 Fork from here**：从那一轮结束的地方分出新子区，原子区不变。
+ **⏪ Rewind to here**：原地回退到那一轮（只回退对话，不回退文件），之后 relay 发的消息会折叠。只有这个 agent 没被 fork 过时可用，否则请用 Fork from here。
 fork 出来的就是普通 agent：能聊、能 \`/rename\`、能 \`/close\`，原来的完全不受影响。`,
 
   files: () => `**看文件**

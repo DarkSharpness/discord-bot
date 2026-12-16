@@ -100,6 +100,11 @@ export interface AgentAdapter {
    * session itself. Returns the answer and the fork's own session id.
    */
   ask?(o: AskRequest): Promise<{ text: string; sessionId: string }>;
+  /**
+   * A new session continuing `sessionId` only up to message `at` (the session
+   * itself is not touched). Returns the new session id.
+   */
+  forkAt?(o: { binary: string; cwd: string; sessionId: string; at: string; model?: string; timeoutMs: number }): Promise<string>;
   /** The CLI's context-usage report (Markdown) for `sessionId`, without touching the session. */
   context?(o: ContextRequest): Promise<string>;
 }

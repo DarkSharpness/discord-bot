@@ -47,6 +47,8 @@ export interface RoomRecord {
   agent: AgentRecord;
   /** Agent messages delivered since a human last spoke here (loop guard). */
   agentTurns: number;
+  /** Where each finished turn can be forked or rewound to (newest last). */
+  checkpoints?: Checkpoint[];
   /** Messages typed into the agent whose status reaction is not final yet (kept across restarts). */
   inFlight?: TrackedMessage[];
   /** When agent messages were typed in, within the current window (rate limit). */
@@ -57,6 +59,14 @@ export interface RoomRecord {
   spawnedBy?: { id: string; name: string };
   /** The agent whose conversation this one was forked from, if any. */
   forkedFrom?: { id: string; name: string };
+}
+
+/** The end of one turn: its reply messages in Discord, and the transcript message it ended on. */
+export interface Checkpoint {
+  messageIds: string[];
+  sessionId: string;
+  uuid: string;
+  at: number;
 }
 
 /**

@@ -9,7 +9,7 @@ import { renderReply } from '../format/render.ts';
 import { AGENT_MESSAGE_PREFIX, agentMessage, relayInstructions } from '../instructions.ts';
 import { localSessions, targetName } from '../claude-registry.ts';
 import type { ControlEntry, ControlReply, OutboxEntry } from '../mcp/server.ts';
-import type { InboxMessage, RoomRecord, Store, TrackedMessage } from '../store.ts';
+import type { Checkpoint, InboxMessage, RoomRecord, Store, TrackedMessage } from '../store.ts';
 import { withinRoots } from './files.ts';
 import { restartButton, terminalPanel } from './panels.ts';
 import { agentWindow } from './routing.ts';
@@ -65,6 +65,8 @@ export class Room {
   private activity: Activity | undefined;
   private typing: NodeJS.Timeout | undefined;
   private typingSince = 0;
+  /** The agent's reply messages in the current turn (for its checkpoint). */
+  private turnMessages: string[] = [];
   /** Recently seen Discord messages, so reactions need no fetch. */
   private readonly messages = new Map<string, Message>();
   private draining = false;
@@ -412,6 +414,7 @@ export class Room {
       busy: () => this.updateTyping(),
       turnEnded: () => {
         this.humanTurn = false;
+        this.checkpoint();
         if (this.stopAfterTurn) {
           this.stopAfterTurn = false;
           void this.settle(true).then(() => this.session.kill());
@@ -454,7 +457,63 @@ export class Room {
 
   private async agentText(text: string): Promise<void> {
     await this.closeActivity();
-    for (const message of await this.render(text)) await this.post(message, { name: this.name });
+    for (const message of await this.render(text)) this.turnMessages.push((await this.post(message, { name: this.name })).id);
+  }
+
+  /** A turn ended: its replies become a point to fork or rewind to. */
+  private checkpoint(): void {
+    const { sessionId } = this.record.agent;
+    const uuid = this.session.lastAssistant;
+    const messageIds = this.turnMessages;
+    this.turnMessages = [];
+    if (!sessionId || !uuid || !messageIds.length) return;
+    const list = (this.record.checkpoints ??= []);
+    list.push({ messageIds, sessionId, uuid, at: Date.now() });
+    if (list.length > 200) list.splice(0, list.length - 200);
+    void this.ctx.store.save();
+  }
+
+  checkpointFor(messageId: string): Checkpoint | undefined {
+    return this.record.checkpoints?.find((c) => c.messageIds.includes(messageId));
+  }
+
+  /**
+   * Rewind in place to checkpoint `cp` (Claude's /rewind, conversation only),
+   * then fold what the relay posted after it. The caller checked it is allowed.
+   */
+  async rewindTo(cp: Checkpoint): Promise<string> {
+    if (cp.sessionId !== this.record.agent.sessionId) throw new UserError('That point belongs to an earlier session of this agent (before a /clear). Use Fork from here.');
+    if (!this.session.idle) throw new UserError(`${this.name} is working. Wait for it to finish or /interrupt it, then rewind.`);
+    const next = await this.session.promptAfter(cp.uuid);
+    if (!next) throw new UserError(`${this.name} is already at that point.`);
+    if (!(await this.session.rewind(next.text, next.laterTwins))) {
+      throw new UserError("The rewind menu did not show that point (it may be before a compaction), so nothing was changed. Use Fork from here instead.");
+    }
+    const last = BigInt(cp.messageIds.at(-1)!);
+    const later = this.record.relayMessages.filter((id) => BigInt(id) > last);
+    const folded = await this.fold(later);
+    this.record.checkpoints = this.record.checkpoints!.filter((c) => BigInt(c.messageIds.at(-1)!) <= last);
+    await this.ctx.store.save();
+    const link = `https://discord.com/channels/${this.record.guildId}/${this.id}/${cp.messageIds.at(-1)}`;
+    await this.notice(`⏪ ───── **${this.name}** rewound to [this point](${link}) ─────\n-# It no longer remembers anything after it${folded ? `; ${folded} message(s) of the relay's below that point were folded` : ''}. Files on disk were not changed.`);
+    return link;
+  }
+
+  /** Replace the relay's own messages with a one-line stub; the originals are kept on disk. */
+  private async fold(ids: string[]): Promise<number> {
+    const channel = await this.channel();
+    const dir = join(this.ctx.config.dataDir, 'rewound', this.record.agent.id);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    let n = 0;
+    for (const id of ids.slice(-60)) {
+      const message = await channel.messages.fetch(id).catch(() => null);
+      if (!message?.content || message.content.startsWith('-# ⏪')) continue;
+      await writeFile(join(dir, `${id}.md`), message.content, { mode: 0o600 });
+      const preview = message.content.replace(/\s+/g, ' ').replace(/[`*_~|]/g, '').slice(0, 80);
+      await this.ctx.poster.edit(channel, message, `-# ⏪ rewound · ${preview}${message.content.length > 80 ? '…' : ''}`).catch(() => {});
+      n++;
+    }
+    return n;
   }
 
   /** A spawn_agent / stop_agent request from the agent's MCP server: act, then answer it. */

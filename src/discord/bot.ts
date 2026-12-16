@@ -19,6 +19,7 @@ import {
   type GuildTextBasedChannel,
   type Interaction,
   type Message,
+  type MessageContextMenuCommandInteraction,
   type PartialMessage,
   type ThreadChannel,
 } from 'discord.js';
@@ -32,7 +33,7 @@ import { localSessions } from '../claude-registry.ts';
 import { findMenu } from '../screen.ts';
 import { Store } from '../store.ts';
 import * as tmux from '../tmux.ts';
-import { commandDefinitions } from './commands.ts';
+import { commandDefinitions, FORK_HERE, REWIND_HERE } from './commands.ts';
 import { completePath, viewPath, withinRoots } from './files.ts';
 import { buttonId, CONTROL_KEYS, parseButtonId, terminalPanel } from './panels.ts';
 import { renderReply } from '../format/render.ts';
@@ -307,6 +308,7 @@ export class Relay {
       }
       if (i.isChatInputCommand()) return await this.command(i);
       if (i.isButton()) return await this.button(i);
+      if (i.isMessageContextMenuCommand()) return await this.fromHere(i);
     } catch (error) {
       const message = error instanceof UserError ? error.message : `Error: ${(error as Error).message}`;
       if (!(error instanceof UserError)) this.ctx.log(`interaction: ${(error as Error).stack}`);
@@ -547,7 +549,36 @@ export class Relay {
   }
 
   /** A new agent, in its own thread, continuing a copy of `sessionId` (the source is left as it is). */
-  private async forkAgent(source: Room, sessionId: string, o: { name?: string; prompt?: string; member?: string }): Promise<Room> {
+  /**
+   * Right click → Fork from here / Rewind to here, on an agent reply that ended
+   * a turn. Rewind is in place and only while nothing was forked from this
+   * agent; otherwise forking from that point leaves every thread as it is.
+   */
+  private async fromHere(i: MessageContextMenuCommandInteraction): Promise<void> {
+    const room = this.roomFor(i);
+    const cp = room.checkpointFor(i.targetId);
+    if (!cp) throw new UserError("That message is not a point to go back to: use the agent's last reply of a turn (only turns since this feature exists).");
+    const agent = room.record.agent;
+    if (i.commandName === FORK_HERE) {
+      await i.deferReply();
+      const latest = room.record.checkpoints?.at(-1) === cp && cp.sessionId === agent.sessionId && room.session.idle;
+      const sessionId = latest ? cp.sessionId : await room.session.forkAt(cp.uuid);
+      const fork = await this.forkAgent(room, sessionId, { member: i.user.id, fork: latest });
+      return void (await i.editReply(`🔀 Forked **${room.name}** from [this point](${i.targetMessage.url}) → <#${fork.id}>`));
+    }
+    if (i.commandName === REWIND_HERE) {
+      if (agent.kind !== 'claude') throw new UserError(`${agent.kind} agents cannot rewind yet. Use Fork from here.`);
+      const forks = this.roomsIn(room.record.guildId).filter((r) => r.record.forkedFrom?.id === agent.id);
+      if (forks.length) {
+        throw new UserError(`${room.name} has been forked (${forks.map((r) => `<#${r.id}>`).join(', ')}), so it is not rewound in place. Use 🔀 Fork from here instead.`);
+      }
+      await i.deferReply({ flags: EPHEMERAL });
+      await room.rewindTo(cp);
+      return void (await i.editReply('Rewound.'));
+    }
+  }
+
+  private async forkAgent(source: Room, sessionId: string, o: { name?: string; prompt?: string; member?: string; fork?: boolean }): Promise<Room> {
     const { guildId } = source.record;
     const agent = source.record.agent;
     const name = this.checkName(guildId, o.name ?? uniqueName(`${agent.handle}-fork`.slice(0, 32), this.takenNames(guildId)), agent.kind);
@@ -563,7 +594,8 @@ export class Relay {
       model: agent.model,
       mode: agent.mode,
       resume: sessionId,
-      fork: true,
+      // A session made by forkAt is already a copy: resume it as is.
+      fork: o.fork ?? true,
       prompt: o.prompt,
       member: o.member,
       forkedFrom: source,

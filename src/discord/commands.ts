@@ -1,4 +1,8 @@
-import { SlashCommandBuilder } from 'discord.js';
+import { ApplicationCommandType, ContextMenuCommandBuilder, SlashCommandBuilder } from 'discord.js';
+
+/** Message context-menu commands (right click / long press → Apps). */
+export const FORK_HERE = '🔀 Fork from here';
+export const REWIND_HERE = '⏪ Rewind to here';
 
 export function commandDefinitions(kinds: string[]) {
   return [
@@ -66,5 +70,7 @@ export function commandDefinitions(kinds: string[]) {
         o.setName('path').setDescription("Absolute, or relative to this thread's agent directory").setRequired(true).setAutocomplete(true),
       )
       .addBooleanOption((o) => o.setName('private').setDescription('Only you can see the result')),
+    new ContextMenuCommandBuilder().setName(FORK_HERE).setType(ApplicationCommandType.Message),
+    new ContextMenuCommandBuilder().setName(REWIND_HERE).setType(ApplicationCommandType.Message),
   ].map((c) => c.toJSON());
 }

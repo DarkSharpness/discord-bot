@@ -60,6 +60,26 @@ export const claude: AgentAdapter = {
     return { text: out.result, sessionId: out.session_id ?? fork };
   },
 
+  /**
+   * Fork at a point: --resume-session-at only works in print mode, so the copy
+   * is made with one short marker turn, then resumed interactively.
+   */
+  async forkAt({ binary, cwd, sessionId, at, model, timeoutMs }): Promise<string> {
+    const fork = randomUUID();
+    const argv = ['-p', '--resume', sessionId, '--fork-session', '--session-id', fork, '--resume-session-at', at, '--output-format', 'json'];
+    if (model) argv.push('--model', model);
+    argv.push('--permission-mode', 'dontAsk');
+    const marker = '[relay] This conversation was forked here from an earlier point. Anything that came after this point in the original conversation is not part of this one. Reply only: ok';
+    const { stdout, stderr, code } = await run(binary, argv, { cwd, input: marker, timeoutMs });
+    try {
+      const out = JSON.parse(stdout) as { is_error?: boolean; result?: string; session_id?: string };
+      if (!out.is_error) return out.session_id ?? fork;
+      throw new Error(out.result || 'fork failed');
+    } catch (error) {
+      throw new Error((stderr || (error as Error).message || `claude exited with ${code}`).trim().slice(0, 500));
+    }
+  },
+
   /** /context on a throwaway fork (not saved): it reports without calling the model. */
   async context({ binary, cwd, sessionId, model, stateDir, instructions, timeoutMs }: ContextRequest): Promise<string> {
     const argv = ['-p', '--resume', sessionId, '--fork-session', '--no-session-persistence', '--output-format', 'json'];

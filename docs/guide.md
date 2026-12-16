@@ -60,6 +60,16 @@ fork 出来的就是普通 agent：有自己的子区，能聊、能 `/rename`�
 
 Claude 和 Codex agent 都支持 `/ask` 和 `/fork`。
 
+### 从某一轮分叉或回退（目前仅 Claude）
+
+右键（手机上长按）agent 某一轮结束时的回复，选「应用」：
+
+- **🔀 Fork from here**：从那一轮结束的地方分出一个新 agent（新子区）。原子区和原会话都不变。
+- **⏪ Rewind to here**：在原子区里回退到那一轮，之后的对话它不再记得。只回退对话，**磁盘上的文件不变**。之后 relay 发的消息会折叠成一行（原文保存在本机），并画一条带跳转链接的分隔线。
+  - 只有这个 agent **从没被 fork 过**时才能原地回退：一旦有别的子区是从它分出去的，就请用 Fork from here，保证一个子区的操作不会影响其他子区。
+  - agent 正在干活时不能回退，先等它做完或 `/interrupt`。`/clear` 之前的点、以及压缩（compact）之前回不去的点，只能用 Fork from here。
+- 只有这个功能上线之后的回复才是可选的点。
+
 ### Codex agent
 
 - 新建：`/new dir:… agent:codex`。先选 `agent:codex`，`model` 的自动补全就会列出 Codex 的“模型 · 推理强度”组合（例如 `gpt-6.3-astra · high`，和 Codex 自己的 /model 一样），输入几个字可以筛选；只写模型名就用配置里的默认强度。不填 `mode` 就用本机 Codex 配置里的审批策略。

@@ -64,6 +64,7 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 | `/interrupt` | Press Escape (stop the current turn). |
 | `/kill` · `/restart` | Stop the agent (its conversation is kept), or resume it in a new tmux session. |
 | `/help` | Private guide card, one page per topic. |
+| Right click a reply → **🔀 Fork from here** / **⏪ Rewind to here** | Every turn's last reply is a point to go back to (Claude). Fork from here starts a new agent from that point (`-p --resume --fork-session --resume-session-at` with one marker turn, then resumed; `--resume-session-at` is ignored interactively). Rewind to here drives Claude's own `/rewind` (conversation only, checked against the confirmation screen) and folds the relay's later messages; it is refused once anything was forked from the agent, so no thread changes another. |
 | `/context` | Context usage as a bar and per-category table: Claude's own `/context`, run on a throwaway fork (no model call, the agent is not touched). |
 | `/ask question` · `/fork [name] [prompt]` | Side question answered by a fork, or a new agent forked from this conversation (see below). |
 | `/rename name` | Rename the agent; the thread title and tmux session follow. |
