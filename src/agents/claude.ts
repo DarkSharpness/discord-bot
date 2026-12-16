@@ -85,14 +85,22 @@ export const claude: AgentAdapter = {
     const argv = ['-p', '--resume', sessionId, '--fork-session', '--no-session-persistence', '--output-format', 'json'];
     argv.push('--mcp-config', join(stateDir, 'claude-mcp.json'), '--append-system-prompt', instructions);
     if (model) argv.push('--model', model);
+    // The account's usage limits come from /usage (no model call either); best effort.
+    const usage = run(binary, ['-p', '--output-format', 'json', '--no-session-persistence'], { cwd, input: '/usage', timeoutMs }).then(
+      ({ stdout }) => usageLimits(String(JSON.parse(stdout).result ?? '')),
+      () => [] as string[],
+    );
     const { stdout, stderr, code } = await run(binary, argv, { cwd, input: '/context', timeoutMs });
+    let report: string;
     try {
       const out = JSON.parse(stdout) as { result?: string; is_error?: boolean };
-      if (!out.is_error && typeof out.result === 'string') return out.result;
-      throw new Error(out.result || 'no report');
+      if (out.is_error || typeof out.result !== 'string') throw new Error(out.result || 'no report');
+      report = out.result;
     } catch (error) {
       throw new Error((stderr || (error as Error).message || `claude exited with ${code}`).trim().slice(0, 500));
     }
+    const limits = await usage.catch(() => []);
+    return limits.length ? `${report}\n\n### Rate limits\n\n${limits.map((l) => `- ${l}`).join('\n')}\n` : report;
   },
 
   launch({ record, resume, fork, hookCommand, guardCommand, stateDir, instructions, mcp }: LaunchRequest): LaunchSpec {
@@ -239,3 +247,48 @@ async function sessionTitle(file: string): Promise<string | undefined> {
   }
 }
 
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+/** "Dec 16, 9:50am (America/Los_Angeles)" → epoch seconds, or null. */
+export function parseReset(text: string, now = Date.now()): number | null {
+  const m = text.match(/([A-Z][a-z]{2})\w*\s+(\d{1,2}),?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\)/i);
+  if (!m) return null;
+  const month = MONTHS.indexOf(m[1]!.toLowerCase());
+  if (month < 0) return null;
+  const hour = (Number(m[3]) % 12) + (m[5]!.toLowerCase() === 'pm' ? 12 : 0);
+  let year = new Date(now).getUTCFullYear();
+  const at = (y: number) => {
+    // Wall-clock time in the named zone → UTC, via that zone's offset at that moment.
+    const guess = Date.UTC(y, month, Number(m[2]), hour, Number(m[4] ?? 0));
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: m[6]!, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }).formatToParts(new Date(guess));
+    const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+    const shown = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'));
+    return guess - (shown - guess);
+  };
+  try {
+    let t = at(year);
+    if (t < now - 86_400_000 * 180) t = at(++year); // across new year
+    return Math.round(t / 1000);
+  } catch {
+    return null; // unknown time zone
+  }
+}
+
+/**
+ * The limit lines of Claude Code's /usage, e.g. "Current session: 13% used ·
+ * … · resets Dec 16, 9:50am (America/Los_Angeles)" → "5-hour limit: 13% used,
+ * resets <t:…:R>".
+ */
+export function usageLimits(report: string, now = Date.now()): string[] {
+  const out: string[] = [];
+  for (const line of report.split('\n')) {
+    const m = line.match(/^\s*Current (session|week)(?:\s*\(([^)]+)\))?:\s*(\d+(?:\.\d+)?)% used(.*)$/i);
+    if (!m) continue;
+    const which = m[1]!.toLowerCase() === 'session' ? '5-hour' : m[2] && !/^all models$/i.test(m[2]) ? `7-day (${m[2]})` : '7-day';
+    const reset = m[4]!.match(/resets\s+(.+)$/i)?.[1];
+    const at = reset ? parseReset(reset, now) : null;
+    out.push(`${which} limit: ${m[3]}% used${at ? `, resets <t:${at}:R>` : reset ? `, resets ${reset}` : ''}`);
+  }
+  return out;
+}

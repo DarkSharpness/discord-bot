@@ -62,3 +62,15 @@ test('a report without categories but with usage limits (Codex)', () => {
   assert.match(text, /🟩 used 16\.2k/);
   assert.match(text, /Usage limits: 5-hour limit: 1% used · 7-day limit: 11% used/);
 });
+
+test("Claude's /usage limit lines", async () => {
+  const { usageLimits } = await import('../src/agents/claude.ts');
+  const report = 'You are currently using your subscription\n\nCurrent session: 13% used · 4h 30m of 5h · resets Dec 16, 9:50am (America/Los_Angeles)\nCurrent week (all models): 5% used · day 1 of 7 · resets Dec 22, 10pm (America/Los_Angeles)\nCurrent week (Fable): 2% used · resets Dec 22, 10pm (America/Los_Angeles)\n\n  89%  Start fresh when you switch tasks';
+  assert.deepEqual(usageLimits(report, Date.UTC(2026, 11, 16, 13, 20)), [
+    '5-hour limit: 13% used, resets <t:1797443400:R>',
+    '7-day limit: 5% used, resets <t:1798005600:R>',
+    '7-day (Fable) limit: 2% used, resets <t:1798005600:R>',
+  ]);
+  // An unreadable reset time is shown as written.
+  assert.deepEqual(usageLimits('Current session: 1% used · resets soon'), ['5-hour limit: 1% used, resets soon']);
+});
