@@ -15,7 +15,7 @@ const LABELS: Record<HelpTopic, string> = {
 
 const PAGES: Record<HelpTopic, (root: string) => string> = {
   start: (root) => `**快速上手**
-1. 在频道里执行 \`/new dir:${root}/项目名\`：开一个子区，里面住着一个 Claude。目录不存在会自动创建（仅限 \`${root}\` 下）。可选 \`name\`、\`model\`、\`mode\`、\`prompt\`，以及 \`resume\` 接着以前的会话。
+1. 在频道里执行 \`/new dir:${root}/项目名\`：开一个子区，里面住着一个 Claude。目录不存在会自动创建（仅限 \`${root}\` 下）。可选 \`name\`、\`model\`、\`mode\`、\`prompt\`。
 2. 在那个子区里 **@bot + 内容** 就是和它说话；回复 relay 发的消息也算。不 @ 的消息它看不到。
 3. 你的消息上的表情：
  ⏳ 它在忙，消息在排队，还没读到
@@ -23,7 +23,7 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
  ✅ 这一轮回复完了
 4. **撤回**：排队中的消息旁边会有 ⏳ 和 ↩️，点一下 ↩️（或者删掉消息）就从队列里撤回；已经 👀 了就当作已发送。别的 agent 发来、还在排队的 📨 也可以点 ↩️ 撤回。
 5. 附件（图片、文件）会存到本地交给它。它回复里的图片和长文会自动上传、分段。
-6. 发给 Claude 本身的指令写在 @bot 之后，例如 \`@bot /compact\`、\`@bot /clear\`（清空上下文，子区里会画一条分隔线）。\`/resume\` 会被拦截，接旧会话请用 \`/new resume:\`。
+6. 发给 Claude 本身的指令写在 @bot 之后，例如 \`@bot /compact\`、\`@bot /clear\`（清空上下文，子区里会画一条分隔线）。\`/resume\` 会被拦截：Discord 里不能接本机的其他会话。
 7. 它需要你确认权限时，会贴出终端画面和选项按钮，点按钮即可。`,
 
   collab: () => `**多 agent 协作**

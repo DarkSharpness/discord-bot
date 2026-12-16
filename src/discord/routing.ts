@@ -13,7 +13,7 @@ export function stripBotMention(content: string, botId: string, roleIds: readonl
 
 /**
  * Agent slash commands refused from Discord: /resume would swap the thread's
- * conversation for an unrelated one (use /new resume: instead). /clear is
+ * conversation for an unrelated one (no local session is reachable from Discord). /clear is
  * allowed; the thread marks where the context was cleared.
  */
 export function blockedCommand(text: string): string | null {

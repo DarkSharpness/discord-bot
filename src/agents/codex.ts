@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { run } from './process.ts';
 import { summarizeTool } from './tools.ts';
-import type { AgentAdapter, AskRequest, ContextRequest, LaunchRequest, LaunchSpec, ModelChoice, SessionSummary, TranscriptItem } from './types.ts';
+import type { AgentAdapter, AskRequest, ContextRequest, LaunchRequest, LaunchSpec, ModelChoice, TranscriptItem } from './types.ts';
 
 type Json = Record<string, any>;
 
@@ -200,26 +200,6 @@ export const codex: AgentAdapter = {
     return choices;
   },
 
-  async listSessions(cwd): Promise<SessionSummary[]> {
-    const out: SessionSummary[] = [];
-    // Walk the most recent day directories until we have enough sessions.
-    const years = (await readdir(sessionsRoot()).catch(() => [] as string[])).sort().reverse();
-    for (const y of years) {
-      for (const m of (await readdir(join(sessionsRoot(), y)).catch(() => [] as string[])).sort().reverse()) {
-        for (const d of (await readdir(join(sessionsRoot(), y, m)).catch(() => [] as string[])).sort().reverse()) {
-          const dir = join(sessionsRoot(), y, m, d);
-          for (const name of (await readdir(dir)).filter((n) => n.endsWith('.jsonl'))) {
-            const meta = (await firstRecord(join(dir, name)))?.payload;
-            if (meta?.cwd !== cwd || meta?.source?.subagent) continue;
-            const mtime = (await stat(join(dir, name))).mtimeMs;
-            out.push({ id: meta.id, mtime, label: `${new Date(mtime).toISOString().slice(0, 16).replace('T', ' ')} ${meta.id}` });
-          }
-          if (out.length >= 25) return out.sort((a, b) => b.mtime - a.mtime);
-        }
-      }
-    }
-    return out.sort((a, b) => b.mtime - a.mtime);
-  },
 };
 
 /**

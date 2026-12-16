@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { open, readdir, readFile, stat } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { run } from './process.ts';
 import { summarizeTool } from './tools.ts';
-import type { AgentAdapter, AskRequest, ContextRequest, HookSignal, LaunchRequest, LaunchSpec, ModelChoice, SessionSummary, TranscriptItem } from './types.ts';
+import type { AgentAdapter, AskRequest, ContextRequest, HookSignal, LaunchRequest, LaunchSpec, ModelChoice, TranscriptItem } from './types.ts';
 
 type Json = Record<string, any>;
 
@@ -203,49 +203,7 @@ export const claude: AgentAdapter = {
     const current = typeof settings.model === 'string' ? settings.model : undefined;
     return MODEL_ALIASES.map(([value, label]) => ({ value, label: `${value} — ${label}${value === current ? ' (your default)' : ''}` }));
   },
-
-  async listSessions(cwd): Promise<SessionSummary[]> {
-    const dir = projectDir(cwd);
-    const names = (await readdir(dir).catch(() => [] as string[])).filter((n) => n.endsWith('.jsonl'));
-    const files = await Promise.all(
-      names.map(async (name) => ({ name, mtime: (await stat(join(dir, name)).catch(() => ({ mtimeMs: 0 }))).mtimeMs })),
-    );
-    files.sort((a, b) => b.mtime - a.mtime);
-    return Promise.all(
-      files.slice(0, 25).map(async ({ name, mtime }) => {
-        const id = name.slice(0, -'.jsonl'.length);
-        return { id, mtime, label: (await sessionTitle(join(dir, name))) ?? id };
-      }),
-    );
-  },
 };
-
-/** Title of a transcript: its AI-generated title, else its first real prompt. */
-async function sessionTitle(file: string): Promise<string | undefined> {
-  const handle = await open(file, 'r').catch(() => null);
-  if (!handle) return undefined;
-  try {
-    const buffer = Buffer.alloc(256 * 1024);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    let prompt: string | undefined;
-    for (const line of buffer.subarray(0, bytesRead).toString('utf8').split('\n')) {
-      let o: Json;
-      try {
-        o = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (o.type === 'ai-title' && typeof o.aiTitle === 'string') return o.aiTitle;
-      if (!prompt) {
-        const item = claude.parseTranscript(o).find((i) => i.type === 'prompt');
-        if (item?.type === 'prompt') prompt = item.text.replace(/\s+/g, ' ');
-      }
-    }
-    return prompt;
-  } finally {
-    await handle.close();
-  }
-}
 
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];

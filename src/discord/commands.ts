@@ -16,8 +16,7 @@ export function commandDefinitions(kinds: string[]) {
       .addStringOption((o) => o.setName('name').setDescription('Agent name, unique in this server (default: the CLI name)'))
       .addStringOption((o) => o.setName('prompt').setDescription('First message to send'))
       .addStringOption((o) => o.setName('model').setDescription('Model (alias or full name)').setAutocomplete(true))
-      .addStringOption((o) => o.setName('mode').setDescription('Permission / approval mode').setAutocomplete(true))
-      .addStringOption((o) => o.setName('resume').setDescription('Resume a previous session in that directory').setAutocomplete(true)),
+      .addStringOption((o) => o.setName('mode').setDescription('Permission / approval mode').setAutocomplete(true)),
     new SlashCommandBuilder().setName('status').setDescription("This thread's agent, or every agent in the server"),
     new SlashCommandBuilder().setName('screen').setDescription("Show the agent's terminal with control buttons"),
     new SlashCommandBuilder()

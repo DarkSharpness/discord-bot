@@ -57,7 +57,7 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 
 | Command | |
 | --- | --- |
-| `/new dir [agent] [name] [prompt] [model] [mode] [resume]` | New thread with a new agent. `name` is unique per server (default `claude`, `claude-2`, …) and becomes the thread title. `dir` autocompletes paths; `resume` lists previous sessions in that directory. |
+| `/new dir [agent] [name] [prompt] [model] [mode]` | New thread with a new agent. `name` is unique per server (default `claude`, `claude-2`, …) and becomes the thread title. `dir` autocompletes paths. There is deliberately no way to resume an arbitrary local session: that would let one server read or take over conversations that are not its own. |
 | `/status` | This thread's agent (state, tmux name, session id, queued messages), or every agent of the server. |
 | `/screen` | Terminal snapshot with buttons: menu options, ↑ ↓ Enter Esc, refresh. |
 | `/keys keys` | Send tmux keys, e.g. `Escape`, `C-c`, `Down Enter`. |
@@ -72,7 +72,7 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 | `/close` | Stop the agent and archive the thread. |
 | `/file path [private]` | Show a local file or directory without involving an agent. Images are attached (SVG is rendered to PNG, original attached too), Markdown is rendered (with its local images), code is shown highlighted, and long or binary files are attached. Paths may be relative to the thread's agent directory, and they autocomplete. Only paths under `workspaceRoots` or an agent's directory are allowed; the relay's data directory is always refused. |
 
-**Talking.** In an agent thread, `@Bot fix the failing test`. The message shows ⏳ while it waits in the agent's input queue, 👀 once the agent reads it, and ✅ when that turn ends (see Message status). Mentioning the bot where there is no agent gets a short hint on how to start one. Replying to an agent's message also counts as addressing it. Text starting with `/` goes to the agent as a slash command (`@Bot /compact`), except `/resume`, which would swap the thread's conversation for another and is refused (use `/new resume:`). `/clear` works; the thread gets a 🧹 divider marking where the agent's memory starts. Attachments are saved locally and their paths appended to the prompt, so agents can read images and files you send.
+**Talking.** In an agent thread, `@Bot fix the failing test`. The message shows ⏳ while it waits in the agent's input queue, 👀 once the agent reads it, and ✅ when that turn ends (see Message status). Mentioning the bot where there is no agent gets a short hint on how to start one. Replying to an agent's message also counts as addressing it. Text starting with `/` goes to the agent as a slash command (`@Bot /compact`), except `/resume`, which would swap the thread's conversation for another and is refused. `/clear` works; the thread gets a 🧹 divider marking where the agent's memory starts. Attachments are saved locally and their paths appended to the prompt, so agents can read images and files you send.
 
 **Output.**
 - Replies are converted for Discord. Long text is split without breaking code blocks (a split block is closed and reopened with its language), and pipe tables become aligned monospace blocks. Very long replies are sent as a preview plus the full text as `reply.md`.
@@ -153,7 +153,7 @@ Implement `AgentAdapter` (`src/agents/types.ts`) and register it in `src/agents/
 - `launch()`: argv, plus any generated files (e.g. a hooks settings file). It receives a ready-made `hookCommand` that appends the hook payload to the agent's event log.
 - `parseHook()`: maps native hook payloads to `session | turn-start | turn-end | attention`.
 - `parseTranscript()`: maps native transcript records to `text | tool | prompt | error | question | turn-*`.
-- Optional: `discover()` (find the transcript without hooks) and `listSessions()` (for `resume` autocomplete).
+- Optional: `discover()` (find the transcript without hooks).
 
 Everything else (Discord, tmux, formatting, routing) is shared.
 

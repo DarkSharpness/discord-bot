@@ -233,7 +233,7 @@ export class Relay {
     const blocked = blockedCommand(text);
     if (blocked) {
       await m.reply({
-        content: `\`/${blocked}\` would swap this thread's conversation for another one, so it is not sent from Discord. Use \`/new resume:\` to continue an old session in its own thread.`,
+        content: `\`/${blocked}\` would swap this thread's conversation for another one, so it is not sent from Discord. Use /fork or 🔀 Fork from here to branch this agent.`,
         allowedMentions: { repliedUser: false },
       });
       return;
@@ -420,7 +420,6 @@ export class Relay {
       cwd,
       model: (await this.cleanModel(kind, opt('model'))) ?? this.config.agents[kind]?.model,
       mode,
-      resume: opt('resume'),
       prompt: opt('prompt'),
       member: i.user.id,
     });
@@ -849,12 +848,6 @@ export class Relay {
         .map((m) => ({ name: m.label.slice(0, 100), value: m.value }));
       // Any model name works; offer exactly what was typed when it is not in the list.
       if (typed && !models.some((m) => m.value === typed)) choices.push({ name: typed, value: typed });
-    } else if (focused.name === 'resume') {
-      const dir = i.options.getString('dir');
-      const sessions = dir ? ((await adapters[kind]?.listSessions?.(resolve(expandHome(dir)))) ?? []) : [];
-      choices = sessions
-        .filter((s) => !value || s.label.toLowerCase().includes(value.toLowerCase()) || s.id.startsWith(value))
-        .map((s) => ({ name: `${ago(s.mtime)} · ${s.label}`.slice(0, 100), value: s.id }));
     }
     await i.respond(choices.slice(0, 25));
   }
@@ -884,9 +877,3 @@ export class Relay {
   }
 }
 
-function ago(ms: number): string {
-  const minutes = Math.round((Date.now() - ms) / 60_000);
-  if (minutes < 60) return `${minutes}m ago`;
-  if (minutes < 48 * 60) return `${Math.round(minutes / 60)}h ago`;
-  return `${Math.round(minutes / 1440)}d ago`;
-}

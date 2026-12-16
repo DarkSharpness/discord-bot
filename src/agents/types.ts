@@ -69,12 +69,6 @@ export interface ModelChoice {
   label: string;
 }
 
-export interface SessionSummary {
-  id: string;
-  label: string;
-  mtime: number;
-}
-
 export interface AgentAdapter {
   readonly kind: string;
   /** Values accepted by the `mode` option (permission / approval policy). */
@@ -93,8 +87,6 @@ export interface AgentAdapter {
   discover?(record: AgentRecord, claimed: ReadonlySet<string>): Promise<{ sessionId: string; transcript: string } | null>;
   /** Models offered by `model` autocomplete (any other name can still be typed). */
   models?(): Promise<ModelChoice[]>;
-  /** Recent native sessions in `cwd`, newest first, for `resume` autocomplete. */
-  listSessions?(cwd: string): Promise<SessionSummary[]>;
   /**
    * Answer a side question in a fork of `sessionId`, without touching the
    * session itself. Returns the answer and the fork's own session id.
