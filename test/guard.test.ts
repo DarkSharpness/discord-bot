@@ -52,7 +52,7 @@ test('other local sessions are denied, with the reachable names in the reason', 
   const reason = decide(send('stranger [0a0b0c]'), directory);
   assert.match(reason!, /outside this Discord server/);
   assert.match(reason!, /me, reviewer, twin, sglang-10/);
-  assert.match(reason!, /\/sudo allow/);
+  assert.match(reason!, /\/peers allow/);
 });
 
 test('a name shared with an outsider is denied', () => {

@@ -38,7 +38,7 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 | --- | --- | --- |
 | `allowedUsers` | `[]` | Discord user ids that may talk to agents and press buttons. |
 | `allowedGuilds` | `[]` | Server ids whose members are all allowed (including people who join later). Everyone not covered by either list is ignored. |
-| `owners` | `allowedUsers` | The relay owner(s): `/sudo`, agents in any directory, raw terminal keys (`/keys`, the key buttons of `/screen`), `/kill` and `/close` of any agent. Everyone else allowed starts agents only under `workspaceRoots` (`dir` completion stays there too, symlinks resolved), and may `/kill` or `/close` only agents they started; answering an open terminal menu works for all. They never see local paths outside the workspace: `/file` (and its completion) covers the workspace and the agent directories inside it, with one answer for missing and out-of-bounds paths; `/status` and the thread's start line show such a directory as *(outside the workspace)*, and tmux / session ids are for the owner only. |
+| `owners` | `allowedUsers` | The relay owner(s): `/peers`, agents in any directory, raw terminal keys (`/keys`, the key buttons of `/screen`), `/kill` and `/close` of any agent. Everyone else allowed starts agents only under `workspaceRoots` (`dir` completion stays there too, symlinks resolved), and may `/kill` or `/close` only agents they started; answering an open terminal menu works for all. They never see local paths outside the workspace: `/file` (and its completion) covers the workspace and the agent directories inside it, with one answer for missing and out-of-bounds paths; `/status` and the thread's start line show such a directory as *(outside the workspace)*, and tmux / session ids are for the owner only. |
 | `guilds` | `[]` (all) | Servers to serve. |
 | `requireMention` | `true` | Only act on messages that mention the bot or reply to a relay message. |
 | `workspaceRoots` | `[$HOME]` | Suggestions for the `dir` option; a missing `dir` inside one of these is created. |
@@ -69,7 +69,7 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 | `/ask question` · `/fork [name] [prompt]` | Side question answered by a fork, or a new agent forked from this conversation (see below). |
 | `/listen on` | Per thread: every message of an allowed user goes to the agent without an @mention. `//…` stays among people, and a bare `/…` is never typed into the agent (`@Bot /…` is how to send it a slash command). Creator or owner only; shown in `/status`. |
 | `/rename name` | Rename the agent; the thread title and tmux session follow. |
-| `/sudo peers` · `/sudo allow session` · `/sudo revoke session` | **Owner only** (`owners`). Which local Claude sessions (outside Discord) the agents of this server may message natively, by exact session id. |
+| `/peers list` · `/peers allow session` · `/peers revoke session` | **Owner only** (`owners`). Which local Claude sessions (outside Discord) the agents of this server may message natively, by exact session id. |
 | `/close` | Stop the agent and archive the thread. |
 | `/file path [private]` | Show a local file or directory without involving an agent. Images are attached (SVG is rendered to PNG, original attached too), Markdown is rendered (with its local images), code is shown highlighted, and long or binary files are attached. Paths may be relative to the thread's agent directory, and they autocomplete. Only paths under `workspaceRoots` or an agent's directory are allowed; the relay's data directory is always refused. |
 
@@ -132,7 +132,7 @@ Reactions on your message follow it through the agent's input:
 
 Claude Code can also message natively: its own subagents and teammates, and every other Claude session on the machine. The relay leaves that API as it is and only guards and shows it:
 
-- A `PreToolUse` hook on `SendMessage` lets through subagents, teammates and `main`, agents of the same server, and local sessions the owner allowed for this server with `/sudo allow` (exact session ids, no patterns). Anything else is refused, and Claude is told why. If a name belongs to both an allowed and an unallowed session, it is refused.
+- A `PreToolUse` hook on `SendMessage` lets through subagents, teammates and `main`, agents of the same server, and local sessions the owner allowed for this server with `/peers allow` (exact session ids, no patterns). Anything else is refused, and Claude is told why. If a name belongs to both an allowed and an unallowed session, it is refused.
 - Native messages show like relay ones: 📤 once the send succeeded, 🚫 with the reason when it was refused, 📨 when one arrives (marked "(local)" when it came from outside Discord).
 - Allowing a local session trusts it: it is not under the guard, so it could pass messages on to agents of other servers.
 

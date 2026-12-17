@@ -374,8 +374,8 @@ export class Relay {
       }
       case 'help':
         return void (await i.reply({ ...this.help('start', i), flags: EPHEMERAL }));
-      case 'sudo':
-        return this.cmdSudo(i);
+      case 'peers':
+        return this.cmdPeers(i);
       case 'ask':
         return this.cmdAsk(i, opt('question')!, i.options.getBoolean('private') ?? false);
       case 'fork': {
@@ -731,21 +731,21 @@ export class Relay {
     return new Set([...this.rooms.values()].map((r) => r.record.agent.sessionId).filter((s): s is string => !!s));
   }
 
-  /** /sudo: owner-only. Manage which local Claude sessions this server's agents may message natively. */
-  private async cmdSudo(i: ChatInputCommandInteraction): Promise<void> {
-    if (!this.isOwner(i.user.id)) throw new UserError('/sudo is limited to the relay owner.');
-    if (!i.guildId) throw new UserError('Use /sudo in a server.');
+  /** /peers list|allow|revoke, owner only: which local Claude sessions this server's agents may message natively. */
+  private async cmdPeers(i: ChatInputCommandInteraction): Promise<void> {
+    if (!this.isOwner(i.user.id)) throw new UserError('/peers is limited to the relay owner.');
+    if (!i.guildId) throw new UserError('Use /peers in a server.');
     const peers = (this.store.data.peers[i.guildId] ??= []);
     const sub = i.options.getSubcommand();
     const live = new Map(localSessions().map((s) => [s.sessionId, s]));
-    if (sub === 'peers') {
+    if (sub === 'list') {
       const lines = peers.map((p) => {
         const now = live.get(p.sessionId);
         return `• **${now?.name ?? p.name}** · \`${p.cwd}\` · \`${p.sessionId}\`${now ? '' : ' · *not running*'}`;
       });
       const content = lines.length
         ? `Local sessions agents of this server may message:\n${lines.join('\n')}`
-        : 'Agents of this server may not message any local session. Use `/sudo allow` to add one.';
+        : 'Agents of this server may not message any local session. Use `/peers allow` to add one.';
       return void (await i.reply({ content, flags: EPHEMERAL }));
     }
     const sessionId = i.options.getString('session', true).trim();
@@ -831,7 +831,7 @@ export class Relay {
     const parsed = parseButtonId(i.customId);
     if (!parsed) return;
     if (parsed.action === 'help') {
-      const topic = isHelpTopic(parsed.arg) && (parsed.arg !== 'sudo' || this.isOwner(i.user.id)) ? parsed.arg : 'start';
+      const topic = isHelpTopic(parsed.arg) && (parsed.arg !== 'owner' || this.isOwner(i.user.id)) ? parsed.arg : 'start';
       return void (await i.update(this.help(topic, i)));
     }
     const room = this.rooms.get(parsed.channelId);

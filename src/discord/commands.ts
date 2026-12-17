@@ -51,9 +51,9 @@ export function commandDefinitions(kinds: string[]) {
       .addStringOption((o) => o.setName('name').setDescription('Name for the fork (default: <name>-fork)'))
       .addStringOption((o) => o.setName('prompt').setDescription('First message for the fork')),
     new SlashCommandBuilder()
-      .setName('sudo')
-      .setDescription('Owner-only settings for this server')
-      .addSubcommand((s) => s.setName('peers').setDescription('Local Claude sessions that agents of this server may message'))
+      .setName('peers')
+      .setDescription('Owner only: which local Claude sessions agents of this server may message')
+      .addSubcommand((s) => s.setName('list').setDescription('Local Claude sessions that agents of this server may message'))
       .addSubcommand((s) =>
         s
           .setName('allow')

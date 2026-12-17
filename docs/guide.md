@@ -122,16 +122,16 @@ Claude 和 Codex agent 都支持 `/ask` 和 `/fork`。
 ## 7. owner 设置
 
 权限分两层：
-- **owner**（配置里的 `owners`）：全部权限，包括 `/sudo`、在任意目录开 agent、`/keys` 和终端按键按钮，以及停掉、关闭任何 agent。
+- **owner**（配置里的 `owners`）：全部权限，包括 `/peers`、在任意目录开 agent、`/keys` 和终端按键按钮，以及停掉、关闭任何 agent。
 - **其他允许的人**（`allowedUsers`，以及 `allowedGuilds` 里服务器的所有成员）：日常使用。开 agent 只能在工作区（workspaceRoots）下面，`dir` 补全也只列那里；只能 `/kill`、`/close` 自己开的 agent。已有 agent 不论在哪个目录，都可以和它对话。
 - 工作区以外的本地路径只有 owner 看得到：`/file` 和它的补全只覆盖工作区（以及工作区里的 agent 目录），`/status` 和子区里的启动提示把工作区外的目录显示成 *(outside the workspace)*，tmux 名和会话 ID 也只给 owner 看。
 
-只有 owner 能用 `/sudo`。
+只有 owner 能用 `/peers`。
 
 Claude 自带的 SendMessage 能联系本机所有的 Claude 会话。relay 给每个 agent 装了一个守卫：只放行它自己的 subagent 和本服务器的 agent，其他目标会被拦下，子区里显示 🚫 和原因。
 
-- `/sudo peers`：这个服务器放行了哪些本机会话。
-- `/sudo allow session`：放行一个本机会话，按会话 id 精确匹配；自动补全会列出正在运行的会话。
-- `/sudo revoke session`：撤销。
+- `/peers list`：这个服务器放行了哪些本机会话。
+- `/peers allow session`：放行一个本机会话，按会话 id 精确匹配；自动补全会列出正在运行的会话。
+- `/peers revoke session`：撤销。
 
 放行的会话本身不受守卫约束，它可以把消息再转给别的服务器的 agent。只放行你清楚用途的会话。会话 `/clear` 之后 id 会变，需要重新放行。

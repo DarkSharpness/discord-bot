@@ -1,7 +1,7 @@
 // /help: a private guide card with one page per topic, switched by buttons.
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 
-export const HELP_TOPICS = ['start', 'collab', 'side', 'files', 'manage', 'sudo'] as const;
+export const HELP_TOPICS = ['start', 'collab', 'side', 'files', 'manage', 'owner'] as const;
 export type HelpTopic = (typeof HELP_TOPICS)[number];
 
 const LABELS: Record<HelpTopic, string> = {
@@ -10,7 +10,7 @@ const LABELS: Record<HelpTopic, string> = {
   side: '临时提问 / fork',
   files: '看文件',
   manage: '管理 agent',
-  sudo: 'owner 设置',
+  owner: 'owner 设置',
 };
 
 const PAGES: Record<HelpTopic, (root: string) => string> = {
@@ -64,11 +64,11 @@ fork 出来的就是普通 agent：能聊、能 \`/rename\`、能 \`/close\`，�
 • \`/close\`：停掉它并归档子区。relay 不会自己归档任何 agent。
 • 本机看现场：\`tmux attach -t <🚀 消息里的会话名>\`。`,
 
-  sudo: () => `**owner 设置**（只有 owner 能用）
+  owner: () => `**owner 设置**（只有 owner 能用）
 Claude 自带的 SendMessage 能联系本机所有 Claude 会话；relay 只放行它自己的 subagent 和本服务器的 agent，其他会被拦下并显示 🚫。
-• \`/sudo peers\`：看这个服务器放行了哪些本机会话。
-• \`/sudo allow session\`：放行一个本机会话（按会话 id 精确匹配，自动补全会列出正在运行的）。
-• \`/sudo revoke session\`：撤销。
+• \`/peers list\`：看这个服务器放行了哪些本机会话。
+• \`/peers allow session\`：放行一个本机会话（按会话 id 精确匹配，自动补全会列出正在运行的）。
+• \`/peers revoke session\`：撤销。
 放行的会话不受守卫约束，它可以把消息再转给别的服务器的 agent，只放行你清楚用途的会话。`,
 };
 
@@ -82,7 +82,7 @@ export interface HelpContext {
 
 /** The card for `topic`: status line, the page, and buttons for the other topics. */
 export function helpCard(topic: HelpTopic, o: HelpContext): { content: string; components: ActionRowBuilder<ButtonBuilder>[] } {
-  const topics = HELP_TOPICS.filter((t) => t !== 'sudo' || o.isOwner);
+  const topics = HELP_TOPICS.filter((t) => t !== 'owner' || o.isOwner);
   const content = `${o.status}\n\n${PAGES[topic](o.root)}\n\n-# 完整说明：<https://github.com/DarkSharpness/discord-bot/blob/main/docs/guide.md>`.slice(0, 2000);
   const buttons = topics.map((t) =>
     new ButtonBuilder()

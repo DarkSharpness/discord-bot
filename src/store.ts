@@ -102,7 +102,7 @@ export interface AllowedPeer {
 
 export interface State {
   rooms: Record<string, RoomRecord>;
-  /** Per server (guild id): local sessions allowed with /sudo allow. */
+  /** Per server (guild id): local sessions allowed with /peers allow. */
   peers: Record<string, AllowedPeer[]>;
 }
 

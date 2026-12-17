@@ -3,7 +3,7 @@
 // keeps a relay agent inside its Discord server:
 //   - subagents, teammates and "main" (not in the session registry): allowed
 //   - agents of the same server, and local sessions whitelisted for it with
-//     /sudo allow (exact session ids, from the directory file): allowed
+//     /peers allow (exact session ids, from the directory file): allowed
 //   - any other local session: denied, with the reason shown to Claude.
 // argv[2] is the server's directory file (written by the relay).
 import { readFileSync } from 'node:fs';
@@ -31,7 +31,7 @@ export function decide(input: { session_id?: string; tool_name?: string; tool_in
   return (
     `"${targetName(to)}" is a Claude session outside this Discord server, and this agent may only message ` +
     `its own subagents and the agents of its server${reachable.length ? ` (${reachable.join(', ')})` : ''}. ` +
-    'The relay owner can allow a specific local session with /sudo allow.'
+    'The relay owner can allow a specific local session with /peers allow.'
   );
 }
 

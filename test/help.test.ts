@@ -14,7 +14,7 @@ test('every help page fits a Discord message and keeps the status line', () => {
 
 test('the owner page is only offered to owners', () => {
   const ids = (owner: boolean) => helpCard('start', { ...ctx, isOwner: owner }).components.flatMap((r) => r.components.map((b) => (b.data as { custom_id: string }).custom_id));
-  assert.ok(!ids(false).some((id) => id.endsWith(':sudo')));
-  assert.ok(ids(true).includes('relay:help:123:-:sudo'));
+  assert.ok(!ids(false).some((id) => id.endsWith(':owner')));
+  assert.ok(ids(true).includes('relay:help:123:-:owner'));
   assert.ok(ids(true).every((id) => id.length <= 100));
 });
