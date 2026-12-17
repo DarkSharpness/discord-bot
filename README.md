@@ -38,7 +38,7 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 | --- | --- | --- |
 | `allowedUsers` | `[]` | Discord user ids that may talk to agents and press buttons. |
 | `allowedGuilds` | `[]` | Server ids whose members are all allowed (including people who join later). Everyone not covered by either list is ignored. |
-| `owners` | `allowedUsers` | The relay owner(s): `/sudo`, agents in any directory, raw terminal keys (`/keys`, the key buttons of `/screen`), `/kill` and `/close` of any agent. Everyone else allowed starts agents only under `workspaceRoots` (`dir` completion stays there too, symlinks resolved), and may `/kill` or `/close` only agents they started; answering an open terminal menu works for all. |
+| `owners` | `allowedUsers` | The relay owner(s): `/sudo`, agents in any directory, raw terminal keys (`/keys`, the key buttons of `/screen`), `/kill` and `/close` of any agent. Everyone else allowed starts agents only under `workspaceRoots` (`dir` completion stays there too, symlinks resolved), and may `/kill` or `/close` only agents they started; answering an open terminal menu works for all. They never see local paths outside the workspace: `/file` (and its completion) covers the workspace and the agent directories inside it, with one answer for missing and out-of-bounds paths; `/status` and the thread's start line show such a directory as *(outside the workspace)*, and tmux / session ids are for the owner only. |
 | `guilds` | `[]` (all) | Servers to serve. |
 | `requireMention` | `true` | Only act on messages that mention the bot or reply to a relay message. |
 | `workspaceRoots` | `[$HOME]` | Suggestions for the `dir` option; a missing `dir` inside one of these is created. |

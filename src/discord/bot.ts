@@ -334,7 +334,7 @@ export class Relay {
       case 'new':
         return this.cmdNew(i, opt);
       case 'status':
-        return void (await i.reply({ content: this.status(i.channelId, i.guildId), flags: EPHEMERAL }));
+        return void (await i.reply({ content: await this.status(i.channelId, i.guildId, i.user.id), flags: EPHEMERAL }));
       case 'screen': {
         const room = this.roomFor(i);
         const screen = await room.session.screen();
@@ -442,7 +442,7 @@ export class Relay {
       prompt: opt('prompt'),
       member: i.user.id,
     });
-    const started = this.startedLine(room);
+    const started = await this.startedLine(room);
     await i.editReply(room.id === i.channelId ? started : `Started **${name}** in <#${room.id}>.`);
   }
 
@@ -468,10 +468,11 @@ export class Relay {
     return requested ?? uniqueName(kind, taken);
   }
 
-  private startedLine(room: Room): string {
-    const { kind, model, mode, cwd, tmux: session } = room.record.agent;
+  /** Posted in the thread, for everyone there: a directory outside the workspace is not named. */
+  private async startedLine(room: Room): Promise<string> {
+    const { kind, model, mode, cwd } = room.record.agent;
     const details = [kind, model, mode].filter(Boolean).join(' · ');
-    return `🚀 **${room.name}** (${details}) in \`${cwd}\`\n-# Watch locally: \`tmux attach -t ${session}\``;
+    return `🚀 **${room.name}** (${details}) in ${await this.shownDir(cwd, undefined)}\n-# The owner can watch it locally: see /status.`;
   }
 
   /**
@@ -527,7 +528,7 @@ export class Relay {
       : o.forkedFrom
         ? `\n-# 🔀 Forked from **${o.forkedFrom.name}** (<#${o.forkedFrom.id}>): it knows that conversation up to now; the original is not affected.`
         : '';
-    await room.notice(`${this.startedLine(room)}${by}\nMention me in this thread to talk to it. New here? \`/help\``);
+    await room.notice(`${await this.startedLine(room)}${by}\nMention me in this thread to talk to it. New here? \`/help\``);
     if (o.spawnedBy && o.prompt) {
       await room.post({ content: `-# 📋 Task from **${o.spawnedBy.name}**\n${o.prompt}`.slice(0, 2000) }, { name: `📨 ${o.spawnedBy.name}` });
       void room.afterStart(agentMessage(o.spawnedBy.name, o.prompt));
@@ -768,20 +769,31 @@ export class Relay {
     return room?.record.agent.cwd ?? resolve(expandHome(this.config.workspaceRoots[0] ?? homedir()));
   }
 
-  /** /file may read inside workspace roots and agent directories, never the relay's own data (token!). */
-  private fileRoots(guildId: string | null): { roots: string[]; denied: string[] } {
-    const cwds = this.roomsIn(guildId).map((r) => r.record.agent.cwd);
+  /**
+   * What /file may show `userId`: the workspace roots and this server's agent
+   * directories, never the relay's own data (token!). A directory outside the
+   * workspace (an agent the owner started elsewhere) is for the owner only.
+   */
+  private async fileRoots(guildId: string | null, userId: string): Promise<{ roots: string[]; denied: string[] }> {
+    const owner = this.isOwner(userId);
+    const cwds: string[] = [];
+    for (const r of this.roomsIn(guildId)) if (owner || (await this.inWorkspace(r.record.agent.cwd))) cwds.push(r.record.agent.cwd);
     return { roots: [...this.config.workspaceRoots.map((r) => resolve(expandHome(r))), ...cwds], denied: [this.config.dataDir] };
+  }
+
+  /** An agent directory as `userId` may see it: outside the workspace, only the owner sees where. */
+  private async shownDir(cwd: string, userId: string | undefined): Promise<string> {
+    return (userId && this.isOwner(userId)) || (await this.inWorkspace(cwd)) ? `\`${cwd}\`` : '*(outside the workspace)*';
   }
 
   private async cmdFile(i: ChatInputCommandInteraction, typed: string, ephemeral: boolean): Promise<void> {
     const base = this.fileBase(i.channelId);
     const expanded = expandHome(typed);
     const path = await realpath(isAbsolute(expanded) ? expanded : join(base, expanded)).catch(() => null);
-    if (!path) throw new UserError(`\`${typed}\` does not exist.`);
-    const { roots, denied } = this.fileRoots(i.guildId);
-    if (!(await withinRoots(path, roots, denied))) {
-      throw new UserError(`\`${path}\` is outside the directories /file may show: ${roots.map((r) => `\`${r}\``).join(', ')}`);
+    const { roots, denied } = await this.fileRoots(i.guildId, i.user.id);
+    // One answer for "missing" and "not yours", so /file cannot probe what exists elsewhere.
+    if (!path || !(await withinRoots(path, roots, denied))) {
+      throw new UserError(`\`${typed}\` was not found in the directories /file may show: ${roots.map((r) => `\`${r}\``).join(', ')}`);
     }
     await i.deferReply(ephemeral ? { flags: EPHEMERAL } : {});
     let messages;
@@ -796,7 +808,7 @@ export class Relay {
     for (const m of rest) await i.followUp({ content: m.content || undefined, files: m.files, ...(ephemeral ? { flags: EPHEMERAL } : {}) });
   }
 
-  private status(channelId: string, guildId: string | null): string {
+  private async status(channelId: string, guildId: string | null, userId: string): Promise<string> {
     const icon = { idle: '💤 idle', working: '⏳ working', stopped: '⏹️ stopped' };
     const room = this.rooms.get(channelId);
     if (!room) {
@@ -807,7 +819,10 @@ export class Relay {
     const a = room.record.agent;
     return [
       `**${a.handle}** · ${a.kind}${a.model ? ` · ${a.model}` : ''}${a.mode ? ` · ${a.mode}` : ''} · ${icon[room.state]}${room.record.listen ? ' · 👂 listening' : ''}`,
-      `-# \`${a.cwd}\` · \`tmux attach -t ${a.tmux}\`${a.sessionId ? ` · session \`${a.sessionId}\`` : ''}`,
+      // tmux and session ids are local handles: the owner's business.
+      this.isOwner(userId)
+        ? `-# \`${a.cwd}\` · \`tmux attach -t ${a.tmux}\`${a.sessionId ? ` · session \`${a.sessionId}\`` : ''}`
+        : `-# ${await this.shownDir(a.cwd, userId)}`,
       ...(a.inbox.length ? [`📨 ${a.inbox.length} queued: ${a.inbox.map((m) => m.from).join(', ')}`] : []),
     ].join('\n');
   }
@@ -894,7 +909,7 @@ export class Relay {
       choices = (adapters[kind]?.modes ?? []).filter((m) => m.startsWith(value)).map((m) => ({ name: m, value: m }));
     } else if (focused.name === 'path') {
       const base = this.fileBase(i.channelId);
-      const { roots, denied } = this.fileRoots(i.guildId);
+      const { roots, denied } = await this.fileRoots(i.guildId, i.user.id);
       const inside = (p: string) => roots.some((r) => (p + '/').startsWith(r.replace(/\/?$/, '/'))) && !denied.some((d) => (p + '/').startsWith(d + '/'));
       choices = (await completePath(value, base))
         .filter(inside)

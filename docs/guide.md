@@ -124,6 +124,7 @@ Claude 和 Codex agent 都支持 `/ask` 和 `/fork`。
 权限分两层：
 - **owner**（配置里的 `owners`）：全部权限，包括 `/sudo`、在任意目录开 agent、`/keys` 和终端按键按钮，以及停掉、关闭任何 agent。
 - **其他允许的人**（`allowedUsers`，以及 `allowedGuilds` 里服务器的所有成员）：日常使用。开 agent 只能在工作区（workspaceRoots）下面，`dir` 补全也只列那里；只能 `/kill`、`/close` 自己开的 agent。已有 agent 不论在哪个目录，都可以和它对话。
+- 工作区以外的本地路径只有 owner 看得到：`/file` 和它的补全只覆盖工作区（以及工作区里的 agent 目录），`/status` 和子区里的启动提示把工作区外的目录显示成 *(outside the workspace)*，tmux 名和会话 ID 也只给 owner 看。
 
 只有 owner 能用 `/sudo`。
 
