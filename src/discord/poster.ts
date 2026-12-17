@@ -57,12 +57,12 @@ export class Poster {
     return channel.send({ content: content || undefined, files: post.files, components: post.components, allowedMentions });
   }
 
-  async edit(channel: SendableChannels, message: Message, content: string): Promise<void> {
+  async edit(channel: SendableChannels, message: Message, content: string, components?: Post['components']): Promise<void> {
     if (message.webhookId) {
       const hook = await this.webhookFor(channel);
-      await hook?.editMessage(message, { content, threadId: channel.isThread() ? channel.id : undefined });
+      await hook?.editMessage(message, { content, components, threadId: channel.isThread() ? channel.id : undefined });
     } else {
-      await message.edit({ content });
+      await message.edit({ content, components });
     }
   }
 

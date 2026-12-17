@@ -34,12 +34,12 @@ const waitFor = (e: string, ms = 90_000) =>
 
 const sink: AgentSink = {
   text: async (t) => emit('text', JSON.stringify(t.slice(0, 200))),
-  tool: async (s) => emit('tool', s),
+  tool: async (s) => emit('tool', s.summary, s.description ? `(${s.description})` : ''),
   terminalPrompt: async (t) => emit('terminal-prompt', t),
   error: async (t) => emit('error', t),
   busy: (b) => emit(b ? 'busy' : 'idle'),
   turnEnded: () => emit('turn-ended'),
-  outgoing: async (m) => emit('outgoing', m.to, JSON.stringify(m.message.slice(0, 80))),
+  outgoing: async (m) => emit('outgoing', ...('to' in m ? [m.to, JSON.stringify(m.message.slice(0, 80))] : [m.type])),
   nativeSent: async (to, t, blocked) => emit(blocked ? 'native-blocked' : 'native-sent', to, JSON.stringify(t.slice(0, 80))),
   nativeReceived: async (from, t) => emit('native-received', from, JSON.stringify(t.slice(0, 80))),
   inputState: (t, state) => emit('input', state, JSON.stringify(t.slice(0, 40))),

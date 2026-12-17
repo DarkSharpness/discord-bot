@@ -44,7 +44,7 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 | `workspaceRoots` | `[$HOME]` | Suggestions for the `dir` option; a missing `dir` inside one of these is created. |
 | `defaultAgent` | `"claude"` | Agent kind used when `/new` gets no `agent`. |
 | `agents` | claude, codex | Per kind: `command`, extra `args`, default `model` and `mode`. |
-| `showTools` | `true` | Show tool calls as a compact activity message. |
+| `showTools` | `"compact"` | Tool calls between two pieces of agent text: `"compact"` folds them into one line, as the Claude app does (the latest step while it runs, then counts by kind plus Claude's last Bash `description`), with a **Show N steps** button for the full commands and paths; `"full"` shows a line per call; `"off"` hides them. The same for every agent kind (`true` / `false` from older configs mean compact / off). |
 | `agentIdentities` | `true` | Post replies through a webhook under each agent's name. |
 | `maxAgentsPerServer` | `12` | Running agents per server above which `spawn_agent` is refused. |
 | `maxAgentTurns` | `6` | Agent messages a thread accepts per window; more wait in its inbox (⏳) until the window has room. A human speaking there resets it. |

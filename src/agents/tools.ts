@@ -14,6 +14,12 @@ const shortPath = (p: string, cwd: string) => {
 
 /** One-line, human-readable description of a tool call. */
 export function summarizeTool(name: string, input: unknown, cwd: string): string {
+  const detail = toolDetail(input, cwd);
+  return detail ? `${name} · ${clip(detail)}` : name;
+}
+
+/** A tool call's main argument in full (command, path, pattern, …), for the expanded activity view. */
+export function toolDetail(input: unknown, cwd: string): string | undefined {
   const args = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
   const str = (key: string) => (typeof args[key] === 'string' ? (args[key] as string) : undefined);
   const cmd = str('command') ?? str('cmd') ?? (Array.isArray(args.command) ? args.command.join(' ') : undefined);
@@ -27,5 +33,5 @@ export function summarizeTool(name: string, input: unknown, cwd: string): string
     str('description') ??
     str('prompt') ??
     (typeof input === 'string' ? input : undefined);
-  return detail ? `${name} · ${clip(detail)}` : name;
+  return detail?.trim() ? detail.trim().slice(0, 1500) : undefined;
 }

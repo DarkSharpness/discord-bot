@@ -1,17 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Client, Message, SendableChannels } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, type Client, type Message, type SendableChannels } from 'discord.js';
 import { AgentSession, normalize, UserError, type AgentSink } from '../agent-session.ts';
 import { adapterFor } from '../agents/index.ts';
 import type { Config } from '../config.ts';
+import { activityLine, type Step } from '../format/activity.ts';
 import { renderReply } from '../format/render.ts';
 import { AGENT_MESSAGE_PREFIX, agentMessage, relayInstructions } from '../instructions.ts';
 import { localSessions, targetName } from '../claude-registry.ts';
 import type { ControlEntry, ControlReply, OutboxEntry } from '../mcp/server.ts';
 import type { Checkpoint, InboxMessage, RoomRecord, Store, TrackedMessage } from '../store.ts';
 import { withinRoots } from './files.ts';
-import { restartButton, terminalPanel } from './panels.ts';
+import { buttonId, restartButton, terminalPanel } from './panels.ts';
 import { agentWindow } from './routing.ts';
 import type { Identity, Post, Poster } from './poster.ts';
 
@@ -35,8 +36,13 @@ export interface RelayContext {
 }
 
 /** Tool lines shown as one message that is edited as it grows. */
+/** The tool calls between two pieces of agent text: one Discord message, edited as it grows. */
 interface Activity {
+  id: string;
+  steps: Step[];
+  /** showTools 'full': the lines of the current message. */
   lines: string[];
+  /** Steps (or lines) already on Discord. */
   posted: number;
   message?: Message;
   timer?: NodeJS.Timeout;
@@ -411,7 +417,7 @@ export class Room {
   private sink(): AgentSink {
     return {
       text: (text) => this.agentText(text),
-      tool: async (summary) => this.agentTool(summary),
+      tool: async (step) => this.agentTool(step),
       terminalPrompt: async (text) => {
         // After a restart the session no longer knows what the relay typed: a tracked message is ours.
         const key = normalize(text);
@@ -583,7 +589,7 @@ export class Room {
     const isAgent = this.ctx.isAgent(this.record.guildId, peer);
     const isLocal = !isAgent && localSessions().some((s) => s.name.toLowerCase() === peer.toLowerCase());
     // Subagents and teammates are the agent's own helpers: one activity line is enough.
-    if (!isAgent && !isLocal) return this.agentTool(`SendMessage · ${direction === 'sent' ? '→' : '←'} ${peer}: ${text}`);
+    if (!isAgent && !isLocal) return this.agentTool({ summary: `SendMessage · ${direction === 'sent' ? '→' : '←'} ${peer}: ${text}` });
     await this.closeActivity();
     const label = isAgent ? peer : `${peer} (local)`;
     const header = direction === 'sent' ? `-# 📤 to **${label}** · native SendMessage` : `-# 📨 from **${label}** · native SendMessage`;
@@ -593,21 +599,37 @@ export class Room {
     for (const part of rest) await this.post(part, as);
   }
 
-  private agentTool(summary: string): void {
-    if (!this.ctx.config.showTools) return;
-    if (summary.startsWith('mcp__relay__send_message')) return; // shown as 📤 instead
-    const [name, ...rest] = summary.split(' · ');
-    const detail = rest.join(' · ').replaceAll('`', 'ˋ');
-    const activity = (this.activity ??= { lines: [], posted: 0 });
-    activity.lines.push(`-# 🔧 ${name}${detail ? ` \`${detail}\`` : ''}`);
+  private agentTool(step: Step): void {
+    const mode = this.ctx.config.showTools;
+    if (mode === 'off') return;
+    if (step.summary.startsWith('mcp__relay__send_message')) return; // shown as 📤 instead
+    const activity = (this.activity ??= { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, steps: [], lines: [], posted: 0 });
+    activity.steps.push(step);
+    if (mode === 'full') {
+      const [name, ...rest] = step.summary.split(' · ');
+      const detail = rest.join(' · ').replaceAll('`', 'ˋ');
+      activity.lines.push(`-# 🔧 ${name}${detail ? ` \`${detail}\`` : ''}`);
+    }
     activity.timer ??= setTimeout(() => void this.flushActivity(), ACTIVITY_DEBOUNCE_MS);
   }
 
-  private flushActivity(): Promise<void> {
+  private get activityDir(): string {
+    return join(this.ctx.config.dataDir, 'activity', this.record.agent.id);
+  }
+
+  /** The steps of activity `id`, kept on disk for its expand button. */
+  async activitySteps(id: string): Promise<Step[] | null> {
+    if (!/^[a-z0-9]+$/.test(id)) return null;
+    if (this.activity?.id === id) return this.activity.steps;
+    return readFile(join(this.activityDir, `${id}.json`), 'utf8').then((t) => JSON.parse(t) as Step[], () => null);
+  }
+
+  private flushActivity(done = false): Promise<void> {
     const activity = this.activity;
     if (!activity) return Promise.resolve();
     clearTimeout(activity.timer);
     activity.timer = undefined;
+    if (this.ctx.config.showTools !== 'full') return this.enqueue(() => this.showFolded(activity, done));
     return this.enqueue(async () => {
       if (activity.posted === activity.lines.length) return;
       const channel = await this.channel();
@@ -626,9 +648,31 @@ export class Room {
     });
   }
 
+  /** showTools 'compact': one line for the whole run, the steps behind a button. */
+  private async showFolded(activity: Activity, done: boolean): Promise<void> {
+    if (!activity.steps.length || (activity.posted === activity.steps.length && !done)) return;
+    const channel = await this.channel();
+    const content = activityLine(activity.steps, done);
+    const components = [
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder().setCustomId(buttonId('tools', this.id, this.name, activity.id)).setLabel(`Show ${activity.steps.length === 1 ? 'step' : `${activity.steps.length} steps`}`).setStyle(ButtonStyle.Secondary),
+      ),
+    ];
+    if (activity.message) await this.ctx.poster.edit(channel, activity.message, content, components).catch(() => {});
+    else {
+      activity.message = await this.ctx.poster.send(channel, { content, components }, { name: this.name });
+      this.remember(activity.message.id);
+    }
+    activity.posted = activity.steps.length;
+    if (done) {
+      await mkdir(this.activityDir, { recursive: true, mode: 0o700 });
+      await writeFile(join(this.activityDir, `${activity.id}.json`), JSON.stringify(activity.steps), { mode: 0o600 });
+    }
+  }
+
   /** Flush pending tool lines; the next tool call starts a new activity message. */
   private async closeActivity(): Promise<void> {
-    await this.flushActivity();
+    await this.flushActivity(true);
     this.activity = undefined;
   }
 

@@ -80,8 +80,8 @@ test('claude transcript records', () => {
   };
   assert.deepEqual(claude.parseTranscript(assistant), [
     { type: 'text', text: 'Done.' },
-    { type: 'tool', summary: 'Bash · npm test…' },
-    { type: 'tool', summary: 'Edit · src/a.ts' },
+    { type: 'tool', summary: 'Bash · npm test…', detail: 'npm test\nmore' },
+    { type: 'tool', summary: 'Edit · src/a.ts', detail: 'src/a.ts' },
     { type: 'question' },
   ]);
   assert.deepEqual(claude.parseTranscript({ type: 'user', message: { content: 'hi there' } }), [{ type: 'prompt', text: 'hi there' }]);
@@ -117,7 +117,7 @@ test('codex rollout records', () => {
     [],
   );
   assert.deepEqual(codex.parseTranscript(item({ type: 'function_call', name: 'exec_command', arguments: '{"cmd":"ls -la"}' })), [
-    { type: 'tool', summary: 'exec_command · ls -la' },
+    { type: 'tool', summary: 'exec_command · ls -la', detail: 'ls -la' },
   ]);
   assert.deepEqual(codex.parseTranscript({ type: 'event_msg', payload: { type: 'task_complete' } }), [{ type: 'turn-end' }]);
   const launch = codex.launch({ record: { ...record, mode: 'never' }, resume: 'id1', hookCommand: '', guardCommand: '', stateDir: '', instructions: 'Be "brief"', mcp });

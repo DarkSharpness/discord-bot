@@ -31,7 +31,8 @@ export interface Config {
   defaultAgent: string;
   agents: Record<string, AgentLaunchConfig>;
   /** Show tool calls as a compact, edited "activity" message. */
-  showTools: boolean;
+  /** Tool calls: 'compact' (one folded line per run, steps behind a button), 'full' (a line per call), 'off'. */
+  showTools: 'compact' | 'full' | 'off';
   /** Post agent replies through a webhook so each agent has its own name. */
   agentIdentities: boolean;
   /**
@@ -62,7 +63,7 @@ const DEFAULTS: Omit<Config, 'dataDir' | 'token'> = {
     claude: { command: 'claude', args: [] },
     codex: { command: 'codex', args: [] },
   },
-  showTools: true,
+  showTools: 'compact',
   agentIdentities: true,
   maxAgentTurns: 6,
   agentMessageWindowMinutes: 30,
@@ -113,5 +114,7 @@ export async function loadConfig(dataDir = defaultDataDir()): Promise<Config> {
     allowedUsers: (raw.allowedUsers ?? []).map(String),
     allowedGuilds: (raw.allowedGuilds ?? []).map(String),
     owners: (raw.owners ?? raw.allowedUsers ?? []).map(String),
+    // Older configs: true / false.
+    showTools: (raw.showTools as unknown) === false ? 'off' : raw.showTools === 'full' || raw.showTools === 'off' ? raw.showTools : 'compact',
   };
 }

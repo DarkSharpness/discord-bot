@@ -13,7 +13,7 @@ import * as tmux from './tmux.ts';
 /** Where an agent's output goes. Implemented by the Discord room. */
 export interface AgentSink {
   text(text: string): Promise<void>;
-  tool(summary: string): Promise<void>;
+  tool(step: { summary: string; detail?: string; description?: string }): Promise<void>;
   /** A prompt that did not come from the relay (typed in the terminal). */
   terminalPrompt(text: string): Promise<void>;
   error(text: string): Promise<void>;
@@ -599,7 +599,7 @@ export class AgentSession {
       case 'text':
         return this.sink.text(item.text);
       case 'tool':
-        return this.sink.tool(item.summary);
+        return this.sink.tool(item);
       case 'sent':
         // Shown once its result says whether it went through.
         this.pendingSends.set(item.id, item);

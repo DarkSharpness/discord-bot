@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { run } from './process.ts';
-import { summarizeTool } from './tools.ts';
+import { summarizeTool, toolDetail } from './tools.ts';
 import type { AgentAdapter, AskRequest, ContextRequest, HookSignal, LaunchRequest, LaunchSpec, ModelChoice, TranscriptItem } from './types.ts';
 
 type Json = Record<string, any>;
@@ -210,7 +210,10 @@ export const claude: AgentAdapter = {
           const input = block.input ?? {};
           items.push({ type: 'sent', id: String(block.id), to: String(input.to ?? input.recipient ?? '?'), text: String(input.message ?? input.content ?? '') });
         }
-        else items.push({ type: 'tool', summary: summarizeTool(block.name, block.input, cwd) });
+        else {
+          const description = typeof block.input?.description === 'string' ? block.input.description.trim() : '';
+          items.push({ type: 'tool', summary: summarizeTool(block.name, block.input, cwd), detail: toolDetail(block.input, cwd), ...(description && { description }) });
+        }
       }
     }
     return items;

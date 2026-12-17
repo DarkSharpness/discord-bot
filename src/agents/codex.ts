@@ -7,7 +7,7 @@ import { open, readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { run } from './process.ts';
-import { summarizeTool } from './tools.ts';
+import { summarizeTool, toolDetail } from './tools.ts';
 import { withAppServer } from './codex-app-server.ts';
 import type { AgentAdapter, AskRequest, ContextRequest, LaunchRequest, LaunchSpec, ModelChoice, TranscriptItem } from './types.ts';
 
@@ -203,9 +203,12 @@ export const codex: AgentAdapter = {
       try {
         args = JSON.parse(p.arguments);
       } catch {}
-      return [{ type: 'tool', summary: summarizeTool(p.name, args, '') }];
+      return [{ type: 'tool', summary: summarizeTool(p.name, args, ''), detail: toolDetail(args, '') }];
     }
-    if (p.type === 'custom_tool_call') return [{ type: 'tool', summary: p.name === 'exec' ? summarizeExec(String(p.input ?? '')) : summarizeTool(p.name, p.input, '') }];
+    if (p.type === 'custom_tool_call') {
+      const input = String(p.input ?? '');
+      return [{ type: 'tool', summary: p.name === 'exec' ? summarizeExec(input) : summarizeTool(p.name, p.input, ''), detail: input.trim().slice(0, 1500) || undefined }];
+    }
     return [];
   },
 

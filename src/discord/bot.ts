@@ -37,6 +37,7 @@ import { commandDefinitions, FORK_HERE, REWIND_HERE } from './commands.ts';
 import { completePath, viewPath, withinRoots } from './files.ts';
 import { buttonId, CONTROL_KEYS, parseButtonId, terminalPanel } from './panels.ts';
 import { renderReply } from '../format/render.ts';
+import { activityDetails } from '../format/activity.ts';
 import { parseContext, renderContext } from '../format/context.ts';
 import { helpCard, isHelpTopic, type HelpTopic } from './help.ts';
 import { Poster } from './poster.ts';
@@ -830,6 +831,22 @@ export class Relay {
       const fork = await this.forkAgent(room, sessionId, { member: i.user.id });
       await i.message.edit({ components: [] }).catch(() => {});
       await i.editReply(`🔀 Continuing in <#${fork.id}>`);
+      return;
+    }
+    if (parsed.action === 'tools') {
+      // The steps behind a folded activity line, for whoever asks.
+      const steps = await room.activitySteps(parsed.arg);
+      if (!steps) throw new UserError('Those steps are no longer available.');
+      const chunks: string[] = [];
+      for (const line of activityDetails(steps)) {
+        const piece = line.slice(0, 1900);
+        if (chunks.length && chunks.at(-1)!.length + piece.length + 1 <= 1900) chunks[chunks.length - 1] += `\n${piece}`;
+        else chunks.push(piece);
+      }
+      const shown = chunks.slice(0, 5);
+      if (chunks.length > shown.length) shown.push(`-# …and ${chunks.length - shown.length} more message(s) of steps.`);
+      await i.reply({ content: shown[0]!, flags: EPHEMERAL, allowedMentions: { parse: [] } });
+      for (const part of shown.slice(1)) await i.followUp({ content: part, flags: EPHEMERAL, allowedMentions: { parse: [] } });
       return;
     }
     if (parsed.action === 'restart') {

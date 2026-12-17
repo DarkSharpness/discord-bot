@@ -3,7 +3,8 @@ import type { AgentRecord } from '../store.ts';
 /** Something worth showing in Discord, decoded from a native transcript record. */
 export type TranscriptItem =
   | { type: 'text'; text: string }
-  | { type: 'tool'; summary: string }
+  /** `summary`: "Name · short detail"; `detail`: the main argument in full; `description`: what the agent says it does. */
+  | { type: 'tool'; summary: string; detail?: string; description?: string }
   /** The agent messaged another agent natively (e.g. Claude's SendMessage to a subagent or session). */
   | { type: 'sent'; id: string; to: string; text: string }
   /** The CLI's own input queue: a message typed while busy is enqueued, then taken (dequeue/remove) or pulled back (popAll). */
