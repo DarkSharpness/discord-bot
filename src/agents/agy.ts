@@ -19,14 +19,18 @@
 //   for the turn to end (agy's "queue"); "send-immediately" would interrupt.
 
 import { execFile, spawn } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { readFileSync, renameSync, writeFileSync, mkdirSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { homedir, tmpdir } from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { AgentAdapter, ContextRequest, HookSignal, LaunchRequest, LaunchSpec, ModelChoice, TranscriptItem } from './types.ts';
 import { readTail } from './codex.ts';
+import * as tmux from '../tmux.ts';
+import { parseTokens } from '../format/context.ts';
 
 type Json = Record<string, any>;
 
@@ -104,6 +108,45 @@ const clip = (s: string, n = 120) => {
 };
 
 let modelCache: { at: number; models: ModelChoice[] } | undefined;
+
+const thresholds = new Map<string, { at: number; tokens: number }>();
+
+/**
+ * The model's auto-compact threshold ("Auto-compact at 512.0k tokens"), as
+ * agy's TUI /context shows it: agy reports it nowhere else (it differs by
+ * model and comes from the server). Read from a throwaway TUI in an empty
+ * directory, with no conversation (nothing is sent, nothing saved); cached
+ * per model for a day.
+ */
+async function compactThreshold(binary: string, model: string | undefined): Promise<number | undefined> {
+  const key = model ?? '';
+  const hit = thresholds.get(key);
+  if (hit && Date.now() - hit.at < 86_400_000) return hit.tokens;
+  const dir = await mkdtemp(join(tmpdir(), 'relay-agy-'));
+  const name = `relay-probe-${randomUUID().slice(0, 8)}`;
+  const screen = async (re: RegExp, ms: number) => {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(500)) {
+      const text = await tmux.capture(name).catch(() => '');
+      const m = text.match(re);
+      if (m) return m;
+    }
+    return null;
+  };
+  try {
+    const settings = JSON.stringify({ trustedWorkspaces: [dir] });
+    await tmux.newSession({ name, cwd: dir, command: [binary, '--dangerously-skip-permissions', ...(model ? ['--model', model] : []), '--settings', settings], env: {}, width: 160, height: 45 });
+    if (!(await screen(/\? for shortcuts/, 30_000))) return undefined;
+    await tmux.paste(name, '/context');
+    const m = await screen(/Auto-compact at ([\d.,]+[kKmM]?) tokens/, 15_000);
+    const tokens = m ? parseTokens(m[1]!) : NaN;
+    if (!Number.isFinite(tokens) || tokens <= 0) return undefined;
+    thresholds.set(key, { at: Date.now(), tokens });
+    return tokens;
+  } finally {
+    await tmux.killSession(name);
+    await rm(dir, { recursive: true, force: true });
+  }
+}
 
 /** `/usage` through a short-lived `agy acp`: resume the session (no history replay), ask, close. */
 async function acpUsage(binary: string, cwd: string, sessionId: string, timeoutMs = 60_000): Promise<string> {
@@ -242,10 +285,11 @@ export const agy: AgentAdapter = {
   },
 
   /**
-   * agy's own numbers (used / window) from `/usage` over ACP: no model call,
-   * the session is only read, and its TUI keeps running. agy's TUI estimates
-   * the split by kind; so does this, from the transcript's text. Falls back to
-   * the latest step's token count.
+   * Used tokens from agy's own `/usage` over ACP (no model call, the session
+   * is only read, its TUI keeps running), against the model's auto-compact
+   * threshold (what agy's TUI /context shows; the window, if that is unknown).
+   * agy's TUI estimates the split by kind; so does this, from the
+   * transcript's text. Falls back to the latest step's token count.
    */
   async context({ binary, cwd, sessionId, transcript }: ContextRequest): Promise<string> {
     if (!transcript) throw new Error('The session has no transcript yet: send it a message first.');
@@ -253,8 +297,10 @@ export const agy: AgentAdapter = {
     const m = usage.match(/Context:\s*([\d,]+)\s*\/\s*([\d,]+)\s*tokens/i);
     if (m) {
       const used = Number(m[1]!.replaceAll(',', ''));
-      const total = Number(m[2]!.replaceAll(',', ''));
+      const window = Number(m[2]!.replaceAll(',', ''));
       const { model, kinds } = await estimate(transcript, used);
+      const threshold = await compactThreshold(binary, model || undefined).catch(() => undefined);
+      const total = Math.max(threshold ?? window, used);
       const rows: [string, number][] = [['System prompt & tools', Math.max(0, used - kinds.user - kinds.agent - kinds.tools)], ['User messages', kinds.user], ['Agent responses', kinds.agent], ['Tool calls', kinds.tools], ['Free space', total - used]];
       return [
         '## Context Usage',
