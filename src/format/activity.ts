@@ -15,11 +15,11 @@ export interface Step {
 type Kind = 'command' | 'read' | 'edit' | 'search' | 'web' | 'agent' | 'message' | 'plan' | 'other';
 
 const KINDS: [RegExp, Kind][] = [
-  [/^(Bash|BashOutput|KillShell|exec_command|write_stdin|shell|local_shell|unified_exec|exec)$/i, 'command'],
-  [/^(Read|NotebookRead|view_image|read_file|LS)$/i, 'read'],
-  [/^(Edit|MultiEdit|Write|NotebookEdit|apply_patch|write_file)$/i, 'edit'],
-  [/^(Grep|Glob|find|search_files|grep_files|list_dir)$/i, 'search'],
-  [/^(WebFetch|WebSearch|web_search|web\.run|web_fetch|search_query)$/i, 'web'],
+  [/^(Bash|BashOutput|KillShell|exec_command|write_stdin|shell|local_shell|unified_exec|exec|run_command|command_status|send_command_input)$/i, 'command'],
+  [/^(Read|NotebookRead|view_image|read_file|LS|view_file|view_file_outline|view_code_item)$/i, 'read'],
+  [/^(Edit|MultiEdit|Write|NotebookEdit|apply_patch|write_file|write_to_file|replace_file_content|multi_replace_file_content)$/i, 'edit'],
+  [/^(Grep|Glob|find|search_files|grep_files|list_dir|grep_search|find_by_name|codebase_search)$/i, 'search'],
+  [/^(WebFetch|WebSearch|web_search|web\.run|web_fetch|search_query|search_web|read_url_content|browser_\w+)$/i, 'web'],
   [/^(Agent|Task|spawn_agent|wait_agent|TaskOutput)$/i, 'agent'],
   [/(SendMessage|send_message)$/i, 'message'],
   [/^(TodoWrite|update_plan|TaskCreate|TaskUpdate)$/i, 'plan'],

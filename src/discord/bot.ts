@@ -601,6 +601,7 @@ export class Relay {
   private async forkAgent(source: Room, sessionId: string, o: { name?: string; prompt?: string; member?: string; fork?: boolean }): Promise<Room> {
     const { guildId } = source.record;
     const agent = source.record.agent;
+    if (adapterFor(agent.kind).noFork) throw new UserError(`${agent.kind} agents cannot be forked yet.`);
     const name = this.checkName(guildId, o.name ?? uniqueName(`${agent.handle}-fork`.slice(0, 32), this.takenNames(guildId)), agent.kind);
     const thread = await this.client.channels.fetch(source.id);
     const parent = thread?.isThread() ? thread.parent : thread;

@@ -62,6 +62,8 @@ const DEFAULTS: Omit<Config, 'dataDir' | 'token'> = {
   agents: {
     claude: { command: 'claude', args: [] },
     codex: { command: 'codex', args: [] },
+    // agy's permission prompts are not relayed: by default it runs with --dangerously-skip-permissions.
+    agy: { command: 'agy', args: [], mode: 'bypass' },
   },
   showTools: 'compact',
   agentIdentities: true,

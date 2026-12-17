@@ -298,6 +298,8 @@ export class AgentSession {
       fork,
       stateDir: this.stateDir,
       hookCommand: [process.execPath, HOOK_SCRIPT, this.eventsFile].map(quote).join(' '),
+      hookArgv: [process.execPath, HOOK_SCRIPT],
+      events: this.eventsFile,
       guardCommand: [process.execPath, GUARD_SCRIPT, this.ctx.directoryFile].map(quote).join(' '),
       instructions: this.ctx.instructions,
       mcp: {
@@ -317,8 +319,8 @@ export class AgentSession {
       resumed: Boolean(resume),
       // A fork's own id comes from the adapter or is discovered later, never the source's.
       sessionId: spec.sessionId ?? (fork ? undefined : resume),
-      transcript,
-      transcriptOffset: transcript ? await fileSize(transcript) : 0,
+      transcript: transcript ?? spec.transcript,
+      transcriptOffset: (transcript ?? spec.transcript) ? await fileSize((transcript ?? spec.transcript)!) : 0,
       eventsOffset: await fileSize(this.eventsFile),
       outboxOffset: await fileSize(this.outboxFile),
     } satisfies Partial<AgentRecord>);
@@ -328,7 +330,7 @@ export class AgentSession {
       name: r.tmux,
       cwd: r.cwd,
       command: [binary, ...spec.argv, ...this.ctx.launch.args],
-      env: { PATH: process.env.PATH ?? '', RELAY_AGENT: r.handle },
+      env: { PATH: process.env.PATH ?? '', RELAY_AGENT: r.handle, ...spec.env },
       ...this.ctx.terminal,
     });
     this.watch();
@@ -503,9 +505,9 @@ export class AgentSession {
     const { records, offset } = await readJsonl(this.eventsFile, this.record.eventsOffset);
     if (offset === this.record.eventsOffset) return;
     for (const event of records) {
-      const signal = this.adapter.parseHook(event);
+      const signals = this.adapter.parseHook(event);
       const receivedAt = (event as { relay_received_at?: number }).relay_received_at ?? Date.now();
-      if (signal) await this.onSignal(signal, Date.now() - receivedAt);
+      for (const signal of signals ? [signals].flat() : []) await this.onSignal(signal, Date.now() - receivedAt);
     }
     this.record.eventsOffset = offset;
     await this.ctx.save();

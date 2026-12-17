@@ -24,7 +24,7 @@ const record: AgentRecord = {
 const mcp = { name: 'relay', command: 'node', args: ['mcp.ts'], env: { RELAY_OUTBOX: '/o' }, tools: ['list_agents', 'send_message'] };
 
 test('claude launch injects hooks, the relay MCP server and a session id', () => {
-  const spec = claude.launch({ record, hookCommand: "'node' 'hook.ts' 'ev'", guardCommand: "'node' 'guard.ts' 'dir'", stateDir: '/state', instructions: 'ctx', mcp });
+  const spec = claude.launch({ record, hookCommand: "'node' 'hook.ts' 'ev'", hookArgv: ['node', 'hook.ts'], events: 'ev', guardCommand: "'node' 'guard.ts' 'dir'", stateDir: '/state', instructions: 'ctx', mcp });
   assert.ok(spec.sessionId);
   const arg = (flag: string) => spec.argv[spec.argv.indexOf(flag) + 1];
   assert.equal(arg('--settings'), '/state/claude-settings.json');
@@ -39,10 +39,10 @@ test('claude launch injects hooks, the relay MCP server and a session id', () =>
   const settings = JSON.parse(spec.files![0]!.content);
   assert.equal(settings.hooks.Stop[0].hooks[0].command, "'node' 'hook.ts' 'ev'");
   assert.deepEqual(settings.hooks.PreToolUse, [{ matcher: 'SendMessage', hooks: [{ type: 'command', command: "'node' 'guard.ts' 'dir'", timeout: 10 }] }]);
-  const resumed = claude.launch({ record, resume: 'abc', hookCommand: 'h', guardCommand: 'g', stateDir: '/s', instructions: '', mcp });
+  const resumed = claude.launch({ record, resume: 'abc', hookCommand: 'h', hookArgv: ['node', 'h'], events: 'ev', guardCommand: 'g', stateDir: '/s', instructions: '', mcp });
   assert.ok(resumed.argv.includes('--resume') && !resumed.argv.includes('--session-id'));
   // A fork resumes a copy under a new id chosen up front.
-  const forked = claude.launch({ record, resume: 'abc', fork: true, hookCommand: 'h', guardCommand: 'g', stateDir: '/s', instructions: '', mcp });
+  const forked = claude.launch({ record, resume: 'abc', fork: true, hookCommand: 'h', hookArgv: ['node', 'h'], events: 'ev', guardCommand: 'g', stateDir: '/s', instructions: '', mcp });
   const at = forked.argv.indexOf('--resume');
   assert.deepEqual(forked.argv.slice(at, at + 4), ['--resume', 'abc', '--fork-session', '--session-id']);
   assert.equal(forked.argv[at + 4], forked.sessionId);
@@ -120,14 +120,14 @@ test('codex rollout records', () => {
     { type: 'tool', summary: 'exec_command · ls -la', detail: 'ls -la' },
   ]);
   assert.deepEqual(codex.parseTranscript({ type: 'event_msg', payload: { type: 'task_complete' } }), [{ type: 'turn-end' }]);
-  const launch = codex.launch({ record: { ...record, mode: 'never' }, resume: 'id1', hookCommand: '', guardCommand: '', stateDir: '', instructions: 'Be "brief"', mcp });
+  const launch = codex.launch({ record: { ...record, mode: 'never' }, resume: 'id1', hookCommand: '', hookArgv: [], events: '', guardCommand: '', stateDir: '', instructions: 'Be "brief"', mcp });
   assert.deepEqual(launch.argv.slice(0, 2), ['resume', 'id1']);
   assert.ok(launch.argv.includes('mcp_servers.relay.default_tools_approval_mode="approve"'));
   assert.ok(launch.argv.includes('developer_instructions="Be \\"brief\\""'));
   assert.ok(launch.argv.includes('mcp_servers.relay.command="node"'));
   assert.ok(launch.argv.includes('mcp_servers.relay.env={ RELAY_OUTBOX = "/o" }'));
   assert.deepEqual(launch.argv.slice(-6), ['-C', '/repo', '-m', 'haiku', '-a', 'never']);
-  const forked = codex.launch({ record, resume: 'id1', fork: true, hookCommand: '', guardCommand: '', stateDir: '', instructions: '', mcp });
+  const forked = codex.launch({ record, resume: 'id1', fork: true, hookCommand: '', hookArgv: [], events: '', guardCommand: '', stateDir: '', instructions: '', mcp });
   assert.deepEqual(forked.argv.slice(0, 2), ['fork', 'id1']);
   assert.equal(forked.sessionId, undefined, 'the fork id is discovered, never the source id');
 });
@@ -169,4 +169,25 @@ test('Claude: pasted text is unwrapped in queue and prompt records', async () =>
   assert.deepEqual(claude.parseTranscript({ type: 'user', message: { role: 'user', content: `${wrapped}` } }), [
     { type: 'prompt', text: '<agent-message from="x">\nhi\n</agent-message>' },
   ]);
+});
+
+test('agy transcript steps, hooks and launch', async () => {
+  const { agy } = await import('../src/agents/agy.ts');
+  const step = (o: object) => ({ status: 'DONE', ...o });
+  assert.deepEqual(agy.parseTranscript(step({ type: 'USER_INPUT', content: '<USER_REQUEST>\nhello\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nt\n</ADDITIONAL_METADATA>' })), [{ type: 'prompt', text: 'hello' }]);
+  assert.deepEqual(agy.parseTranscript(step({ type: 'PLANNER_RESPONSE', content: 'ok', tool_calls: [{ name: 'run_command', args: { CommandLine: 'ls -a', toolSummary: 'List files' } }] })), [
+    { type: 'text', text: 'ok' },
+    { type: 'tool', summary: 'run_command · ls -a', detail: 'ls -a', description: 'List files' },
+  ]);
+  assert.deepEqual(agy.parseTranscript(step({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'call_mcp_tool', args: { ServerName: 'discord-relay', ToolName: 'send_message', Arguments: { to: 'x', message: 'hi' } } }] })), [
+    { type: 'tool', summary: 'mcp__relay__send_message · hi', detail: 'hi' },
+  ]);
+  assert.deepEqual(agy.parseTranscript({ status: 'RUNNING', type: 'PLANNER_RESPONSE', content: 'partial' }), []);
+  assert.deepEqual(agy.parseTranscript(step({ type: 'GENERIC', content: 'output' })), []);
+  const base = { conversationId: 'c1', transcriptPath: '/t.jsonl' };
+  const session = { type: 'session', sessionId: 'c1', transcript: '/t.jsonl', source: 'startup' };
+  assert.deepEqual(agy.parseHook({ ...base, hookEventName: 'PreInvocation', invocationNum: 0 }), [session, { type: 'turn-start' }]);
+  assert.deepEqual(agy.parseHook({ ...base, hookEventName: 'PreInvocation', invocationNum: 3 }), [session]);
+  assert.deepEqual(agy.parseHook({ ...base, hookEventName: 'Stop', fullyIdle: true }), [session, { type: 'turn-end' }]);
+  assert.equal(agy.parseHook({}), null);
 });

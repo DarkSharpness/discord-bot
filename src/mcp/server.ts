@@ -55,8 +55,8 @@ const TOOLS = [
   {
     name: 'send_message',
     description:
-      'Send a message to another agent. Delivery is asynchronous: it waits in their inbox until they finish their current turn, ' +
-      'and this call returns at once. A reply, if they send one, arrives later as a new message from them. ' +
+      'Send a message to another agent. Delivery is asynchronous: it is typed into their session right away, and a busy agent ' +
+      'reads it at its next step; this call returns at once. A reply, if they send one, arrives later as a new message from them. ' +
       'Write a self-contained message: they do not see your conversation. Same arguments as the native SendMessage.',
     inputSchema: {
       type: 'object',
@@ -178,7 +178,8 @@ async function handle(req: Request): Promise<void> {
     case 'ping':
       return respond(req.id, { result: {} });
     case 'tools/list':
-      return respond(req.id, { result: { tools: TOOLS } });
+      // Registered globally for agy: in a session the relay did not start, there is nothing to offer.
+      return respond(req.id, { result: { tools: RELAY_OUTBOX ? TOOLS : [] } });
     case 'tools/call':
       try {
         const text = await call(req.params?.name, req.params?.arguments ?? {});

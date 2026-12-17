@@ -280,7 +280,7 @@ export function modelArgs(model: string | undefined): string[] {
 }
 
 /** The last `bytes` of a file (rollouts can be large). */
-async function readTail(file: string, bytes: number): Promise<string> {
+export async function readTail(file: string, bytes: number): Promise<string> {
   const handle = await open(file, 'r');
   try {
     const { size } = await handle.stat();

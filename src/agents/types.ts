@@ -38,6 +38,10 @@ export interface LaunchRequest {
   fork?: boolean;
   /** Shell command that appends a hook payload (stdin) to this agent's event log. */
   hookCommand: string;
+  /** The same as argv, without the log: `[...hookArgv, events]` appends to it. */
+  hookArgv: string[];
+  /** This agent's event log. */
+  events: string;
   /** Shell command for a PreToolUse hook that keeps native agent messaging inside the server. */
   guardCommand: string;
   /** Directory private to this agent, for generated settings files. */
@@ -63,6 +67,10 @@ export interface LaunchSpec {
   files?: { path: string; content: string }[];
   /** Session id known up front, if the agent accepts one. */
   sessionId?: string;
+  /** Transcript known up front (a resumed session); followed from its current end. */
+  transcript?: string;
+  /** Extra environment for the CLI (and what it starts: hooks, MCP servers). */
+  env?: Record<string, string>;
 }
 
 export interface ModelChoice {
@@ -78,11 +86,13 @@ export interface AgentAdapter {
   readonly systemPrompt: boolean;
   /** True if the agent reports permission prompts by hook; otherwise the relay watches the screen. */
   readonly attentionHook: boolean;
+  /** Its sessions cannot be forked (launch with `fork` is refused). */
+  readonly noFork?: boolean;
   /** The transcript records the input queue ('queue' items), and ↑ pulls queued messages back. */
   readonly inputQueue?: boolean;
 
   launch(request: LaunchRequest): LaunchSpec;
-  parseHook(payload: unknown): HookSignal | null;
+  parseHook(payload: unknown): HookSignal | HookSignal[] | null;
   parseTranscript(record: unknown): TranscriptItem[];
   /** Find the transcript when no hook announced it. */
   discover?(record: AgentRecord, claimed: ReadonlySet<string>): Promise<{ sessionId: string; transcript: string } | null>;
