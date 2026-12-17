@@ -532,6 +532,7 @@ export class AgentSession {
       }
       case 'turn-start':
         this.turnEndAt = 0;
+        this.freshTurn = true;
         return this.setBusy(true);
       case 'turn-end':
         this.turnEndAt = Date.now() + 1000;
