@@ -18,7 +18,9 @@
 //   so no trust dialog blocks the start. Messages typed while it works wait
 //   for the turn to end (agy's "queue"); "send-immediately" would interrupt.
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { createInterface } from 'node:readline';
 import { readFileSync, renameSync, writeFileSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -103,6 +105,69 @@ const clip = (s: string, n = 120) => {
 
 let modelCache: { at: number; models: ModelChoice[] } | undefined;
 
+/** `/usage` through a short-lived `agy acp`: resume the session (no history replay), ask, close. */
+async function acpUsage(binary: string, cwd: string, sessionId: string, timeoutMs = 60_000): Promise<string> {
+  const child = spawn(binary, ['acp'], { cwd, stdio: ['pipe', 'pipe', 'ignore'] });
+  let text = '';
+  let next = 0;
+  const pending = new Map<number, (m: Json) => void>();
+  createInterface({ input: child.stdout }).on('line', (line) => {
+    let m: Json;
+    try {
+      m = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (m.method === 'session/update' && m.params?.update?.sessionUpdate === 'agent_message_chunk') text += m.params.update.content?.text ?? '';
+    else if (typeof m.id === 'number' && !m.method) pending.get(m.id)?.(m);
+  });
+  const request = (method: string, params: Json) =>
+    new Promise<Json>((resolve, reject) => {
+      const id = ++next;
+      pending.set(id, (m) => (m.error ? reject(new Error(String(m.error.message ?? 'acp error'))) : resolve(m.result)));
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+  const timer = setTimeout(() => child.kill('SIGTERM'), timeoutMs);
+  try {
+    await request('initialize', { protocolVersion: 1, clientCapabilities: {} });
+    await request('session/resume', { sessionId, cwd, mcpServers: [] });
+    await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/usage' }] });
+    return text;
+  } finally {
+    clearTimeout(timer);
+    child.stdin.end();
+    setTimeout(() => child.kill('SIGTERM'), 3000).unref();
+  }
+}
+
+/**
+ * How `used` context tokens split between the user's messages, the agent's
+ * replies and tool calls with their results: by their share of the
+ * transcript's text (agy's own view says "estimated" too), capped at `used`.
+ */
+async function estimate(transcript: string, used: number): Promise<{ model: string; kinds: { user: number; agent: number; tools: number } }> {
+  const chars = { user: 0, agent: 0, tools: 0 };
+  let model = '';
+  for (const line of (await readFile(transcript, 'utf8').catch(() => '')).split('\n')) {
+    let o: Json;
+    try {
+      o = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (o.type === 'USER_INPUT') chars.user += userRequest(String(o.content ?? '')).length;
+    else if (o.type === 'PLANNER_RESPONSE') {
+      chars.agent += String(o.content ?? '').length;
+      chars.tools += JSON.stringify(o.tool_calls ?? []).length;
+      if (o.model) model = o.model;
+    } else chars.tools += String(o.content ?? '').length;
+  }
+  const tokens = { user: chars.user / 4, agent: chars.agent / 4, tools: chars.tools / 4 };
+  const sum = tokens.user + tokens.agent + tokens.tools;
+  const scale = sum > used ? used / sum : 1;
+  return { model, kinds: { user: Math.round(tokens.user * scale), agent: Math.round(tokens.agent * scale), tools: Math.round(tokens.tools * scale) } };
+}
+
 export const agy: AgentAdapter = {
   kind: 'agy',
   modes: ['bypass', 'auto', 'accept-edits', 'plan'],
@@ -176,9 +241,34 @@ export const agy: AgentAdapter = {
     return models;
   },
 
-  /** Context in use, from the latest model step (agy does not say how large the window is). */
-  async context({ transcript }: ContextRequest): Promise<string> {
+  /**
+   * agy's own numbers (used / window) from `/usage` over ACP: no model call,
+   * the session is only read, and its TUI keeps running. agy's TUI estimates
+   * the split by kind; so does this, from the transcript's text. Falls back to
+   * the latest step's token count.
+   */
+  async context({ binary, cwd, sessionId, transcript }: ContextRequest): Promise<string> {
     if (!transcript) throw new Error('The session has no transcript yet: send it a message first.');
+    const usage = await acpUsage(binary, cwd, sessionId).catch(() => '');
+    const m = usage.match(/Context:\s*([\d,]+)\s*\/\s*([\d,]+)\s*tokens/i);
+    if (m) {
+      const used = Number(m[1]!.replaceAll(',', ''));
+      const total = Number(m[2]!.replaceAll(',', ''));
+      const { model, kinds } = await estimate(transcript, used);
+      const rows: [string, number][] = [['System prompt & tools', Math.max(0, used - kinds.user - kinds.agent - kinds.tools)], ['User messages', kinds.user], ['Agent responses', kinds.agent], ['Tool calls', kinds.tools], ['Free space', total - used]];
+      return [
+        '## Context Usage',
+        '',
+        `**Model:** ${model || 'agy'}`,
+        `**Tokens:** ${used} / ${total}`,
+        '',
+        '### Estimated usage by category',
+        '',
+        '| Category | Tokens |',
+        '|---|---|',
+        ...rows.map(([name, n]) => `| ${name} | ${n} |`),
+      ].join('\n');
+    }
     let last: Json | undefined;
     for (const line of (await readTail(transcript, 4 << 20)).split('\n').reverse()) {
       try {

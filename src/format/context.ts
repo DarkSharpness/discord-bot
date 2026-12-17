@@ -42,7 +42,7 @@ const SQUARE: Record<Exclude<Group, 'deferred'>, string> = { system: '🟦', mes
 
 function group(name: string): Group {
   if (/deferred/i.test(name)) return 'deferred'; // listed, but not loaded into the context
-  if (/^messages$|^context used$/i.test(name)) return 'messages';
+  if (/^messages$|^context used$|^user messages$|^agent responses$|^tool calls$/i.test(name)) return 'messages';
   if (/autocompact/i.test(name)) return 'buffer';
   if (/^free/i.test(name)) return 'free';
   return 'system';

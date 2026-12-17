@@ -85,7 +85,7 @@ Claude 和 Codex agent 都支持 `/ask` 和 `/fork`。
 - 新建：`/new dir:… agent:agy`。`model` 的自动补全列出 agy 的模型（例如 `gemini-4-neon-high`）。默认带 `--dangerously-skip-permissions` 运行（`mode:bypass`），因为 relay 不转发 agy 的权限确认；也可以选 agy 自己的 `auto`、`accept-edits`、`plan`。
 - 它忙的时候你发的消息会排队，等这一轮做完再处理（agy 的另一种模式会直接打断它，所以不用）。不能撤回。
 - 第一次开 agy agent 时，relay 会在 agy 的全局配置里登记一个名为 `discord-relay` 的 hook 和 MCP 服务器；你自己开的 agy 不受影响（hook 立刻退出，MCP 不提供工具）。
-- `/context` 只显示当前上下文用了多少 token（agy 不告诉窗口大小）。
+- `/context` 和 Claude 一样有进度条：已用量和窗口大小来自 agy 自己的 `/usage`（不调用模型，不打断它），用户消息、agent 回复、工具调用的分配是按会话记录的字数估算的（agy 界面里的 /context 也是估算）。
 - 暂不支持：`/ask`、`/fork`、右键的 Fork from here / Rewind to here。
 
 ## 4. 多 agent 协作
