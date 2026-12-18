@@ -155,7 +155,14 @@ export interface ActivityPage {
 }
 
 /** Paginate steps into Discord-sized pages for either Level 1 (summary) or Level 2 (details). */
-export function paginateActivity(steps: readonly Step[], mode: 'summary' | 'details', page = 0, cwd?: string, maxChars = 1850): ActivityPage {
+export function paginateActivity(
+  steps: readonly Step[],
+  mode: 'summary' | 'details',
+  page = 0,
+  cwd?: string,
+  maxChars = 1780,
+  sourceUrl?: string,
+): ActivityPage {
   const entries = mode === 'summary' ? activitySummary(steps, cwd) : numberedDetails(steps);
   const pages: { text: string; start: number; end: number }[] = [];
   for (let i = 0; i < entries.length; i++) {
@@ -177,5 +184,6 @@ export function paginateActivity(steps: readonly Step[], mode: 'summary' | 'deta
     totalPages > 1 && current
       ? `Steps ${current.start}–${current.end} / ${steps.length} · ${label} (Page ${clamped + 1}/${totalPages})`
       : `${count} · ${label}`;
-  return { content: `**${range}**\n${current?.text ?? ''}`, page: clamped, totalPages };
+  const back = sourceUrl ? ` · [↩ Back to message](${sourceUrl})` : '';
+  return { content: `**${range}**${back}\n${current?.text ?? ''}`, page: clamped, totalPages };
 }

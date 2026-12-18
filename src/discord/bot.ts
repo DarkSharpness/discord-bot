@@ -861,7 +861,8 @@ export class Relay {
       const mode: 'summary' | 'details' = rawMode === 'd' ? 'details' : 'summary';
       const code = mode === 'details' ? 'd' : 's';
       const reqPage = Math.max(0, Number.parseInt(rawPage ?? '0', 10) || 0);
-      const { content, page, totalPages } = paginateActivity(steps, mode, reqPage, room.record.agent.cwd);
+      const sourceUrl = isUpdate ? i.message.content.match(/https:\/\/discord\.com\/channels\/\d+\/\d+\/\d+/)?.[0] : i.message.url;
+      const { content, page, totalPages } = paginateActivity(steps, mode, reqPage, room.record.agent.cwd, undefined, sourceUrl);
       const row = new ActionRowBuilder<ButtonBuilder>();
       if (totalPages > 1) {
         row.addComponents(

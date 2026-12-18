@@ -56,9 +56,9 @@ test('Level 1 summary and pagination stay within Discord limits', () => {
     '2. 📖 **read_file** `src/a.ts`',
     '3. 🤖 **invoke_subagent** `Role: worker…`',
   ]);
-  const s = paginateActivity(steps, 'summary', 0, '/root/repo');
+  const s = paginateActivity(steps, 'summary', 0, '/root/repo', undefined, 'https://discord.com/channels/1/2/3');
   assert.equal(s.totalPages, 1);
-  assert.match(s.content, /^\*\*3 steps · Summary\*\*\n1\. 💻/);
+  assert.match(s.content, /^\*\*3 steps · Summary\*\* · \[↩ Back to message\]\(https:\/\/discord\.com\/channels\/1\/2\/3\)\n1\. 💻/);
 
   // Force pagination with a small maxChars limit.
   const d0 = paginateActivity(steps, 'details', 0, '/root/repo', 200);
