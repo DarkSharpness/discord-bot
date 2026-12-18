@@ -135,6 +135,15 @@ export class Room {
     return this.record.agent.handle;
   }
 
+  get avatarURL(): string | undefined {
+    const url = this.ctx.config.agents[this.record.agent.kind]?.avatarURL?.trim();
+    return url && /^https:\/\//i.test(url) ? url : undefined;
+  }
+
+  private identity(name = this.name, avatarURL = this.avatarURL): Identity {
+    return avatarURL ? { name, avatarURL } : { name };
+  }
+
   /** Reattach after a relay restart. */
   restore(): void {
     if (this.record.agent.status === 'running') this.session.watch();
@@ -340,11 +349,12 @@ export class Room {
    * like Claude's own SendMessage: a busy agent takes it in at its next step
    * (Claude's input queue, Codex steering), never interrupted.
    */
-  async receive(entry: OutboxEntry, from: string, fromId: string, sourceUrl: string): Promise<void> {
+  async receive(entry: OutboxEntry, from: string, fromId: string, sourceUrl: string, fromAvatarURL?: string): Promise<void> {
     const header = `-# 📨 from **${from}** · [source](${sourceUrl})`;
     const [first, ...rest] = await this.render(entry.message);
-    const notice = await this.post({ ...first, content: `${header}\n${first?.content ?? ''}`.slice(0, 2000), files: first?.files }, { name: `📨 ${from}` });
-    for (const part of rest) await this.post(part, { name: `📨 ${from}` });
+    const as = this.identity(`📨 ${from}`, fromAvatarURL);
+    const notice = await this.post({ ...first, content: `${header}\n${first?.content ?? ''}`.slice(0, 2000), files: first?.files }, as);
+    for (const part of rest) await this.post(part, as);
     this.messages.set(notice.id, notice);
     await this.react(notice.id, QUEUED);
     const item: InboxMessage = { id: entry.id, from, fromId, text: entry.message, at: entry.at, sourceUrl, noticeId: notice.id };
@@ -476,7 +486,7 @@ export class Room {
 
   private async agentText(text: string): Promise<void> {
     await this.closeActivity();
-    for (const message of await this.render(text)) this.turnMessages.push((await this.post(message, { name: this.name })).id);
+    for (const message of await this.render(text)) this.turnMessages.push((await this.post(message, this.identity())).id);
   }
 
   /** A turn ended: its replies become a point to fork or rewind to. */
@@ -574,7 +584,7 @@ export class Room {
     if (entry.type === 'spawn' || entry.type === 'stop') return this.control(entry);
     await this.closeActivity();
     const [first, ...rest] = await this.render(entry.message);
-    const as = { name: `${this.name} → ${entry.to}` };
+    const as = this.identity(`${this.name} → ${entry.to}`);
     const shown = await this.post({ ...first, content: `-# 📤 to **${entry.to}**\n${first?.content ?? ''}`.slice(0, 2000), files: first?.files }, as);
     for (const part of rest) await this.post(part, as);
     await this.ctx.routeAgentMessage(this, entry, shown.url).catch((e) => this.notice(`⚠️ Could not deliver to ${entry.to}: ${(e as Error).message}`));
@@ -593,7 +603,7 @@ export class Room {
     await this.closeActivity();
     const label = isAgent ? peer : `${peer} (local)`;
     const header = direction === 'sent' ? `-# 📤 to **${label}** · native SendMessage` : `-# 📨 from **${label}** · native SendMessage`;
-    const as = { name: direction === 'sent' ? `${this.name} → ${peer}` : `📨 ${peer}` };
+    const as = this.identity(direction === 'sent' ? `${this.name} → ${peer}` : `📨 ${peer}`);
     const [first, ...rest] = await this.render(text);
     await this.post({ ...first, content: `${header}\n${first?.content ?? ''}`.slice(0, 2000), files: first?.files }, as);
     for (const part of rest) await this.post(part, as);
@@ -641,7 +651,7 @@ export class Room {
         activity.lines = activity.lines.slice(activity.message ? activity.posted : 0);
         while (activity.lines.join('\n').length > 1900) activity.lines.shift();
         content = activity.lines.join('\n');
-        activity.message = await this.ctx.poster.send(channel, { content }, { name: this.name });
+        activity.message = await this.ctx.poster.send(channel, { content }, this.identity());
         this.remember(activity.message.id);
       }
       activity.posted = activity.lines.length;
@@ -660,7 +670,7 @@ export class Room {
     ];
     if (activity.message) await this.ctx.poster.edit(channel, activity.message, content, components).catch(() => {});
     else {
-      activity.message = await this.ctx.poster.send(channel, { content, components }, { name: this.name });
+      activity.message = await this.ctx.poster.send(channel, { content, components }, this.identity());
       this.remember(activity.message.id);
     }
     activity.posted = activity.steps.length;

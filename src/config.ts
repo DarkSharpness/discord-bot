@@ -11,6 +11,8 @@ export interface AgentLaunchConfig {
   model?: string;
   /** Default permission/approval mode, if any. */
   mode?: string;
+  /** Webhook avatar URL for agents of this kind (https://). */
+  avatarURL?: string;
 }
 
 export interface Config {
@@ -60,10 +62,10 @@ const DEFAULTS: Omit<Config, 'dataDir' | 'token'> = {
   workspaceRoots: [homedir()],
   defaultAgent: 'claude',
   agents: {
-    claude: { command: 'claude', args: [] },
-    codex: { command: 'codex', args: [] },
+    claude: { command: 'claude', args: [], avatarURL: 'https://unpkg.com/@lobehub/icons-static-png@latest/dark/claude-color.png' },
+    codex: { command: 'codex', args: [], avatarURL: 'https://unpkg.com/@lobehub/icons-static-png@latest/dark/openai.png' },
     // agy's permission prompts are not relayed: by default it runs with --dangerously-skip-permissions.
-    agy: { command: 'agy', args: [], mode: 'bypass' },
+    agy: { command: 'agy', args: [], mode: 'bypass', avatarURL: 'https://unpkg.com/@lobehub/icons-static-png@latest/dark/antigravity-color.png' },
   },
   showTools: 'compact',
   agentIdentities: true,

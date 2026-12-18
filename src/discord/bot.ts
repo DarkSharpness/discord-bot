@@ -213,7 +213,7 @@ export class Relay {
     const peers = this.roomsIn(from.record.guildId).filter((r) => r !== from);
     const target = peers.find((r) => r.record.agent.id === entry.toId) ?? peers.find((r) => r.name === entry.to);
     if (!target) throw new Error(`there is no agent named ${entry.to} in this server`);
-    await target.receive(entry, from.name, from.record.agent.id, sourceUrl);
+    await target.receive(entry, from.name, from.record.agent.id, sourceUrl, from.avatarURL);
   }
 
   // ---- chat messages -------------------------------------------------------------
@@ -530,7 +530,10 @@ export class Relay {
         : '';
     await room.notice(`${await this.startedLine(room)}${by}\nMention me in this thread to talk to it. New here? \`/help\``);
     if (o.spawnedBy && o.prompt) {
-      await room.post({ content: `-# 📋 Task from **${o.spawnedBy.name}**\n${o.prompt}`.slice(0, 2000) }, { name: `📨 ${o.spawnedBy.name}` });
+      await room.post(
+        { content: `-# 📋 Task from **${o.spawnedBy.name}**\n${o.prompt}`.slice(0, 2000) },
+        { name: `📨 ${o.spawnedBy.name}`, ...(o.spawnedBy.avatarURL && { avatarURL: o.spawnedBy.avatarURL }) },
+      );
       void room.afterStart(agentMessage(o.spawnedBy.name, o.prompt));
     } else {
       void room.afterStart(o.prompt);
