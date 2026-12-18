@@ -7,8 +7,9 @@
 // servers. Outside the relay (no RELAY_* variables) the hook exits at once
 // without reading anything, and the MCP server offers no tools.
 //
-// - Hooks: PreInvocation with invocationNum 0 starts a turn, Stop with
-//   fullyIdle ends it; both carry the conversation id and transcript path.
+// - Hooks: PreInvocation with invocationNum 0 starts a turn, Stop ends it;
+//   both carry the conversation id and transcript path. Subagent hooks
+//   (conversationId !== rootConversationId) are ignored.
 // - Transcript: brain/<conversation>/.system_generated/logs/transcript_full.jsonl,
 //   one step per line (USER_INPUT, PLANNER_RESPONSE with text and tool calls,
 //   GENERIC tool results).
@@ -248,7 +249,9 @@ export const agy: AgentAdapter = {
       signals.push({ type: 'session', sessionId: p.conversationId, transcript: p.transcriptPath, source: 'startup' });
     }
     if (p?.hookEventName === 'PreInvocation' && p.invocationNum === 0) signals.push({ type: 'turn-start' });
-    if (p?.hookEventName === 'Stop' && p.fullyIdle !== false) signals.push({ type: 'turn-end' });
+    // Treat every main-conversation Stop as turn-end: fullyIdle is false whenever background tasks,
+    // subagents, or timers are still active, even though the agent's current turn has finished.
+    if (p?.hookEventName === 'Stop') signals.push({ type: 'turn-end' });
     return signals.length ? signals : null;
   },
 

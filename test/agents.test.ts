@@ -189,6 +189,7 @@ test('agy transcript steps, hooks and launch', async () => {
   assert.deepEqual(agy.parseHook({ ...base, rootConversationId: 'c1', hookEventName: 'PreInvocation', invocationNum: 0 }), [session, { type: 'turn-start' }]);
   assert.deepEqual(agy.parseHook({ ...base, hookEventName: 'PreInvocation', invocationNum: 3 }), [session]);
   assert.deepEqual(agy.parseHook({ ...base, hookEventName: 'Stop', fullyIdle: true }), [session, { type: 'turn-end' }]);
+  assert.deepEqual(agy.parseHook({ ...base, rootConversationId: 'c1', hookEventName: 'Stop', fullyIdle: false }), [session, { type: 'turn-end' }]);
   assert.equal(agy.parseHook({ conversationId: 'sub1', rootConversationId: 'c1', transcriptPath: '/sub.jsonl', hookEventName: 'PreInvocation', invocationNum: 0 }), null);
   assert.equal(agy.parseHook({ conversationId: 'sub1', rootConversationId: 'c1', transcriptPath: '/sub.jsonl', hookEventName: 'Stop', fullyIdle: true }), null);
   assert.equal(agy.parseHook({}), null);
