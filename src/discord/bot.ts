@@ -37,7 +37,7 @@ import { commandDefinitions, FORK_HERE, REWIND_HERE } from './commands.ts';
 import { completePath, viewPath, withinRoots } from './files.ts';
 import { buttonId, CONTROL_KEYS, parseButtonId, terminalPanel } from './panels.ts';
 import { renderReply } from '../format/render.ts';
-import { activityDetails } from '../format/activity.ts';
+import { paginateActivity } from '../format/activity.ts';
 import { parseContext, renderContext } from '../format/context.ts';
 import { helpCard, isHelpTopic, type HelpTopic } from './help.ts';
 import { Poster } from './poster.ts';
@@ -853,19 +853,43 @@ export class Relay {
       return;
     }
     if (parsed.action === 'tools') {
-      // The steps behind a folded activity line, for whoever asks.
-      const steps = await room.activitySteps(parsed.arg);
+      // Two-level paginated activity view: Level 1 summary -> Level 2 full details, all in one ephemeral message.
+      const [activityId = '', rawMode, rawPage] = parsed.arg.split('.');
+      const steps = await room.activitySteps(activityId);
       if (!steps) throw new UserError('Those steps are no longer available.');
-      const chunks: string[] = [];
-      for (const line of activityDetails(steps)) {
-        const piece = line.slice(0, 1900);
-        if (chunks.length && chunks.at(-1)!.length + piece.length + 1 <= 1900) chunks[chunks.length - 1] += `\n${piece}`;
-        else chunks.push(piece);
+      const isUpdate = rawMode === 's' || rawMode === 'd';
+      const mode: 'summary' | 'details' = rawMode === 'd' ? 'details' : 'summary';
+      const code = mode === 'details' ? 'd' : 's';
+      const reqPage = Math.max(0, Number.parseInt(rawPage ?? '0', 10) || 0);
+      const { content, page, totalPages } = paginateActivity(steps, mode, reqPage, room.record.agent.cwd);
+      const row = new ActionRowBuilder<ButtonBuilder>();
+      if (totalPages > 1) {
+        row.addComponents(
+          new ButtonBuilder()
+            .setCustomId(buttonId('tools', room.id, room.name, `${activityId}.${code}.${Math.max(0, page - 1)}`))
+            .setLabel('◀ Prev')
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(page === 0),
+          new ButtonBuilder()
+            .setCustomId(buttonId('tools', room.id, room.name, `${activityId}.${code}.cur`))
+            .setLabel(`${page + 1} / ${totalPages}`)
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(true),
+          new ButtonBuilder()
+            .setCustomId(buttonId('tools', room.id, room.name, `${activityId}.${code}.${Math.min(totalPages - 1, page + 1)}`))
+            .setLabel('Next ▶')
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(page >= totalPages - 1),
+        );
       }
-      const shown = chunks.slice(0, 5);
-      if (chunks.length > shown.length) shown.push(`-# …and ${chunks.length - shown.length} more message(s) of steps.`);
-      await i.reply({ content: shown[0]!, flags: EPHEMERAL, allowedMentions: { parse: [] } });
-      for (const part of shown.slice(1)) await i.followUp({ content: part, flags: EPHEMERAL, allowedMentions: { parse: [] } });
+      row.addComponents(
+        new ButtonBuilder()
+          .setCustomId(buttonId('tools', room.id, room.name, `${activityId}.${mode === 'summary' ? 'd' : 's'}.0`))
+          .setLabel(mode === 'summary' ? '🔍 View details' : '📋 Summary')
+          .setStyle(mode === 'summary' ? ButtonStyle.Primary : ButtonStyle.Secondary),
+      );
+      if (isUpdate) await i.update({ content, components: [row], allowedMentions: { parse: [] } });
+      else await i.reply({ content, components: [row], flags: EPHEMERAL, allowedMentions: { parse: [] } });
       return;
     }
     if (parsed.action === 'restart') {

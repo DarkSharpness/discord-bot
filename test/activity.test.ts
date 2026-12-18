@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { activityDetails, activityLine, countSteps, stepKind } from '../src/format/activity.ts';
+import { activityDetails, activityLine, activitySummary, countSteps, paginateActivity, shortenPath, stepKind } from '../src/format/activity.ts';
 
 const claudeRun = [
   { summary: 'Bash · cd out && python3 -I -c …', description: 'Render the title screen' },
@@ -37,4 +37,34 @@ test('expanded view: every step with its full detail', () => {
   assert.equal(read, '🔧 **Read**\n`/tmp/s/scratchpad/join2.jpg`');
   const multi = activityDetails([{ summary: 'exec', detail: 'a\nb' }]);
   assert.equal(multi[0], '🔧 **exec**\n```\na\nb\n```');
+});
+
+test('shortenPath makes paths relative to cwd or keeps last 3 segments', () => {
+  assert.equal(shortenPath('/root/repo/src/agents/agy.ts', '/root/repo'), 'src/agents/agy.ts');
+  assert.equal(shortenPath('/root/.gemini/antigravity-cli/mcp/discord-relay/send.json', '/root/repo'), '…/mcp/discord-relay/send.json');
+  assert.equal(shortenPath('npm test', '/root/repo'), 'npm test');
+});
+
+test('Level 1 summary and pagination stay within Discord limits', () => {
+  const steps = [
+    { summary: 'run_command · echo a', detail: 'echo a\necho b', description: 'Run a check' },
+    { summary: 'read_file · /root/repo/src/a.ts', detail: '/root/repo/src/a.ts' },
+    { summary: 'invoke_subagent · Role: worker\nlong prompt', detail: 'x'.repeat(1200) },
+  ];
+  assert.deepEqual(activitySummary(steps, '/root/repo'), [
+    '1. 💻 **run_command** — Run a check',
+    '2. 📖 **read_file** `src/a.ts`',
+    '3. 🤖 **invoke_subagent** `Role: worker…`',
+  ]);
+  const s = paginateActivity(steps, 'summary', 0, '/root/repo');
+  assert.equal(s.totalPages, 1);
+  assert.match(s.content, /^\*\*3 steps · Summary\*\*\n1\. 💻/);
+
+  // Force pagination with a small maxChars limit.
+  const d0 = paginateActivity(steps, 'details', 0, '/root/repo', 200);
+  assert.ok(d0.totalPages >= 2);
+  assert.equal(d0.page, 0);
+  assert.match(d0.content, /^\*\*Steps 1–/);
+  const dLast = paginateActivity(steps, 'details', 99, '/root/repo', 200);
+  assert.equal(dLast.page, dLast.totalPages - 1);
 });
