@@ -292,10 +292,17 @@ export class AgentSession {
     const r = this.record;
     if (await tmux.hasSession(r.tmux)) throw new UserError(`tmux session \`${r.tmux}\` already exists.`);
     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
+    const binary = await resolveCommand(this.ctx.launch.command);
+    let target = resume;
+    let launchFork = fork;
+    if (fork && resume && this.adapter.fork) {
+      target = await this.adapter.fork({ binary, cwd: r.cwd, sessionId: resume, timeoutMs: 60_000 });
+      launchFork = false;
+    }
     const spec = this.adapter.launch({
       record: r,
-      resume,
-      fork,
+      resume: target,
+      fork: launchFork,
       stateDir: this.stateDir,
       hookCommand: [process.execPath, HOOK_SCRIPT, this.eventsFile].map(quote).join(' '),
       hookArgv: [process.execPath, HOOK_SCRIPT],
@@ -311,14 +318,13 @@ export class AgentSession {
       },
     });
     for (const file of spec.files ?? []) await writeFile(file.path, file.content, { mode: 0o600 });
-    const binary = await resolveCommand(this.ctx.launch.command);
 
     Object.assign(r, {
       status: 'running',
       launchedAt: Date.now(),
-      resumed: Boolean(resume),
+      resumed: Boolean(target),
       // A fork's own id comes from the adapter or is discovered later, never the source's.
-      sessionId: spec.sessionId ?? (fork ? undefined : resume),
+      sessionId: spec.sessionId ?? (launchFork ? undefined : target),
       transcript: transcript ?? spec.transcript,
       transcriptOffset: (transcript ?? spec.transcript) ? await fileSize((transcript ?? spec.transcript)!) : 0,
       eventsOffset: await fileSize(this.eventsFile),

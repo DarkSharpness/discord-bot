@@ -28,7 +28,7 @@ import { homedir, tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import type { AgentAdapter, ContextRequest, HookSignal, LaunchRequest, LaunchSpec, ModelChoice, TranscriptItem } from './types.ts';
+import type { AgentAdapter, AskRequest, ContextRequest, HookSignal, LaunchRequest, LaunchSpec, ModelChoice, TranscriptItem } from './types.ts';
 import { readTail } from './codex.ts';
 import * as tmux from '../tmux.ts';
 import { parseTokens } from '../format/context.ts';
@@ -149,12 +149,28 @@ async function compactThreshold(binary: string, model: string | undefined): Prom
   }
 }
 
-/** `/usage` through a short-lived `agy acp`: resume the session (no history replay), ask, close. */
-async function acpUsage(binary: string, cwd: string, sessionId: string, timeoutMs = 60_000): Promise<string> {
+interface AcpClient {
+  request(method: string, params: Json): Promise<Json>;
+  /** Reset collected agent_message_chunk text and return what was collected so far. */
+  takeText(): string;
+}
+
+/** Run a short-lived `agy acp` session over JSON-RPC, cleaning up on exit or timeout. */
+async function withAcp<T>(binary: string, cwd: string, timeoutMs: number, fn: (acp: AcpClient) => Promise<T>): Promise<T> {
   const child = spawn(binary, ['acp'], { cwd, stdio: ['pipe', 'pipe', 'ignore'] });
   let text = '';
   let next = 0;
-  const pending = new Map<number, (m: Json) => void>();
+  let closed = false;
+  const pending = new Map<number, { resolve: (v: Json) => void; reject: (e: Error) => void }>();
+  const failAll = (reason: string) => {
+    if (closed) return;
+    closed = true;
+    const err = new Error(reason);
+    for (const p of pending.values()) p.reject(err);
+    pending.clear();
+  };
+  child.on('error', (err) => failAll(err.message));
+  child.on('exit', (code, signal) => failAll(`agy acp exited (${signal ?? code ?? 'unknown'})`));
   createInterface({ input: child.stdout }).on('line', (line) => {
     let m: Json;
     try {
@@ -163,25 +179,49 @@ async function acpUsage(binary: string, cwd: string, sessionId: string, timeoutM
       return;
     }
     if (m.method === 'session/update' && m.params?.update?.sessionUpdate === 'agent_message_chunk') text += m.params.update.content?.text ?? '';
-    else if (typeof m.id === 'number' && !m.method) pending.get(m.id)?.(m);
+    else if (typeof m.id === 'number' && !m.method) {
+      const p = pending.get(m.id);
+      if (!p) return;
+      pending.delete(m.id);
+      if (m.error) p.reject(new Error(String(m.error.message ?? 'acp error')));
+      else p.resolve(m.result);
+    }
   });
   const request = (method: string, params: Json) =>
     new Promise<Json>((resolve, reject) => {
+      if (closed) return reject(new Error('agy acp is closed'));
       const id = ++next;
-      pending.set(id, (m) => (m.error ? reject(new Error(String(m.error.message ?? 'acp error'))) : resolve(m.result)));
+      pending.set(id, { resolve, reject });
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
     });
-  const timer = setTimeout(() => child.kill('SIGTERM'), timeoutMs);
+  const timer = setTimeout(() => {
+    failAll(`agy acp timed out after ${Math.round(timeoutMs / 1000)}s`);
+    child.kill('SIGTERM');
+  }, timeoutMs);
   try {
     await request('initialize', { protocolVersion: 1, clientCapabilities: {} });
-    await request('session/resume', { sessionId, cwd, mcpServers: [] });
-    await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/usage' }] });
-    return text;
+    return await fn({
+      request,
+      takeText: () => {
+        const out = text;
+        text = '';
+        return out;
+      },
+    });
   } finally {
     clearTimeout(timer);
     child.stdin.end();
     setTimeout(() => child.kill('SIGTERM'), 3000).unref();
   }
+}
+
+/** `/usage` through a short-lived `agy acp`: resume the session (no history replay), ask, close. */
+function acpUsage(binary: string, cwd: string, sessionId: string, timeoutMs = 60_000): Promise<string> {
+  return withAcp(binary, cwd, timeoutMs, async (acp) => {
+    await acp.request('session/resume', { sessionId, cwd, mcpServers: [] });
+    await acp.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/usage' }] });
+    return acp.takeText();
+  });
 }
 
 /**
@@ -217,10 +257,9 @@ export const agy: AgentAdapter = {
   modes: ['bypass', 'auto', 'accept-edits', 'plan'],
   systemPrompt: false,
   attentionHook: false,
-  noFork: true,
 
   launch({ record, resume, fork, hookArgv, events, mcp, stateDir }: LaunchRequest): LaunchSpec {
-    if (fork) throw new Error('agy agents cannot be forked yet.');
+    if (fork) throw new Error('agy forks must be created through adapter.fork() before launch.');
     registerGlobally(hookArgv, mcp);
     const argv: string[] = [];
     if (resume) argv.push('--conversation', resume);
@@ -292,29 +331,79 @@ export const agy: AgentAdapter = {
     return models;
   },
 
+  async fork({ binary, cwd, sessionId, timeoutMs }): Promise<string> {
+    return withAcp(binary, cwd, timeoutMs, async (acp) => {
+      const res = await acp.request('session/fork', { sessionId, cwd, mcpServers: [] });
+      if (typeof res?.sessionId !== 'string' || !res.sessionId) throw new Error('agy acp session/fork did not return a sessionId.');
+      return res.sessionId;
+    });
+  },
+
+  async ask({ binary, cwd, sessionId, question, timeoutMs }: AskRequest): Promise<{ text: string; sessionId: string }> {
+    return withAcp(binary, cwd, timeoutMs, async (acp) => {
+      const res = await acp.request('session/fork', { sessionId, cwd, mcpServers: [] });
+      const forkedId = typeof res?.sessionId === 'string' ? res.sessionId : '';
+      if (!forkedId) throw new Error('agy acp session/fork did not return a sessionId.');
+      // Run side questions in read-only plan mode so /ask never edits files.
+      await acp.request('session/set_mode', { sessionId: forkedId, modeId: 'plan' }).catch(() => {});
+      await acp.request('session/prompt', { sessionId: forkedId, prompt: [{ type: 'text', text: question }] });
+      const text = acp.takeText().trim();
+      if (!text) throw new Error('agy returned an empty answer.');
+      return { text, sessionId: forkedId };
+    });
+  },
+
   /**
    * Used tokens from agy's own `/usage` over ACP (no model call, the session
    * is only read, its TUI keeps running), against the model's auto-compact
    * threshold (what agy's TUI /context shows; the window, if that is unknown).
    * agy's TUI estimates the split by kind; so does this, from the
-   * transcript's text. Falls back to the latest step's token count.
+   * transcript's text. Falls back to the latest step's token count (still
+   * rendering the bar against the auto-compact threshold whenever available).
    */
-  async context({ binary, cwd, sessionId, transcript }: ContextRequest): Promise<string> {
+  async context({ binary, cwd, sessionId, transcript, model: configuredModel }: ContextRequest): Promise<string> {
     if (!transcript) throw new Error('The session has no transcript yet: send it a message first.');
     const usage = await acpUsage(binary, cwd, sessionId).catch(() => '');
     const m = usage.match(/Context:\s*([\d,]+)\s*\/\s*([\d,]+)\s*tokens/i);
+    let used: number | undefined;
+    let window: number | undefined;
+    let fallbackModel = '';
+    let cached = 0;
     if (m) {
-      const used = Number(m[1]!.replaceAll(',', ''));
-      const window = Number(m[2]!.replaceAll(',', ''));
-      const { model, kinds } = await estimate(transcript, used);
-      const threshold = await compactThreshold(binary, model || undefined).catch(() => undefined);
-      const total = Math.max(threshold ?? window, used);
-      const rows: [string, number][] = [['System prompt & tools', Math.max(0, used - kinds.user - kinds.agent - kinds.tools)], ['User messages', kinds.user], ['Agent responses', kinds.agent], ['Tool calls', kinds.tools], ['Free space', total - used]];
+      used = Number(m[1]!.replaceAll(',', ''));
+      window = Number(m[2]!.replaceAll(',', ''));
+    } else {
+      for (const line of (await readTail(transcript, 4 << 20)).split('\n').reverse()) {
+        try {
+          const o = JSON.parse(line);
+          if (o.type === 'PLANNER_RESPONSE' && Number.isFinite(o.input_tokens)) {
+            used = Number(o.input_tokens) + Number(o.cache_read_tokens ?? 0) + Number(o.output_tokens ?? 0);
+            cached = Number(o.cache_read_tokens ?? 0);
+            fallbackModel = String(o.model ?? '');
+            break;
+          }
+        } catch {}
+      }
+    }
+    if (used === undefined) throw new Error('agy has not reported token usage for this session yet.');
+    const { model: transcriptModel, kinds } = await estimate(transcript, used);
+    const model = transcriptModel || fallbackModel || configuredModel || '';
+    const threshold = await compactThreshold(binary, model || undefined).catch(() => undefined);
+    const total = threshold ?? window;
+    if (total) {
+      const denom = Math.max(total, used);
+      const rows: [string, number][] = [
+        ['System prompt & tools', Math.max(0, used - kinds.user - kinds.agent - kinds.tools)],
+        ['User messages', kinds.user],
+        ['Agent responses', kinds.agent],
+        ['Tool calls', kinds.tools],
+        ['Free space', denom - used],
+      ];
       return [
         '## Context Usage',
         '',
         `**Model:** ${model || 'agy'}`,
-        `**Tokens:** ${used} / ${total}`,
+        `**Tokens:** ${used} / ${denom}`,
         '',
         '### Estimated usage by category',
         '',
@@ -323,23 +412,11 @@ export const agy: AgentAdapter = {
         ...rows.map(([name, n]) => `| ${name} | ${n} |`),
       ].join('\n');
     }
-    let last: Json | undefined;
-    for (const line of (await readTail(transcript, 4 << 20)).split('\n').reverse()) {
-      try {
-        const o = JSON.parse(line);
-        if (o.type === 'PLANNER_RESPONSE' && Number.isFinite(o.input_tokens)) {
-          last = o;
-          break;
-        }
-      } catch {}
-    }
-    if (!last) throw new Error('agy has not reported token usage for this session yet.');
-    const used = Number(last.input_tokens) + Number(last.cache_read_tokens ?? 0) + Number(last.output_tokens ?? 0);
     return [
       '## Context Usage',
       '',
-      `**Model:** ${last.model ?? 'agy'}`,
-      `**Tokens in context:** ${used.toLocaleString('en-US')} (${Number(last.cache_read_tokens ?? 0).toLocaleString('en-US')} from cache)`,
+      `**Model:** ${model || 'agy'}`,
+      `**Tokens in context:** ${used.toLocaleString('en-US')} (${cached.toLocaleString('en-US')} from cache)`,
       '',
       '-# agy does not report the size of its context window.',
     ].join('\n');

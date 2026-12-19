@@ -193,4 +193,7 @@ test('agy transcript steps, hooks and launch', async () => {
   assert.equal(agy.parseHook({ conversationId: 'sub1', rootConversationId: 'c1', transcriptPath: '/sub.jsonl', hookEventName: 'PreInvocation', invocationNum: 0 }), null);
   assert.equal(agy.parseHook({ conversationId: 'sub1', rootConversationId: 'c1', transcriptPath: '/sub.jsonl', hookEventName: 'Stop', fullyIdle: true }), null);
   assert.equal(agy.parseHook({}), null);
+  assert.ok(!agy.noFork);
+  assert.equal(typeof agy.fork, 'function');
+  assert.equal(typeof agy.ask, 'function');
 });

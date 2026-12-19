@@ -99,6 +99,11 @@ export interface AgentAdapter {
   /** Models offered by `model` autocomplete (any other name can still be typed). */
   models?(): Promise<ModelChoice[]>;
   /**
+   * Fork `sessionId` into a new session before launching, for CLIs whose fork
+   * is an RPC rather than a launch flag. Returns the new session id.
+   */
+  fork?(o: { binary: string; cwd: string; sessionId: string; timeoutMs: number }): Promise<string>;
+  /**
    * Answer a side question in a fork of `sessionId`, without touching the
    * session itself. Returns the answer and the fork's own session id.
    */
