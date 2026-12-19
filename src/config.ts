@@ -63,7 +63,7 @@ const DEFAULTS: Omit<Config, 'dataDir' | 'token'> = {
   defaultAgent: 'claude',
   agents: {
     claude: { command: 'claude', args: [], avatarURL: 'https://unpkg.com/@lobehub/icons-static-png@latest/dark/claude-color.png' },
-    codex: { command: 'codex', args: [], avatarURL: 'https://unpkg.com/@lobehub/icons-static-png@latest/dark/openai.png' },
+    codex: { command: 'codex', args: [], mode: 'bypass', avatarURL: 'https://unpkg.com/@lobehub/icons-static-png@latest/dark/openai.png' },
     // agy's permission prompts are not relayed: by default it runs with --dangerously-skip-permissions.
     agy: { command: 'agy', args: [], mode: 'bypass', avatarURL: 'https://unpkg.com/@lobehub/icons-static-png@latest/dark/antigravity-color.png' },
   },

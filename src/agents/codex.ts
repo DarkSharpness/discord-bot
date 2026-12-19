@@ -170,8 +170,8 @@ export const codex: AgentAdapter = {
     );
     argv.push('-C', record.cwd);
     argv.push(...modelArgs(record.model));
-    if (record.mode === 'bypass') argv.push('--dangerously-bypass-approvals-and-sandbox');
-    else if (record.mode) argv.push('-a', record.mode);
+    if (!record.mode || record.mode === 'bypass') argv.push('--dangerously-bypass-approvals-and-sandbox');
+    else argv.push('-a', record.mode);
     return { argv };
   },
 

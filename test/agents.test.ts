@@ -130,6 +130,8 @@ test('codex rollout records', () => {
   const forked = codex.launch({ record, resume: 'id1', fork: true, hookCommand: '', hookArgv: [], events: '', guardCommand: '', stateDir: '', instructions: '', mcp });
   assert.deepEqual(forked.argv.slice(0, 2), ['fork', 'id1']);
   assert.equal(forked.sessionId, undefined, 'the fork id is discovered, never the source id');
+  const defaultBypass = codex.launch({ record: { ...record, mode: undefined }, hookCommand: '', hookArgv: [], events: '', guardCommand: '', stateDir: '', instructions: '', mcp });
+  assert.ok(defaultBypass.argv.includes('--dangerously-bypass-approvals-and-sandbox'));
 });
 
 test('codex exec calls are summarized by the tools they call', () => {
