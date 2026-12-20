@@ -27,6 +27,7 @@ import { randomUUID } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { AgentAdapter, AskRequest, ContextRequest, HookSignal, LaunchRequest, LaunchSpec, ModelChoice, TranscriptItem } from './types.ts';
 import { readTail } from './codex.ts';
@@ -58,6 +59,7 @@ function updateJson(file: string, change: (o: Json) => void): void {
 }
 
 const sh = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+const AGY_GUARD_SCRIPT = fileURLToPath(new URL('../hooks/agy-guard.ts', import.meta.url));
 
 /**
  * Register the relay's hooks and MCP server with agy, once, globally (kept
@@ -67,9 +69,11 @@ const sh = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 export function registerGlobally(hook: string[], mcp: { command: string; args: string[] }): void {
   // A plain `sh -c`: for agy sessions not run by the relay, it ends before node starts or stdin is read.
   const command = `[ -z "$RELAY_HOOK_EVENTS" ] || exec ${hook.map(sh).join(' ')} "$RELAY_HOOK_EVENTS"`;
+  const guardCommand = `[ -z "$RELAY_HOOK_EVENTS" ] || exec ${sh(hook[0] ?? process.execPath)} ${sh(AGY_GUARD_SCRIPT)}`;
   const handler = [{ type: 'command', command, timeout: 10 }];
+  const preToolUse = [{ matcher: 'send_message', hooks: [{ type: 'command', command: guardCommand, timeout: 10 }] }];
   updateJson(join(geminiConfig(), 'hooks.json'), (o) => {
-    o[RELAY] = { SessionStart: handler, PreInvocation: handler, Stop: handler };
+    o[RELAY] = { SessionStart: handler, PreInvocation: handler, Stop: handler, PreToolUse: preToolUse };
   });
   updateJson(join(geminiConfig(), 'mcp_config.json'), (o) => {
     o.mcpServers ??= {};

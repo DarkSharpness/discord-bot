@@ -52,19 +52,21 @@ export function commandDefinitions(kinds: string[]) {
       .addStringOption((o) => o.setName('prompt').setDescription('First message for the fork')),
     new SlashCommandBuilder()
       .setName('peers')
-      .setDescription('Owner only: which local Claude sessions agents of this server may message')
-      .addSubcommand((s) => s.setName('list').setDescription('Local Claude sessions that agents of this server may message'))
+      .setDescription('Owner only: manage cross-server relay peers (MCP) and local sessions (native)')
+      .addSubcommand((s) => s.setName('list').setDescription('List cross-server relay agents and local sessions allowed for this server'))
       .addSubcommand((s) =>
         s
           .setName('allow')
-          .setDescription('Let agents of this server message one local Claude session (exact session id)')
-          .addStringOption((o) => o.setName('session').setDescription('Session id').setRequired(true).setAutocomplete(true)),
+          .setDescription('Allow this server to message a cross-server relay agent (MCP) or local session (native)')
+          .addStringOption((o) => o.setName('session').setDescription('Cross-server agent or local session id').setRequired(true).setAutocomplete(true))
+          .addBooleanOption((o) => o.setName('bidirectional').setDescription('For cross-server relay agents: also allow the other server to reply back')),
       )
       .addSubcommand((s) =>
         s
           .setName('revoke')
-          .setDescription('Stop agents of this server from messaging a local session')
-          .addStringOption((o) => o.setName('session').setDescription('Session id').setRequired(true).setAutocomplete(true)),
+          .setDescription('Revoke access to a cross-server relay agent or local session')
+          .addStringOption((o) => o.setName('session').setDescription('Cross-server agent or local session id').setRequired(true).setAutocomplete(true))
+          .addBooleanOption((o) => o.setName('bidirectional').setDescription('For cross-server relay agents: also revoke the reverse direction')),
       ),
     new SlashCommandBuilder()
       .setName('file')

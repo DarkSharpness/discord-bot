@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { decide } from '../src/hooks/guard.ts';
+import { decideAgy } from '../src/hooks/agy-guard.ts';
+import { recordAgyChild } from '../src/hooks/inject.ts';
 import { agentMessage } from '../src/instructions.ts';
 
 // A fake ~/.claude/sessions registry whose entries point at real, live processes.
@@ -74,4 +76,39 @@ test('agent messages are framed as not from the user and cannot break their wrap
   assert.equal(text.match(/<\/agent-message>/g)!.length, 1);
   assert.match(text, /not typed by your user/);
   assert.match(text, /send_message with to="claude"/);
+});
+
+test('agy PreToolUse guard allows own subagents, same-server agents, and local agy peers, denying outsiders', async () => {
+  const agyDir = {
+    agents: [{ name: 'maintain', sessionId: 'conv-self' }, { name: 'worker', sessionId: 'conv-same' }],
+    peers: [
+      { sessionId: 'conv-local-agy', name: 'agy-local', kind: 'agy' },
+      { sessionId: 'conv-local-claude', name: 'claude-local', kind: 'claude' },
+    ],
+  };
+  const kids = new Set(['conv-sub']);
+  const msg = (recipient: string, conv = 'conv-self', root = 'conv-self') => ({
+    conversationId: conv,
+    rootConversationId: root,
+    toolCall: { name: 'send_message', args: { Recipient: recipient, Message: 'hi' } },
+  });
+  // Own subagent & subagent -> parent are allowed.
+  assert.equal(decideAgy(msg('conv-sub'), agyDir, kids), null);
+  assert.equal(decideAgy(msg('conv-self', 'conv-sub', 'conv-self'), agyDir, kids), null);
+  // Same-server agent and allowed local agy peer pass.
+  assert.equal(decideAgy(msg('conv-same'), agyDir, kids), null);
+  assert.equal(decideAgy(msg('conv-local-agy'), agyDir, kids), null);
+  // Non-agy peer and unknown/cross-server conversations are denied.
+  assert.match(decideAgy(msg('conv-local-claude'), agyDir, kids)!, /outside this Discord server/);
+  assert.match(decideAgy(msg('conv-other-server'), agyDir, kids)!, /relay MCP send_message/);
+  // Other tools (including call_mcp_tool) are untouched.
+  assert.equal(decideAgy({ toolCall: { name: 'call_mcp_tool', args: {} } }, agyDir, kids), null);
+
+  // recordAgyChild records subagents only.
+  const dir = await mkdtemp(join(tmpdir(), 'relay-kids-'));
+  recordAgyChild({ conversationId: 'conv-self', rootConversationId: 'conv-self' }, dir);
+  recordAgyChild({ conversationId: 'conv-sub1', rootConversationId: 'conv-self' }, dir);
+  recordAgyChild({ conversationId: 'conv-sub2', rootConversationId: 'conv-self' }, dir);
+  const { readFileSync } = await import('node:fs');
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'children.json'), 'utf8')), ['conv-sub1', 'conv-sub2']);
 });

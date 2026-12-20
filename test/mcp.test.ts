@@ -25,6 +25,9 @@ async function withServer(fn: (rpc: (method: string, params?: object) => Promise
         { id: 'r1', name: 'reviewer', kind: 'claude', cwd: '/b', status: 'idle', queued: 0 },
         { id: 'c1', name: 'codex', kind: 'codex', cwd: '/c', status: 'working', queued: 2 },
       ],
+      remoteAgents: [
+        { id: 'x1', name: 'NDA-dev/maintain', kind: 'agy', cwd: '/d', status: 'idle', queued: 0 },
+      ],
     }),
   );
   const child = spawn(process.execPath, [SERVER], {
@@ -79,9 +82,18 @@ test('send_message appends to the outbox; unknown names and self are errors', ()
     const self = await rpc('tools/call', { name: 'send_message', arguments: { to: 'claude', message: 'me?' } });
     assert.equal(self.result.isError, true);
     const unknown = await rpc('tools/call', { name: 'send_message', arguments: { to: 'ghost', message: 'x' } });
-    assert.match(unknown.result.content[0].text, /No agent named "ghost". Known: reviewer, codex/);
+    assert.match(unknown.result.content[0].text, /No agent named "ghost". Known: reviewer, codex, NDA-dev\/maintain/);
+    const remote = await rpc('tools/call', { name: 'send_message', arguments: { to: 'NDA-dev/maintain', message: 'cross-server hi' } });
+    assert.equal(remote.result.isError, undefined);
     const lines = (await readFile(outbox, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
-    assert.deepEqual(lines.map((l) => [l.to, l.toId, l.message, l.summary]), [['reviewer', 'r1', 'please review', 'review'], ['codex', 'c1', 'hi', undefined]]);
+    assert.deepEqual(
+      lines.map((l) => [l.to, l.toId, l.message, l.summary]),
+      [
+        ['reviewer', 'r1', 'please review', 'review'],
+        ['codex', 'c1', 'hi', undefined],
+        ['NDA-dev/maintain', 'x1', 'cross-server hi', undefined],
+      ],
+    );
   }));
 
 test('spawn_agent and stop_agent wait for the relay to answer', () =>

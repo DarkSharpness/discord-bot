@@ -49,7 +49,7 @@ const REPLY_TIMEOUT_MS = 120_000;
 const TOOLS = [
   {
     name: 'list_agents',
-    description: 'List the other agents you can message (same Discord server): name, kind, status and working directory.',
+    description: 'List the other agents you can message (same Discord server, plus any cross-server agents allowed by the owner): name, kind, status and working directory.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
@@ -103,8 +103,9 @@ const TOOLS = [
 
 function others(): DirectoryEntry[] {
   try {
-    const agents = (JSON.parse(readFileSync(RELAY_DIRECTORY, 'utf8')).agents ?? []) as DirectoryEntry[];
-    return agents.filter((a) => a.id !== RELAY_AGENT_ID);
+    const dir = JSON.parse(readFileSync(RELAY_DIRECTORY, 'utf8')) as { agents?: DirectoryEntry[]; remoteAgents?: DirectoryEntry[] };
+    const all = [...(dir.agents ?? []), ...(dir.remoteAgents ?? [])];
+    return all.filter((a) => a.id !== RELAY_AGENT_ID);
   } catch {
     return [];
   }

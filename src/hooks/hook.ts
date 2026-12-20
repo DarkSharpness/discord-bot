@@ -3,7 +3,7 @@
 // events survive a relay restart. Never fail the agent's hook.
 import { appendFileSync } from 'node:fs';
 import { text } from 'node:stream/consumers';
-import { agyInjection } from './inject.ts';
+import { agyInjection, recordAgyChild } from './inject.ts';
 
 const file = process.argv[2];
 try {
@@ -11,6 +11,7 @@ try {
   if (file && body) {
     const event = { ...JSON.parse(body), relay_received_at: Date.now() };
     appendFileSync(file, JSON.stringify(event) + '\n', { mode: 0o600 });
+    recordAgyChild(event, process.env.RELAY_STATE);
     const out = agyInjection(event, process.env.RELAY_STATE);
     if (out) process.stdout.write(`${out}\n`);
   }

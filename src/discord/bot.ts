@@ -30,6 +30,7 @@ import { unwatchFile, watchFile } from 'node:fs';
 import type { ControlEntry, DirectoryEntry, OutboxEntry } from '../mcp/server.ts';
 import { agentMessage } from '../instructions.ts';
 import { localSessions } from '../claude-registry.ts';
+import { hasAgySession, localAgySessions } from '../agy-registry.ts';
 import { findMenu } from '../screen.ts';
 import { Store } from '../store.ts';
 import * as tmux from '../tmux.ts';
@@ -179,13 +180,38 @@ export class Relay {
     }
   }
 
+  /** Display name for a Discord server, disambiguated with its last 4 digits if two servers share a name. */
+  private guildLabel(guildId: string): string {
+    const guild = this.client.guilds.cache.get(guildId);
+    const name = guild?.name?.trim().replaceAll('/', '-') || guildId;
+    const dup = [...this.client.guilds.cache.values()].some((g) => g.id !== guildId && g.name.trim().toLowerCase() === name.toLowerCase());
+    return dup ? `${name}#${guildId.slice(-4)}` : name;
+  }
+
+  /** Cross-server display/addressing label for a relay agent: `<serverName>/<agentName>`. */
+  private remoteAgentLabel(room: Room): string {
+    return `${this.guildLabel(room.record.guildId)}/${room.name}`;
+  }
+
+  /** Rooms in other servers that `guildId` is allowed to reach via Relay MCP. */
+  private allowedRemoteRooms(guildId: string): Room[] {
+    const ids = new Set((this.store.data.serverPeers?.[guildId] ?? []).map((p) => p.agentId));
+    if (!ids.size) return [];
+    return [...this.rooms.values()].filter((r) => r.record.guildId !== guildId && ids.has(r.record.agent.id));
+  }
+
   /**
    * Refresh each server's agent directory and retry queued agent messages.
-   * The directory is read by list_agents and by the native SendMessage guard,
-   * which also takes the server's allowed local sessions from it.
+   * The directory is read by list_agents (agents + remoteAgents) and by native
+   * SendMessage / send_message guards (agents + peers — never remoteAgents).
    */
   private async housekeep(): Promise<void> {
-    const guilds = new Set([...[...this.rooms.values()].map((r) => r.record.guildId), ...Object.keys(this.store.data.peers)]);
+    const serverPeers = (this.store.data.serverPeers ??= {});
+    const guilds = new Set([
+      ...[...this.rooms.values()].map((r) => r.record.guildId),
+      ...Object.keys(this.store.data.peers),
+      ...Object.keys(serverPeers),
+    ]);
     for (const guildId of guilds) {
       const agents: DirectoryEntry[] = this.roomsIn(guildId).map((r) => ({
         id: r.record.agent.id,
@@ -196,8 +222,17 @@ export class Relay {
         status: r.state,
         queued: r.record.agent.inbox.length,
       }));
-      const peers = (this.store.data.peers[guildId] ?? []).map(({ sessionId, name }) => ({ sessionId, name }));
-      const body = JSON.stringify({ agents, peers }, null, 1);
+      // Cross-server relay agents: exposed to Relay MCP only (no sessionId, never read by native guards).
+      const remoteAgents: DirectoryEntry[] = this.allowedRemoteRooms(guildId).map((r) => ({
+        id: r.record.agent.id,
+        name: this.remoteAgentLabel(r),
+        kind: r.record.agent.kind,
+        cwd: r.record.agent.cwd,
+        status: r.state,
+        queued: r.record.agent.inbox.length,
+      }));
+      const peers = (this.store.data.peers[guildId] ?? []).map(({ sessionId, name, kind }) => ({ sessionId, name, ...(kind && { kind }) }));
+      const body = JSON.stringify({ agents, remoteAgents, peers }, null, 1);
       if (this.directories.get(guildId) === body) continue;
       const file = this.ctx.directoryFile(guildId);
       await mkdir(dirname(file), { recursive: true, mode: 0o700 });
@@ -208,12 +243,19 @@ export class Relay {
     for (const room of this.rooms.values()) await room.drain().catch((e) => this.ctx.log(`drain ${room.name}: ${e.message}`));
   }
 
-  /** send_message from one agent to another. Only within the sender's server. */
+  /** send_message from one agent to another: same server, or an allowed cross-server relay peer. */
   private async routeAgentMessage(from: Room, entry: OutboxEntry, sourceUrl: string): Promise<void> {
-    const peers = this.roomsIn(from.record.guildId).filter((r) => r !== from);
-    const target = peers.find((r) => r.record.agent.id === entry.toId) ?? peers.find((r) => r.name === entry.to);
-    if (!target) throw new Error(`there is no agent named ${entry.to} in this server`);
-    await target.receive(entry, from.name, from.record.agent.id, sourceUrl, from.avatarURL);
+    const localPeers = this.roomsIn(from.record.guildId).filter((r) => r !== from);
+    const localTarget = localPeers.find((r) => r.record.agent.id === entry.toId) ?? localPeers.find((r) => r.name === entry.to);
+    if (localTarget) {
+      await localTarget.receive(entry, from.name, from.record.agent.id, sourceUrl, from.avatarURL);
+      return;
+    }
+    const remotePeers = this.allowedRemoteRooms(from.record.guildId);
+    const remoteTarget =
+      remotePeers.find((r) => r.record.agent.id === entry.toId) ?? remotePeers.find((r) => this.remoteAgentLabel(r) === entry.to);
+    if (!remoteTarget) throw new Error(`there is no reachable agent named ${entry.to} in this server`);
+    await remoteTarget.receive(entry, this.remoteAgentLabel(from), from.record.agent.id, sourceUrl, from.avatarURL);
   }
 
   // ---- chat messages -------------------------------------------------------------
@@ -735,35 +777,144 @@ export class Relay {
     return new Set([...this.rooms.values()].map((r) => r.record.agent.sessionId).filter((s): s is string => !!s));
   }
 
-  /** /peers list|allow|revoke, owner only: which local Claude sessions this server's agents may message natively. */
+  /** /peers list|allow|revoke, owner only: cross-server relay agents (MCP only) and local sessions (native only). */
   private async cmdPeers(i: ChatInputCommandInteraction): Promise<void> {
     if (!this.isOwner(i.user.id)) throw new UserError('/peers is limited to the relay owner.');
     if (!i.guildId) throw new UserError('Use /peers in a server.');
     const peers = (this.store.data.peers[i.guildId] ??= []);
+    const allServerPeers = (this.store.data.serverPeers ??= {});
+    const serverPeers = (allServerPeers[i.guildId] ??= []);
     const sub = i.options.getSubcommand();
-    const live = new Map(localSessions().map((s) => [s.sessionId, s]));
+    const liveClaude = new Map(localSessions().map((s) => [s.sessionId, s]));
+    const roomsByAgentId = new Map([...this.rooms.values()].map((r) => [r.record.agent.id, r]));
+
     if (sub === 'list') {
-      const lines = peers.map((p) => {
-        const now = live.get(p.sessionId);
-        return `• **${now?.name ?? p.name}** · \`${p.cwd}\` · \`${p.sessionId}\`${now ? '' : ' · *not running*'}`;
+      const thisGuildAgentIds = new Set(this.roomsIn(i.guildId).map((r) => r.record.agent.id));
+      const remoteLines = serverPeers.map((p) => {
+        const room = roomsByAgentId.get(p.agentId);
+        const reverse = (allServerPeers[p.guildId] ?? []).some((rp) => thisGuildAgentIds.has(rp.agentId));
+        const arrow = reverse ? '↔' : '→';
+        return room
+          ? `• ${arrow} **${this.remoteAgentLabel(room)}** (${room.record.agent.kind}, ${room.state})`
+          : `• ${arrow} \`${p.agentId}\` · *removed*`;
       });
-      const content = lines.length
-        ? `Local sessions agents of this server may message:\n${lines.join('\n')}`
-        : 'Agents of this server may not message any local session. Use `/peers allow` to add one.';
+      const localLines = peers.map((p) => {
+        const kind = p.kind ?? 'claude';
+        if (kind === 'agy') {
+          const exists = hasAgySession(p.sessionId);
+          return `• [agy] **${p.name}** · \`${p.sessionId}\`${exists ? '' : ' · *not found*'}`;
+        }
+        const now = liveClaude.get(p.sessionId);
+        return `• [claude] **${now?.name ?? p.name}** · \`${p.cwd}\` · \`${p.sessionId}\`${now ? '' : ' · *not running*'}`;
+      });
+      const parts: string[] = [];
+      if (remoteLines.length) parts.push(`**Cross-server relay agents (MCP only):**\n${remoteLines.join('\n')}`);
+      if (localLines.length) parts.push(`**Local non-relay sessions (native tools only):**\n${localLines.join('\n')}`);
+      const content = parts.length
+        ? parts.join('\n\n')
+        : 'No peers allowed for this server. Use `/peers allow` to add a cross-server relay agent (MCP) or a local session (native).';
       return void (await i.reply({ content, flags: EPHEMERAL }));
     }
-    const sessionId = i.options.getString('session', true).trim();
+
+    const raw = i.options.getString('session', true).trim();
+    const bidirectional = i.options.getBoolean('bidirectional') ?? false;
+    const isAgentRef = raw.startsWith('agent:') || roomsByAgentId.has(raw);
+    const agentId = raw.startsWith('agent:') ? raw.slice('agent:'.length) : raw;
+
     if (sub === 'allow') {
-      const session = live.get(sessionId);
-      if (!session) throw new UserError(`No running Claude session has the id \`${sessionId}\`. Pick one from the list.`);
-      if (this.agentSessionIds().has(sessionId)) throw new UserError(`\`${session.name}\` is a relay agent; agents only reach agents of their own server.`);
-      if (!peers.some((p) => p.sessionId === sessionId)) peers.push({ sessionId, name: session.name, cwd: session.cwd, addedAt: Date.now() });
-      await this.store.save();
-      return void (await i.reply({ content: `Agents of this server may now message **${session.name}** (\`${session.cwd}\`, session \`${sessionId}\`).`, flags: EPHEMERAL }));
+      if (isAgentRef) {
+        const target = roomsByAgentId.get(agentId);
+        if (!target) throw new UserError(`No relay agent has the id \`${agentId}\`.`);
+        if (target.record.guildId === i.guildId) throw new UserError(`**${target.name}** is already in this server.`);
+        if (!serverPeers.some((p) => p.agentId === target.record.agent.id)) {
+          serverPeers.push({ agentId: target.record.agent.id, guildId: target.record.guildId, addedAt: Date.now() });
+        }
+        let reverseNote = '';
+        if (bidirectional) {
+          const reverseList = (allServerPeers[target.record.guildId] ??= []);
+          const currentRoom = this.rooms.get(i.channelId);
+          const sources = currentRoom ? [currentRoom] : this.roomsIn(i.guildId);
+          const added: string[] = [];
+          for (const src of sources) {
+            if (!reverseList.some((p) => p.agentId === src.record.agent.id)) {
+              reverseList.push({ agentId: src.record.agent.id, guildId: i.guildId, addedAt: Date.now() });
+            }
+            added.push(src.name);
+          }
+          reverseNote = added.length
+            ? ` (↔ bidirectional: **${this.guildLabel(target.record.guildId)}** may also message ${added.map((n) => `**${n}**`).join(', ')})`
+            : ' (no agents in this server yet for the reverse direction)';
+        }
+        await this.store.save();
+        await this.housekeep();
+        return void (await i.reply({
+          content: `Agents of this server may now message **${this.remoteAgentLabel(target)}** via Relay MCP${reverseNote || ' (→ one-way)'}.`,
+          flags: EPHEMERAL,
+        }));
+      }
+
+      const agyId = raw.startsWith('agy:') ? raw.slice('agy:'.length) : raw;
+      const claudeSession = liveClaude.get(raw);
+      if (claudeSession) {
+        if (this.agentSessionIds().has(raw)) {
+          throw new UserError(`\`${claudeSession.name}\` is a relay agent; pick it as a \`[server]\` entry so it routes through Relay MCP.`);
+        }
+        if (!peers.some((p) => p.sessionId === raw)) {
+          peers.push({ sessionId: raw, kind: 'claude', name: claudeSession.name, cwd: claudeSession.cwd, addedAt: Date.now() });
+        }
+        await this.store.save();
+        await this.housekeep();
+        return void (await i.reply({
+          content: `Agents of this server may now message local Claude session **${claudeSession.name}** (\`${claudeSession.cwd}\`, \`${raw}\`) natively.`,
+          flags: EPHEMERAL,
+        }));
+      }
+
+      if (hasAgySession(agyId)) {
+        if (this.agentSessionIds().has(agyId)) {
+          throw new UserError(`\`${agyId}\` belongs to a relay agent; pick it as a \`[server]\` entry so it routes through Relay MCP.`);
+        }
+        if (!peers.some((p) => p.sessionId === agyId)) {
+          peers.push({ sessionId: agyId, kind: 'agy', name: `agy-${agyId.slice(0, 8)}`, cwd: '', addedAt: Date.now() });
+        }
+        await this.store.save();
+        await this.housekeep();
+        return void (await i.reply({
+          content: `Agents of this server may now message local agy conversation \`${agyId}\` natively.`,
+          flags: EPHEMERAL,
+        }));
+      }
+
+      throw new UserError(`No cross-server relay agent, running Claude session, or local agy conversation matches \`${raw}\`.`);
     }
+
+    // revoke
+    if (isAgentRef || serverPeers.some((p) => p.agentId === agentId)) {
+      const targetEntry = serverPeers.find((p) => p.agentId === agentId);
+      const before = serverPeers.length;
+      allServerPeers[i.guildId] = serverPeers.filter((p) => p.agentId !== agentId);
+      let reverseRemoved = 0;
+      const targetGuildId = targetEntry?.guildId ?? roomsByAgentId.get(agentId)?.record.guildId;
+      if (bidirectional && targetGuildId && allServerPeers[targetGuildId]) {
+        const thisGuildAgentIds = new Set(this.roomsIn(i.guildId).map((r) => r.record.agent.id));
+        const revBefore = allServerPeers[targetGuildId]!.length;
+        allServerPeers[targetGuildId] = allServerPeers[targetGuildId]!.filter((p) => !thisGuildAgentIds.has(p.agentId));
+        reverseRemoved = revBefore - allServerPeers[targetGuildId]!.length;
+      }
+      await this.store.save();
+      await this.housekeep();
+      const removed = before !== allServerPeers[i.guildId]!.length;
+      return void (await i.reply({
+        content: !removed && !reverseRemoved ? 'That cross-server agent was not allowed.' : `Revoked${reverseRemoved ? ' (both directions)' : ''}.`,
+        flags: EPHEMERAL,
+      }));
+    }
+
+    const cleanId = raw.startsWith('agy:') ? raw.slice('agy:'.length) : raw;
     const before = peers.length;
-    this.store.data.peers[i.guildId] = peers.filter((p) => p.sessionId !== sessionId);
+    this.store.data.peers[i.guildId] = peers.filter((p) => p.sessionId !== cleanId);
     await this.store.save();
+    await this.housekeep();
     await i.reply({ content: before === this.store.data.peers[i.guildId]!.length ? 'That session was not allowed.' : 'Revoked.', flags: EPHEMERAL });
   }
 
@@ -948,18 +1099,45 @@ export class Relay {
         });
     } else if (focused.name === 'session') {
       if (!this.isOwner(i.user.id) || !i.guildId) return i.respond([]);
-      const allowed = this.store.data.peers[i.guildId] ?? [];
+      const allowedLocal = this.store.data.peers[i.guildId] ?? [];
+      const allowedServer = this.store.data.serverPeers?.[i.guildId] ?? [];
+      const roomsByAgentId = new Map([...this.rooms.values()].map((r) => [r.record.agent.id, r]));
       const typed = value.toLowerCase();
-      const describe = (name: string, cwd: string, id: string) => `${name} · ${cwd} · ${id.slice(0, 8)}`.slice(0, 100);
       if (i.options.getSubcommand() === 'revoke') {
-        choices = allowed.map((p) => ({ name: describe(p.name, p.cwd, p.sessionId), value: p.sessionId }));
+        const serverChoices = allowedServer.map((p) => {
+          const r = roomsByAgentId.get(p.agentId);
+          const label = r ? `[server] ${this.remoteAgentLabel(r)} (${r.record.agent.kind})` : `[server] ${p.agentId}`;
+          return { name: label.slice(0, 100), value: `agent:${p.agentId}` };
+        });
+        const localChoices = allowedLocal.map((p) => {
+          const kind = p.kind ?? 'claude';
+          const label = `[local ${kind}] ${p.name}${p.cwd ? ` · ${p.cwd}` : ''} · ${p.sessionId.slice(0, 8)}`;
+          return { name: label.slice(0, 100), value: kind === 'agy' ? `agy:${p.sessionId}` : p.sessionId };
+        });
+        choices = [...serverChoices, ...localChoices];
       } else {
-        const agents = this.agentSessionIds();
-        choices = localSessions()
-          .filter((s) => !agents.has(s.sessionId) && !allowed.some((p) => p.sessionId === s.sessionId))
-          .map((s) => ({ name: describe(s.name, s.cwd, s.sessionId), value: s.sessionId }));
+        const agentSids = this.agentSessionIds();
+        const serverChoices = [...this.rooms.values()]
+          .filter((r) => r.record.guildId !== i.guildId && !allowedServer.some((p) => p.agentId === r.record.agent.id))
+          .map((r) => ({
+            name: `[server] ${this.remoteAgentLabel(r)} (${r.record.agent.kind}, ${r.state})`.slice(0, 100),
+            value: `agent:${r.record.agent.id}`,
+          }));
+        const claudeChoices = localSessions()
+          .filter((s) => !agentSids.has(s.sessionId) && !allowedLocal.some((p) => p.sessionId === s.sessionId))
+          .map((s) => ({
+            name: `[local claude] ${s.name} · ${s.cwd} · ${s.sessionId.slice(0, 8)}`.slice(0, 100),
+            value: s.sessionId,
+          }));
+        const agyChoices = localAgySessions(15)
+          .filter((s) => !agentSids.has(s.sessionId) && !allowedLocal.some((p) => p.sessionId === s.sessionId))
+          .map((s) => ({
+            name: `[local agy] ${s.sessionId}`.slice(0, 100),
+            value: `agy:${s.sessionId}`,
+          }));
+        choices = [...serverChoices, ...claudeChoices, ...agyChoices];
       }
-      choices = choices.filter((c) => !typed || c.name.toLowerCase().includes(typed));
+      choices = choices.filter((c) => !typed || c.name.toLowerCase().includes(typed) || c.value.toLowerCase().includes(typed));
     } else if (focused.name === 'model') {
       const models = (await adapters[kind]?.models?.()) ?? [];
       const typed = value.trim();

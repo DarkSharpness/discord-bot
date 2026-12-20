@@ -12,7 +12,7 @@ import { localSessions, targetName } from '../claude-registry.ts';
 
 interface Directory {
   agents?: { name: string; sessionId?: string }[];
-  peers?: { sessionId: string; name: string }[];
+  peers?: { sessionId: string; name: string; kind?: string }[];
 }
 
 export function decide(input: { session_id?: string; tool_name?: string; tool_input?: Record<string, unknown> }, directory: Directory | null): string | null {
@@ -21,13 +21,14 @@ export function decide(input: { session_id?: string; tool_name?: string; tool_in
   const name = targetName(to).toLowerCase();
   const matches = localSessions().filter((s) => s.sessionId !== input.session_id && s.name.toLowerCase() === name);
   if (!matches.length) return null; // a subagent, teammate or "main"
+  const claudePeers = (directory?.peers ?? []).filter((p) => !p.kind || p.kind === 'claude');
   const allowed = new Set([
     ...(directory?.agents ?? []).map((a) => a.sessionId).filter(Boolean),
-    ...(directory?.peers ?? []).map((p) => p.sessionId),
+    ...claudePeers.map((p) => p.sessionId),
   ]);
   // Every session answering to that name must be allowed, so a same-named outsider cannot receive it.
   if (directory && matches.every((s) => allowed.has(s.sessionId))) return null;
-  const reachable = [...(directory?.agents ?? []).map((a) => a.name), ...(directory?.peers ?? []).map((p) => p.name)];
+  const reachable = [...(directory?.agents ?? []).map((a) => a.name), ...claudePeers.map((p) => p.name)];
   return (
     `"${targetName(to)}" is a Claude session outside this Discord server, and this agent may only message ` +
     `its own subagents and the agents of its server${reachable.length ? ` (${reachable.join(', ')})` : ''}. ` +

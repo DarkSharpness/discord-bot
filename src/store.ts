@@ -91,19 +91,30 @@ export interface TrackedMessage {
   read: boolean;
 }
 
-/** A local Claude session (outside Discord) that agents of one server may message natively. */
+/** A local non-relay session (outside Discord) that agents of one server may message natively. */
 export interface AllowedPeer {
   sessionId: string;
+  /** 'claude' (default for older entries) or 'agy'. */
+  kind?: 'claude' | 'agy';
   /** Name and directory when it was allowed, for display. */
   name: string;
   cwd: string;
   addedAt: number;
 }
 
+/** A relay agent in another Discord server allowed for MCP list_agents / send_message (one-way: guildId -> agentId). */
+export interface AllowedServerPeer {
+  agentId: string;
+  guildId: string;
+  addedAt: number;
+}
+
 export interface State {
   rooms: Record<string, RoomRecord>;
-  /** Per server (guild id): local sessions allowed with /peers allow. */
+  /** Per server (guild id): local non-relay sessions allowed with /peers allow (native tools only). */
   peers: Record<string, AllowedPeer[]>;
+  /** Per server (guild id): cross-server relay agents allowed with /peers allow (MCP only). */
+  serverPeers?: Record<string, AllowedServerPeer[]>;
 }
 
 /** Bring state written by older versions up to date. */
@@ -133,7 +144,7 @@ function migrate(state: State): State {
 
 /** JSON file with atomic, serialized writes. Callers mutate `data` then call `save()`. */
 export class Store {
-  data: State = { rooms: {}, peers: {} };
+  data: State = { rooms: {}, peers: {}, serverPeers: {} };
   private pending: Promise<void> = Promise.resolve();
   private readonly file: string;
 
@@ -146,6 +157,7 @@ export class Store {
       const data = JSON.parse(await readFile(this.file, 'utf8')) as State;
       data.rooms ??= {};
       data.peers ??= {};
+      data.serverPeers ??= {};
       this.data = migrate(data);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;

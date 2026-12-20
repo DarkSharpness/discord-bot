@@ -2,6 +2,26 @@ import { createHash } from 'node:crypto';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+/** Record subagent conversation IDs for this agent so agy-guard allows parent -> subagent native send_message. */
+export function recordAgyChild(event: Record<string, unknown>, stateDir: string | undefined): void {
+  if (!stateDir) return;
+  const conversationId = typeof event.conversationId === 'string' ? event.conversationId : '';
+  const rootId = typeof event.rootConversationId === 'string' ? event.rootConversationId : '';
+  if (!conversationId || !rootId || conversationId === rootId) return;
+  const file = join(stateDir, 'children.json');
+  let list: string[] = [];
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    if (Array.isArray(parsed)) list = parsed.map(String);
+  } catch {}
+  if (list.includes(conversationId)) return;
+  list.push(conversationId);
+  if (list.length > 500) list = list.slice(-500);
+  const tmp = `${file}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(list)}\n`, { mode: 0o600 });
+  renameSync(tmp, file);
+}
+
 /**
  * For agy's PreInvocation hook: inject `<stateDir>/instructions.txt` as a
  * SYSTEM_MESSAGE step once per (conversationId, instructions hash), ignoring
