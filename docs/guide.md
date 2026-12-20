@@ -1,6 +1,6 @@
 # 使用说明
 
-这个 bot 把本机上的 Claude 和 Codex 接到 Discord：每个 agent 住在一个 Discord 子区里，你在子区里 @bot 和它对话，它在本机的 tmux 里干活。在 Discord 里输入 `/help` 可以随时看简版说明。
+这个 bot 把本机上的 Claude、Codex 和 Antigravity (`agy`) 接到 Discord：每个 agent 住在一个 Discord 子区里（带各自类型头像），你在子区里 @bot（或开启 `/listen`）和它对话，它在本机的 tmux 里干活。在 Discord 里输入 `/help` 可以随时看简版说明。
 
 ## 1. 开一个 agent
 
@@ -33,7 +33,7 @@
 它忙的时候你发的消息不会打断它，和在 Claude Code 里边看边打字一样：它会在下一个步骤间隙读到。
 
 ### 工具调用
-两段回复之间连续的工具调用合并成一行，和 Claude app 一样：进行中显示最新一步（Claude 写了说明就显示说明）和步数，结束后显示汇总，例如 `🔧 3 commands, read 2 files, 1 edit — Check the output`。点 **Show N steps** 看每一步的完整命令或路径（只有你看得到）。Claude 和 Codex 显示方式相同；Codex 不写说明，所以只有工具和参数。配置里的 `showTools` 可以改成 `full`（每次调用一行）或 `off`（不显示）。
+两段回复之间连续的工具调用合并成一行，和 Claude app 一样：进行中显示最新一步（Claude / agy 写了说明就显示说明）和步数，结束后显示汇总，例如 `🔧 3 commands, read 2 files, 1 edit — Check the output`。点 **Show N steps** 会在单条仅你可见的消息里打开两级可翻页视图（第一级为带路径缩短的一行摘要目录，点 **🔍 View details** 切换到第二级完整命令与参数，顶部附 **↩ Back to message** 跳回原消息）。配置里的 `showTools` 也可以改成 `full`（每次调用一行）或 `off`（不显示）。
 
 ### 撤回
 
@@ -57,11 +57,9 @@ Discord 的指令是直接输 `/` 选；发给 Claude 的斜杠指令写在 @bot
 - `/ask 问题`：由一个 **fork**（当前对话的副本）回答。它**不会被打断**，这次问答也**不会进入它的上下文**，所以它正在干活时也可以问。fork 是**只读**的：能读文件、搜代码、看 git 历史、查网页来核实，但不能改文件或执行有副作用的命令。加 `private:true` 只有你看得到。
   - fork 看得到到目前为止写下的对话，但看不到它此刻正在做的那一步。
 - 答案下面的 **🔀 Continue in a thread**：以这次问答为起点开一个新子区，继续追问。
-- `/fork [name] [prompt]`：带着当前对话的全部上下文分出一个新 agent。
+- `/fork [name] [prompt] [channel]`：带着当前对话的全部上下文分出一个新 agent，自动继承源会话的 `model`、`mode` 和 `/listen` 状态。可选指定 `channel` 将新子区开在本服其他文字频道（仅 owner 可跨服 fork 到其他服务器的频道）；新旧子区互相带跳转链接。
 
-fork 出来的就是普通 agent：有自己的子区，能聊、能 `/rename`、能 `/close`；原来的 agent 不受任何影响。Discord 的子区不能嵌套，所以新子区和原来的并列，两边互相有链接。
-
-Claude 和 Codex agent 都支持 `/ask` 和 `/fork`。
+Claude、Codex 和 agy agent 均支持 `/ask` 和 `/fork`。
 
 ### 从某一轮分叉或回退（Claude 和 Codex）
 
@@ -76,7 +74,7 @@ Claude 和 Codex agent 都支持 `/ask` 和 `/fork`。
 
 ### Codex agent
 
-- 新建：`/new dir:… agent:codex`。先选 `agent:codex`，`model` 的自动补全就会列出 Codex 的“模型 · 推理强度”组合（例如 `gpt-6.3-astra · high`，和 Codex 自己的 /model 一样），输入几个字可以筛选；只写模型名就用配置里的默认强度。不填 `mode` 就用本机 Codex 配置里的审批策略。
+- 新建：`/new dir:… agent:codex`。先选 `agent:codex`，`model` 的自动补全就会列出 Codex 的“模型 · 推理强度”组合（例如 `gpt-6.3-astra · high`，和 Codex 自己的 /model 一样），输入几个字可以筛选；只写模型名就用配置里的默认强度。默认带 `--dangerously-bypass-approvals-and-sandbox`（`mode:bypass`），也可以显式指定其他审批模式。
 - 它忙的时候你发的消息，会在当前这次工具调用结束后并入这一轮（Codex 的 steer），显示 ⏳ → 👀 → ✅。Codex 没法收回已经发出的消息，所以没有 ↩️，删掉消息也不会撤回。
 - `/context` 只有总量（Codex 不提供分类明细），另外附上 Codex 账号 5 小时和 7 天的用量额度。
 
@@ -84,9 +82,9 @@ Claude 和 Codex agent 都支持 `/ask` 和 `/fork`。
 
 - 新建：`/new dir:… agent:agy`。`model` 的自动补全列出 agy 的模型（例如 `gemini-4-neon-high`）。默认带 `--dangerously-skip-permissions` 运行（`mode:bypass`），因为 relay 不转发 agy 的权限确认；也可以选 agy 自己的 `auto`、`accept-edits`、`plan`。
 - 它忙的时候你发的消息会排队，等这一轮做完再处理（agy 的另一种模式会直接打断它，所以不用）。不能撤回。
-- 第一次开 agy agent 时，relay 会在 agy 的全局配置里登记一个名为 `discord-relay` 的 hook 和 MCP 服务器；你自己开的 agy 不受影响（hook 立刻退出，MCP 不提供工具）。
-- `/context` 和 Claude 一样有进度条：已用量来自 agy 自己的 `/usage`（不调用模型，不打断它），分母是这个模型的自动压缩阈值（和 agy 界面的 /context 一样，例如 Gemini 4 是 512k），用户消息、agent 回复、工具调用的分配是按会话记录的字数估算的（agy 界面里的 /context 也是估算）。
-- 暂不支持：`/ask`、`/fork`、右键的 Fork from here / Rewind to here。
+- 第一次开 agy agent 时，relay 会在 agy 的全局配置里登记一个名为 `discord-relay` 的 hook（含 `PreInvocation` 系统消息注入与 `PreToolUse` 原生 `send_message` 护栏）和 MCP 服务器；你自己开的 agy 不受影响（hook 立刻退出，MCP 不提供工具）。
+- `/context` 和 Claude 一样有进度条：已用量来自 agy 自己的 `/usage`（失败时退回 transcript 最新步数），分母是该模型的自动压缩阈值（如 Gemini 4 为 512k），各分类占比按字数估算。
+- 支持 `/ask`（只读 `plan` 模式 fork）和 `/fork`（通过 `agy acp` `session/fork`，原会话运行中也可安全 fork）；暂不支持右键的 Fork from here / Rewind to here。
 
 ## 4. 多 agent 协作
 
@@ -100,7 +98,7 @@ Claude 和 Codex agent 都支持 `/ask` 和 `/fork`。
   - 只有人在这一轮里明确要求时它才能这么做；由别的 agent 的消息触发的那一轮会被拒绝。
   - relay 不会自动归档它，只有人 `/close` 才会。每个服务器同时最多 12 个运行中的 agent。
 - **停止**：它可以停掉自己开的 agent，或在活干完后停掉自己。子区保留，`/restart` 可以恢复。
-- **subagent**：它自己派出的 subagent 由它自己调度，在 Discord 里只占活动消息的一行。
+- **subagent**：Claude、Codex 和 agy 派出的 subagent 启动与结束都会在子区留一行提示（结束行带 **Show N steps** 按钮）；随时执行 `/subagents` 可私密查看所有运行中与近期完成的 subagent 状态、耗时和步数并实时刷新。
 
 ## 5. 看文件
 
@@ -116,6 +114,8 @@ Claude 和 Codex agent 都支持 `/ask` 和 `/fork`。
 | 指令 | 作用 |
 | --- | --- |
 | `/status` | 这个服务器里所有 agent 的状态 |
+| `/subagents` | 私密查看当前子区 agent 运行中与近期完成的 subagent 进度，带刷新和步骤查看按钮 |
+| `/prefs [listen]` | 查看或设置个人默认偏好（如你新建 agent 时默认开启 `/listen`；fork 始终继承源会话设置） |
 | `/context` | 它的上下文用了多少：一条进度条（🟦 系统 🟩 对话 🟧 自动压缩预留 ⬜ 空闲）加分类明细。和 Claude 的 `/context` 相同，在副本上算，不打断它。末尾附上**账号**的用量额度（5 小时、7 天、按模型的周额度，所有 agent 共用） |
 | `/screen` | 看它的终端画面（只有你看得到）。终端弹出菜单时有选项按钮，所有人都能点；方向键、回车、Esc 按钮仅 owner |
 | `/keys` | 往终端里发按键，例如 `Down Enter`。仅 owner |
@@ -134,12 +134,11 @@ Claude 和 Codex agent 都支持 `/ask` 和 `/fork`。
 - **其他允许的人**（`allowedUsers`，以及 `allowedGuilds` 里服务器的所有成员）：日常使用。开 agent 只能在工作区（workspaceRoots）下面，`dir` 补全也只列那里；只能 `/kill`、`/close` 自己开的 agent。已有 agent 不论在哪个目录，都可以和它对话。
 - 工作区以外的本地路径只有 owner 看得到：`/file` 和它的补全只覆盖工作区（以及工作区里的 agent 目录），`/status` 和子区里的启动提示把工作区外的目录显示成 *(outside the workspace)*，tmux 名和会话 ID 也只给 owner 看。
 
-只有 owner 能用 `/peers`。
+只有 owner 能用 `/peers`，清晰区分**跨服 relay agent（仅走 Relay MCP）**与**本机非 relay 会话（仅走原生工具）**：
 
-Claude 自带的 SendMessage 能联系本机所有的 Claude 会话。relay 给每个 agent 装了一个守卫：只放行它自己的 subagent 和本服务器的 agent，其他目标会被拦下，子区里显示 🚫 和原因。
-
-- `/peers list`：这个服务器放行了哪些本机会话。
-- `/peers allow session`：放行一个本机会话，按会话 id 精确匹配；自动补全会列出正在运行的会话。
-- `/peers revoke session`：撤销。
-
-放行的会话本身不受守卫约束，它可以把消息再转给别的服务器的 agent。只放行你清楚用途的会话。会话 `/clear` 之后 id 会变，需要重新放行。
+- **原生消息护栏**：relay 同时给 Claude 的原生 `SendMessage` 和 agy 的原生 `send_message` 装了 `PreToolUse` 守卫，默认只放行自己的 subagent、同服务器 agent，以及白名单里的本机非 relay 会话。
+- `/peers list`：分别列出本服已放行的跨服 relay agent（标明单向 `→` / 双向 `↔`）与本机非 relay 会话（Claude / agy）。
+- `/peers allow session [bidirectional]`：
+  - 选择 `[server]` 跨服 relay agent：仅放行 Relay MCP 的 `list_agents` / `send_message`（以 `<服务器名>/<agent名>` 标识，原生工具绝不放行）；默认单向 `→`，`bidirectional:true` 开启双向 `↔`；
+  - 选择 `[local claude]` / `[local agy]`（或直接贴本机 agy UUID）：单向放行对应原生工具。
+- `/peers revoke session [bidirectional]`：撤销放行。

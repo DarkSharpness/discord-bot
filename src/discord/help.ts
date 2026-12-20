@@ -15,61 +15,59 @@ const LABELS: Record<HelpTopic, string> = {
 
 const PAGES: Record<HelpTopic, (root: string) => string> = {
   start: (root) => `**快速上手**
-1. 在频道里执行 \`/new dir:${root}/项目名\`：开一个子区，里面住着一个 Claude。目录必须在 \`${root}\` 下（不存在会自动创建）；其他目录只有 owner 能用。可选 \`name\`、\`model\`、\`mode\`、\`prompt\`。
-2. 在那个子区里 **@bot + 内容** 就是和它说话；回复 relay 发的消息也算。不 @ 的消息它看不到。
-3. 你的消息上的表情：
- ⏳ 它在忙，消息在排队，还没读到
- 👀 已经读到，正在处理
- ✅ 这一轮回复完了
-4. **撤回**：排队中的消息旁边会有 ⏳ 和 ↩️，点一下 ↩️（或者删掉消息）就从队列里撤回；已经 👀 了就当作已发送。别的 agent 发来、被限流挡在收件箱里的 📨 也可以点 ↩️ 撤回。
-5. 附件（图片、文件）会存到本地交给它。它回复里的图片和长文会自动上传、分段。
-6. 发给 Claude 本身的指令写在 @bot 之后，例如 \`@bot /compact\`、\`@bot /clear\`（清空上下文，子区里会画一条分隔线）。\`/resume\` 会被拦截：Discord 里不能接本机的其他会话。
-7. 它需要你确认权限时，会贴出终端画面和选项按钮，点按钮即可。`,
+1. 在频道里执行 \`/new dir:${root}/项目名\`：开一个子区，里面住着一个 agent（支持 \`claude\` / \`codex\` / \`agy\`，自带各自头像）。目录必须在 \`${root}\` 下（不存在会自动创建）；其他目录只有 owner 能用。可选 \`agent\`、\`name\`、\`model\`、\`mode\`、\`prompt\`。
+2. 在子区里 **@bot + 内容** 就是和它说话；回复 relay 发的消息也算。想省掉每次 @，可用 \`/listen on:True\` 或在 \`/prefs listen:True\` 设为个人默认。
+3. 你的消息上的表情：⏳ 排队中 · 👀 已读到处理中 · ✅ 本轮回复完成
+4. **撤回**：Claude 排队中的消息旁边会有 ⏳ 和 ↩️，点 ↩️（或删消息）即可撤回；已经 👀 就当作已发送。被限流挡在收件箱里的 📨 也可点 ↩️ 撤回。
+5. **工具调用**：连续工具调用折叠成一行；点 **Show N steps** 打开单条私密卡片（一级 Summary 简览 → 二级 Details 完整参数，支持翻页与 \`↩ Back to message\`）。
+6. 附件（图片、文件）会存到本地交给它；它回复里的图片和长文会自动上传、分段。
+7. 发给 agent 本身的指令写在 @bot 之后，例如 \`@bot /compact\`、\`@bot /clear\`（清空上下文并画分隔线）。\`/resume\` 会被拦截。
+8. 需要确认权限时，会贴出终端画面和选项按钮，点按钮即可。`,
 
   collab: () => `**多 agent 协作**
-每个子区一个 agent，子区就是它的完整上下文。同一个服务器里的 agent 可以互相联系，**不会跨服务器**。
-• 让它联系别人：直接说"用 send_message 告诉 reviewer …"。它用 \`list_agents\` 看有谁。
- 📤 = 它发出去的消息，📨 = 别人发来的（显示在两边子区里）。
- 发来的消息立即送进去，对方在忙就在下一步读到，不会打断（⏳ → 👀 → ✅），和 Claude 原生 SendMessage 一样。每个子区 30 分钟内最多送进 6 条，超出的排队，窗口有空位自动继续；你说一句话会立刻放行。
-• 让它**新开一个平级 agent**：说"开一个叫 reviewer 的 agent，目录 …，让它 …"。新 agent 有自己的子区，你可以进去直接和它聊。只有人在这一轮明确要求时它才能这么做。
-• 它也能停掉自己开的 agent，或者干完活停掉自己；子区保留，\`/restart\` 可恢复。
-• 它自己的 subagent 只在活动消息里占一行，由它自己调度。`,
+每个子区一个 agent，子区就是它的完整上下文。默认**按 Discord 服务器严格隔离**，仅同服 agent 可互通（跨服需 owner 用 \`/peers allow\` 显式授权）。
+• 让它联系别人：直接说“用 send_message 告诉 reviewer …”。它用 \`list_agents\` 看可达对象。
+  - 📤 = 它发出去的消息，📨 = 别人发来的（两边子区可见）。
+  - 发来的消息立即送进去，对方在忙就在下一步读到，不会打断（⏳ → 👀 → ✅）。触发滑动窗口限流时会排队等待，你说一句话立刻放行。
+• 让它**新开平级 agent**：说“开一个叫 reviewer 的 agent，目录 …，让它 …”。仅在人在这一轮明确要求时允许；它也能停掉自己开的 agent 或干完活停掉自己。
+• **subagent 进度**：Claude / Codex / agy 的 subagent 启动和结束都会在子区留一行提示（带 \`Show N steps\`）；随时执行 \`/subagents\` 可私密查看所有运行中/近期 subagent 的实时进度并刷新。`,
 
   side: () => `**临时提问 / fork**
-• \`/ask 问题\`：由一个只读的 fork 回答（能查文件，不能改），**不打断**它、也**不进它的上下文**，它正在干活时也能问。加 \`private:true\` 只有你看得到。
- fork 能看到到目前为止写下的对话，但看不到它此刻正在做的那一步。
+• \`/ask 问题\`：由一个只读的 fork 回答，**不打断**主会话、也**不进主上下文**，干活时也能问。加 \`private:true\` 仅自己可见。Claude、Codex、agy 均支持。
 • 答案下面的 **🔀 Continue in a thread**：以这次问答为起点开一个新子区继续聊。
-• \`/fork [name] [prompt]\`：带着当前对话的全部上下文，分出一个新 agent（新子区）。
-• 右键（手机长按）agent 某一轮的回复 → 应用：
- **🔀 Fork from here**：从那一轮结束的地方分出新子区，原子区不变。
- **⏪ Rewind to here**：原地回退到那一轮（只回退对话，不回退文件），之后 relay 发的消息会折叠。只有这个 agent 从没被 fork 过时可用，否则请用 Fork from here。Claude 和 Codex 都支持。
-fork 出来的就是普通 agent：能聊、能 \`/rename\`、能 \`/close\`，原来的完全不受影响。`,
+• \`/fork [name] [prompt] [channel]\`：带着当前对话的全部上下文分出一个新 agent（继承 \`model\`、\`mode\`、\`listen\`）：
+  - 不选 \`channel\` 就在当前频道下开新子区；
+  - 选 \`channel\` 可 fork 到本服其他文字频道（仅 owner 可跨服 fork 到其他服务器的频道），新旧子区自动互链方便回看历史。
+• 右键（手机长按）agent 某一轮回复 → 应用（Claude / Codex 支持）：
+  - **🔀 Fork from here**：从那一轮结束处分出新子区，原子区不变。
+  - **⏪ Rewind to here**：原地回退对话（不改文件），仅在该 agent 从未被 fork 过时可用。`,
 
   files: () => `**看文件**
 • \`/file path\`：在 Discord 里看本机文件或目录。
- 目录 → 列表；图片 → 直接显示（SVG 会转成图片）；Markdown → 渲染；代码/文本 → 预览 + 附件。
-• 相对路径从当前子区 agent 的目录算起；可以输入时自动补全。
+  - 目录 → 列表；图片 → 直接显示（SVG 转成图片并附原文件）；Markdown → 渲染；代码/文本 → 预览 + 附件。
+• 相对路径从当前子区 agent 的目录算起，支持自动补全。
 • 加 \`private:true\` 只有你看得到。
 • 只能看工作区里的文件，relay 自己的数据目录（含 token）永远不能看。`,
 
   manage: () => `**管理 agent**
-• \`/status\`：这个服务器里所有 agent 和它们的状态。
-• \`/context\`：它的上下文用了多少、各部分占多少（和 Claude 的 /context 一样，不打断它）。
-• \`/screen\`：看它的终端画面（只有你看得到），带方向键、回车、Esc 按钮。
-• \`/keys\` 和 \`/screen\` 的方向键等按钮：往终端里发按键，仅 owner。回答终端里弹出的菜单所有人都可以。\`/interrupt\`：打断它当前这一轮。
-• \`/kill\`、\`/close\` 只有开这个 agent 的人或 owner 能用。
-• \`/kill\`：停掉进程，对话保留；\`/restart\`：接着原来的对话重新启动。
-• \`/listen on:True\`：这个子区里不用 @ 也会把消息交给 agent。以 \`//\` 开头的话不会发给它；不带 @ 的 \`/xxx\` 也不会（给 agent 发指令请用 \`@bot /xxx\`）。只有开这个 agent 的人或 owner 能开关。
-• \`/rename name\`：改名（子区标题也会跟着改，Discord 限制每 10 分钟 2 次）。
-• \`/close\`：停掉它并归档子区。relay 不会自己归档任何 agent。
+• \`/status\`：查看当前子区或本服所有 agent 的状态。
+• \`/subagents\`：私密查看当前 agent 运行中与近期的 subagent 进度（带刷新和步骤查看）。
+• \`/context\`：查看上下文占用进度条、分类明细与账号额度（Claude / Codex / agy 均支持）。
+• \`/prefs [listen]\`：查看或设置你的个人默认偏好（如新建 agent 时默认开启 \`/listen\`）。
+• \`/listen on:True/False\`：切换当前子区免 @ 监听（\`//\` 开头不发给 agent；裸 \`/xxx\` 不发送，请用 \`@bot /xxx\`）。仅创建者或 owner 可改。
+• \`/screen\`：看终端画面（私密）与按钮；\`/keys\` 与方向键等仅 owner；\`/interrupt\` 打断当前一轮。
+• \`/kill\`（停进程保对话）、\`/restart\`（恢复会话）、\`/close\`（停并归档）：仅创建者或 owner 可用。
+• \`/rename name\`：改名（子区标题同步改，Discord 限每 10 分钟 2 次）。
 • 本机看现场：\`tmux attach -t <🚀 消息里的会话名>\`。`,
 
   owner: () => `**owner 设置**（只有 owner 能用）
-Claude 自带的 SendMessage 能联系本机所有 Claude 会话；relay 只放行它自己的 subagent 和本服务器的 agent，其他会被拦下并显示 🚫。
-• \`/peers list\`：看这个服务器放行了哪些本机会话。
-• \`/peers allow session\`：放行一个本机会话（按会话 id 精确匹配，自动补全会列出正在运行的）。
-• \`/peers revoke session\`：撤销。
-放行的会话不受守卫约束，它可以把消息再转给别的服务器的 agent，只放行你清楚用途的会话。`,
+relay 给 Claude 原生 \`SendMessage\` 和 agy 原生 \`send_message\` 都装了 \`PreToolUse\` 护栏，默认只放行自己的 subagent 和同服 agent，拦截外部目标。
+• \`/peers list\`：查看本服已放行的**跨服 relay agent（仅 MCP）**与**本地非 relay 会话（仅原生工具）**。
+• \`/peers allow session [bidirectional]\`：
+  - 选 \`[server]\` 跨服 agent：仅通过 Relay MCP 的 \`list_agents\` / \`send_message\` 互通（以 \`服务器名/agent名\` 标识），默认单向 \`→\`，\`bidirectional:true\` 开启双向 \`↔\`；
+  - 选 \`[local claude]\` / \`[local agy]\`：单向放行原生消息工具。
+• \`/peers revoke session [bidirectional]\`：撤销放行。
+• \`/fork channel:...\`：仅 owner 可选择其他服务器的文字频道跨服 fork。`,
 };
 
 export interface HelpContext {
@@ -80,20 +78,25 @@ export interface HelpContext {
   channelId: string;
 }
 
-/** The card for `topic`: status line, the page, and buttons for the other topics. */
+/** The card for `topic`: status line, the page, a compact TOC, and single-row prev/next buttons. */
 export function helpCard(topic: HelpTopic, o: HelpContext): { content: string; components: ActionRowBuilder<ButtonBuilder>[] } {
   const topics = HELP_TOPICS.filter((t) => t !== 'owner' || o.isOwner);
-  const content = `${o.status}\n\n${PAGES[topic](o.root)}\n\n-# 完整说明：<https://github.com/DarkSharpness/discord-bot/blob/main/docs/guide.md>`.slice(0, 2000);
-  const buttons = topics.map((t) =>
+  const idx = Math.max(0, topics.indexOf(topic));
+  const current = topics[idx]!;
+  const prev = topics[(idx - 1 + topics.length) % topics.length]!;
+  const next = topics[(idx + 1) % topics.length]!;
+  const toc = topics.map((t, n) => (t === current ? `**${n + 1}.${LABELS[t]}**` : `${n + 1}.${LABELS[t]}`)).join(' · ');
+  const content = `${o.status}\n\n${PAGES[current](o.root)}\n\n-# ${toc}\n-# 完整说明：<https://github.com/DarkSharpness/discord-bot/blob/main/docs/guide.md>`.slice(0, 2000);
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder().setCustomId(`relay:help:${o.channelId}:-:${prev}`).setLabel('◀ 上一页').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
-      .setCustomId(`relay:help:${o.channelId}:-:${t}`)
-      .setLabel(LABELS[t])
-      .setStyle(t === topic ? ButtonStyle.Primary : ButtonStyle.Secondary)
-      .setDisabled(t === topic),
+      .setCustomId(`relay:help:${o.channelId}:-:cur`)
+      .setLabel(`${idx + 1} / ${topics.length} · ${LABELS[current]}`)
+      .setStyle(ButtonStyle.Primary)
+      .setDisabled(true),
+    new ButtonBuilder().setCustomId(`relay:help:${o.channelId}:-:${next}`).setLabel('下一页 ▶').setStyle(ButtonStyle.Secondary),
   );
-  const rows: ActionRowBuilder<ButtonBuilder>[] = [];
-  for (let i = 0; i < buttons.length; i += 5) rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(buttons.slice(i, i + 5)));
-  return { content, components: rows };
+  return { content, components: [row] };
 }
 
 export const isHelpTopic = (s: string): s is HelpTopic => (HELP_TOPICS as readonly string[]).includes(s);

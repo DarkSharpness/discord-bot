@@ -4,11 +4,13 @@ import { HELP_TOPICS, helpCard } from '../src/discord/help.ts';
 
 const ctx = { status: '-# here', root: '/root/agent', channelId: '123', isOwner: false };
 
-test('every help page fits a Discord message and keeps the status line', () => {
+test('every help page fits a Discord message, keeps the status line, and uses a single button row', () => {
   for (const topic of HELP_TOPICS) {
     const card = helpCard(topic, { ...ctx, isOwner: true });
     assert.ok(card.content.length <= 2000, topic);
     assert.ok(card.content.startsWith('-# here'));
+    assert.equal(card.components.length, 1);
+    assert.equal(card.components[0]!.components.length, 3);
   }
 });
 
