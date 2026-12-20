@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { run } from './process.ts';
 import { summarizeTool, toolDetail } from './tools.ts';
-import type { AgentAdapter, AskRequest, ContextRequest, HookSignal, LaunchRequest, LaunchSpec, ModelChoice, TranscriptItem } from './types.ts';
+import type { AgentAdapter, AskRequest, ContextRequest, DiscoveredSubagent, HookSignal, LaunchRequest, LaunchSpec, ModelChoice, TranscriptItem } from './types.ts';
 
 type Json = Record<string, any>;
 
@@ -119,7 +119,7 @@ export const claude: AgentAdapter = {
   launch({ record, resume, fork, hookCommand, guardCommand, stateDir, instructions, mcp }: LaunchRequest): LaunchSpec {
     const hook = [{ hooks: [{ type: 'command', command: hookCommand, timeout: 10 }] }];
     const guard = [{ matcher: 'SendMessage', hooks: [{ type: 'command', command: guardCommand, timeout: 10 }] }];
-    const settings = { hooks: { SessionStart: hook, UserPromptSubmit: hook, Stop: hook, Notification: hook, PreToolUse: guard } };
+    const settings = { hooks: { SessionStart: hook, UserPromptSubmit: hook, Stop: hook, Notification: hook, SubagentStart: hook, SubagentStop: hook, PreToolUse: guard } };
     const settingsFile = join(stateDir, 'claude-settings.json');
     const mcpFile = join(stateDir, 'claude-mcp.json');
     const mcpConfig = { mcpServers: { [mcp.name]: { type: 'stdio', command: mcp.command, args: mcp.args, env: mcp.env } } };
@@ -154,6 +154,14 @@ export const claude: AgentAdapter = {
         return { type: 'turn-start' };
       case 'Stop':
         return { type: 'turn-end' };
+      case 'SubagentStart':
+        return typeof p.agent_id === 'string'
+          ? { type: 'subagent-start', id: p.agent_id, label: typeof p.agent_type === 'string' ? p.agent_type : undefined, transcript: typeof p.agent_transcript_path === 'string' ? p.agent_transcript_path : undefined }
+          : null;
+      case 'SubagentStop':
+        return typeof p.agent_id === 'string'
+          ? { type: 'subagent-end', id: p.agent_id, label: typeof p.agent_type === 'string' ? p.agent_type : undefined, transcript: typeof p.agent_transcript_path === 'string' ? p.agent_transcript_path : undefined }
+          : null;
       case 'Notification':
         return ATTENTION.has(p.notification_type) ? { type: 'attention', message: p.message ?? 'Claude needs your input' } : null;
       default:
@@ -217,6 +225,38 @@ export const claude: AgentAdapter = {
       }
     }
     return items;
+  },
+
+  parseSubagentTranscript(record): TranscriptItem[] {
+    const o = record as Json;
+    if (!o) return [];
+    const items = claude.parseTranscript({ ...o, isSidechain: false });
+    if (o.type === 'assistant' && o.message?.stop_reason === 'end_turn' && !items.some((i) => i.type === 'tool')) {
+      items.push({ type: 'turn-end' });
+    }
+    return items;
+  },
+
+  async discoverSubagents(record): Promise<DiscoveredSubagent[]> {
+    if (!record.transcript || !record.sessionId) return [];
+    const dir = join(dirname(record.transcript), record.sessionId, 'subagents');
+    const names = await readdir(dir).catch(() => [] as string[]);
+    const found: DiscoveredSubagent[] = [];
+    for (const name of names) {
+      const m = name.match(/^agent-(.+)\.jsonl$/);
+      if (!m) continue;
+      const id = m[1]!;
+      const transcript = join(dir, name);
+      const st = await stat(transcript).catch(() => null);
+      if (!st) continue;
+      let label: string | undefined;
+      try {
+        const meta = JSON.parse(await readFile(join(dir, `agent-${id}.meta.json`), 'utf8')) as Json;
+        label = [meta.agentType, meta.description].filter((x) => typeof x === 'string' && x.trim()).join(' · ') || undefined;
+      } catch {}
+      found.push({ id, label, transcript, startedAt: st.birthtimeMs || st.ctimeMs });
+    }
+    return found;
   },
 
   async models(): Promise<ModelChoice[]> {

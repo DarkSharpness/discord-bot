@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { run } from './process.ts';
 import { summarizeTool, toolDetail } from './tools.ts';
 import { withAppServer } from './codex-app-server.ts';
-import type { AgentAdapter, AskRequest, ContextRequest, LaunchRequest, LaunchSpec, ModelChoice, TranscriptItem } from './types.ts';
+import type { AgentAdapter, AskRequest, ContextRequest, DiscoveredSubagent, LaunchRequest, LaunchSpec, ModelChoice, TranscriptItem } from './types.ts';
 
 type Json = Record<string, any>;
 
@@ -234,6 +234,28 @@ export const codex: AgentAdapter = {
       (record.sessionId && candidates.find((c) => c.id === record.sessionId)) ||
       candidates.filter((c) => c.started >= record.launchedAt - 5000).sort((a, b) => a.started - b.started)[0];
     return match ? { sessionId: match.id, transcript: match.file } : null;
+  },
+
+  async discoverSubagents(record): Promise<DiscoveredSubagent[]> {
+    if (!record.sessionId) return [];
+    const days = new Set([new Date(record.launchedAt), new Date()].map((d) => d.toISOString().slice(0, 10).replaceAll('-', '/')));
+    const found: DiscoveredSubagent[] = [];
+    for (const day of days) {
+      const dir = join(sessionsRoot(), day);
+      for (const name of await readdir(dir).catch(() => [] as string[])) {
+        if (!name.endsWith('.jsonl')) continue;
+        const transcript = join(dir, name);
+        const st = await stat(transcript).catch(() => null);
+        if (!st || st.mtimeMs < record.launchedAt - 2000) continue;
+        const meta = await firstRecord(transcript);
+        const p = meta?.payload;
+        const spawn = p?.source?.subagent?.thread_spawn;
+        if (meta?.type !== 'session_meta' || spawn?.parent_thread_id !== record.sessionId || typeof p?.id !== 'string') continue;
+        const label = [p.agent_role, p.agent_nickname].filter((x) => typeof x === 'string' && x.trim()).join(' · ') || undefined;
+        found.push({ id: p.id, label, transcript, startedAt: Date.parse(p.timestamp ?? '') || st.birthtimeMs || st.mtimeMs });
+      }
+    }
+    return found;
   },
 
   /** Models from the CLI's own cache of the server's model list, as shown in its picker. */

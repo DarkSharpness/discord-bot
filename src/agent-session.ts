@@ -4,11 +4,25 @@ import { fileURLToPath } from 'node:url';
 import type { AgentAdapter } from './agents/index.ts';
 import type { HookSignal, TranscriptItem } from './agents/types.ts';
 import type { AgentLaunchConfig } from './config.ts';
+import type { Step } from './format/activity.ts';
 import { fileSize, readJsonl } from './jsonl.ts';
 import { findMenu, type MenuOption } from './screen.ts';
 import type { ControlEntry, ControlReply, OutboxEntry } from './mcp/server.ts';
 import type { AgentRecord } from './store.ts';
 import * as tmux from './tmux.ts';
+
+export interface SubagentState {
+  id: string;
+  /** Alphanumeric id compatible with Room.activitySteps / Show N steps buttons. */
+  activityId: string;
+  label: string;
+  transcript?: string;
+  offset: number;
+  status: 'running' | 'done';
+  startedAt: number;
+  endedAt?: number;
+  steps: Step[];
+}
 
 /** Where an agent's output goes. Implemented by the Discord room. */
 export interface AgentSink {
@@ -34,6 +48,8 @@ export interface AgentSink {
   /** `blocked` is the reason when the send was refused (e.g. by the guard hook). */
   nativeSent(to: string, text: string, blocked?: string): Promise<void>;
   nativeReceived(from: string, text: string): Promise<void>;
+  subagentStarted(sub: SubagentState): Promise<void>;
+  subagentEnded(sub: SubagentState): Promise<void>;
 }
 
 export interface SessionContext {
@@ -81,6 +97,9 @@ export class AgentSession {
   private ticking = false;
   private lastAliveCheck = 0;
   private lastDiscover = 0;
+  private lastSubagentScan = 0;
+  private subagentsSeeded = false;
+  readonly subagents = new Map<string, SubagentState>();
   private lastMenuCheck = 0;
   private reportedMenu: string | null = null;
   /** The latest fork / rewind point in the transcript: where a turn that just ended can be returned to. */
@@ -483,6 +502,7 @@ export class AgentSession {
       await this.pollEvents();
       await this.pollOutbox();
       await this.discover();
+      await this.pollSubagents();
       if (this.record.transcript !== before) await this.pollTranscript();
       this.finishTurn();
       await this.watchScreen();
@@ -547,6 +567,98 @@ export class AgentSession {
         if (age > 120_000) return; // stale, from before a relay restart
         await sleep(400); // let the dialog finish drawing
         return this.reportAttention(signal.message);
+      case 'subagent-start':
+        if (age > 120_000) return;
+        await this.onSubagentStart(signal.id, signal.label, signal.transcript, true);
+        return;
+      case 'subagent-end':
+        if (age > 120_000) return;
+        return this.onSubagentEnd(signal.id, signal.label, signal.transcript);
+    }
+  }
+
+  private async onSubagentStart(id: string, label: string | undefined, transcript: string | undefined, announce: boolean, startedAt = Date.now()): Promise<SubagentState> {
+    let sub = this.subagents.get(id);
+    if (sub) {
+      if (label && sub.label.startsWith('subagent ')) sub.label = label;
+      if (transcript && !sub.transcript) sub.transcript = transcript;
+      return sub;
+    }
+    sub = {
+      id,
+      activityId: `sub${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+      label: label?.trim() || `subagent ${id.slice(0, 8)}`,
+      transcript,
+      offset: 0,
+      status: 'running',
+      startedAt,
+      steps: [],
+    };
+    this.subagents.set(id, sub);
+    if (this.subagents.size > 30) {
+      const oldest = [...this.subagents.values()].find((s) => s.status === 'done');
+      if (oldest) this.subagents.delete(oldest.id);
+    }
+    if (announce) await this.sink.subagentStarted(sub);
+    return sub;
+  }
+
+  private async onSubagentEnd(id: string, label?: string, transcript?: string): Promise<void> {
+    let sub = this.subagents.get(id);
+    if (!sub) sub = await this.onSubagentStart(id, label, transcript, false);
+    if (transcript && !sub.transcript) sub.transcript = transcript;
+    if (label && sub.label.startsWith('subagent ')) sub.label = label;
+    await this.readSubagentTranscript(sub);
+    if (sub.status === 'done') return;
+    sub.status = 'done';
+    sub.endedAt = Date.now();
+    await this.sink.subagentEnded(sub);
+  }
+
+  private async readSubagentTranscript(sub: SubagentState): Promise<boolean> {
+    if (!sub.transcript) return false;
+    const { records, offset } = await readJsonl(sub.transcript, sub.offset);
+    if (offset === sub.offset) return false;
+    const parse = this.adapter.parseSubagentTranscript ?? this.adapter.parseTranscript;
+    let sawEnd = false;
+    for (const rec of records) {
+      for (const item of parse(rec)) {
+        if (item.type === 'tool') sub.steps.push({ summary: item.summary, detail: item.detail, description: item.description });
+        else if (item.type === 'turn-end') sawEnd = true;
+      }
+    }
+    sub.offset = offset;
+    return sawEnd;
+  }
+
+  private async pollSubagents(): Promise<void> {
+    if (this.adapter.discoverSubagents && Date.now() - this.lastSubagentScan >= 2500) {
+      this.lastSubagentScan = Date.now();
+      const discovered = await this.adapter.discoverSubagents(this.record).catch(() => []);
+      const announce = this.subagentsSeeded;
+      this.subagentsSeeded = true;
+      for (const d of discovered) {
+        if (d.startedAt < this.record.launchedAt - 2000) continue;
+        const existed = this.subagents.has(d.id);
+        const sub = await this.onSubagentStart(d.id, d.label, d.transcript, announce && !existed, d.startedAt);
+        if (!announce && !existed) {
+          // Seed existing subagents quietly on relay restart so /subagents shows them without re-announcing.
+          const ended = await this.readSubagentTranscript(sub);
+          if (ended) {
+            sub.status = 'done';
+            sub.endedAt = Date.now();
+          }
+        }
+      }
+    }
+    for (const sub of this.subagents.values()) {
+      if (sub.status !== 'running' || !sub.transcript) continue;
+      const sawEnd = await this.readSubagentTranscript(sub);
+      if (sawEnd && this.adapter.kind !== 'agy') {
+        sub.status = 'done';
+        sub.endedAt = Date.now();
+        await this.sink.subagentEnded(sub);
+      }
     }
   }
 

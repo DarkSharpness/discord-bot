@@ -18,6 +18,7 @@ export function commandDefinitions(kinds: string[]) {
       .addStringOption((o) => o.setName('model').setDescription('Model (alias or full name)').setAutocomplete(true))
       .addStringOption((o) => o.setName('mode').setDescription('Permission / approval mode').setAutocomplete(true)),
     new SlashCommandBuilder().setName('status').setDescription("This thread's agent, or every agent in the server"),
+    new SlashCommandBuilder().setName('subagents').setDescription("View running and recent subagents for this thread's agent (only you see it)"),
     new SlashCommandBuilder().setName('screen').setDescription("Show the agent's terminal with control buttons"),
     new SlashCommandBuilder()
       .setName('keys')

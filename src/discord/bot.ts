@@ -38,7 +38,7 @@ import { commandDefinitions, FORK_HERE, REWIND_HERE } from './commands.ts';
 import { completePath, viewPath, withinRoots } from './files.ts';
 import { buttonId, CONTROL_KEYS, parseButtonId, terminalPanel } from './panels.ts';
 import { renderReply } from '../format/render.ts';
-import { paginateActivity } from '../format/activity.ts';
+import { countSteps, paginateActivity, stepLabel } from '../format/activity.ts';
 import { parseContext, renderContext } from '../format/context.ts';
 import { helpCard, isHelpTopic, type HelpTopic } from './help.ts';
 import { Poster } from './poster.ts';
@@ -377,6 +377,10 @@ export class Relay {
         return this.cmdNew(i, opt);
       case 'status':
         return void (await i.reply({ content: await this.status(i.channelId, i.guildId, i.user.id), flags: EPHEMERAL }));
+      case 'subagents': {
+        const room = this.roomFor(i);
+        return void (await i.reply({ ...this.renderSubagentsView(room), flags: EPHEMERAL, allowedMentions: { parse: [] } }));
+      }
       case 'screen': {
         const room = this.roomFor(i);
         const screen = await room.session.screen();
@@ -1064,6 +1068,10 @@ export class Relay {
       await i.editReply(`🔀 Continuing in <#${fork.id}>`);
       return;
     }
+    if (parsed.action === 'subagents') {
+      await i.update({ ...this.renderSubagentsView(room), allowedMentions: { parse: [] } });
+      return;
+    }
     if (parsed.action === 'tools') {
       // Two-level paginated activity view: Level 1 summary -> Level 2 full details, all in one ephemeral message.
       const [activityId = '', rawMode, rawPage] = parsed.arg.split('.');
@@ -1232,6 +1240,47 @@ export class Relay {
       if (typed && !models.some((m) => m.value === typed)) choices.push({ name: typed, value: typed });
     }
     await i.respond(choices.slice(0, 25));
+  }
+
+  /** Private /subagents dashboard: running and recent subagents with Refresh and Show N steps buttons. */
+  private renderSubagentsView(room: Room): { content: string; components: ActionRowBuilder<ButtonBuilder>[] } {
+    const all = [...room.session.subagents.values()].sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'running' ? -1 : 1;
+      return b.startedAt - a.startedAt;
+    });
+    const shown = all.slice(0, 10);
+    const fmtDur = (ms: number) => {
+      const s = Math.max(1, Math.round(ms / 1000));
+      return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+    };
+    const lines = shown.map((sub, idx) => {
+      const dur = fmtDur((sub.endedAt ?? Date.now()) - sub.startedAt);
+      if (sub.status === 'running') {
+        const last = sub.steps.at(-1);
+        const cur = last ? ` · ${stepLabel(last)}` : '';
+        return `${idx + 1}. 🟢 **${sub.label}** · running (${dur}) · ${sub.steps.length} steps${cur}`;
+      }
+      const summary = sub.steps.length ? countSteps(sub.steps) : '0 steps';
+      return `${idx + 1}. ✅ **${sub.label}** · done (${dur}) · ${summary}`;
+    });
+    const running = all.filter((s) => s.status === 'running').length;
+    const header = all.length
+      ? `**Subagents of ${room.name}** (${running} running, ${all.length - running} done)`
+      : `**Subagents of ${room.name}**\nNo subagents recorded in this session yet.`;
+    const content = lines.length ? `${header}\n${lines.join('\n')}`.slice(0, 1950) : header;
+    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(buttonId('subagents', room.id, room.name, 'refresh')).setLabel('🔄 Refresh').setStyle(ButtonStyle.Secondary),
+      ...shown
+        .filter((s) => s.steps.length > 0)
+        .slice(0, 4)
+        .map((sub) =>
+          new ButtonBuilder()
+            .setCustomId(buttonId('tools', room.id, room.name, sub.activityId))
+            .setLabel(`${sub.label.slice(0, 22)} (${sub.steps.length})`)
+            .setStyle(ButtonStyle.Primary),
+        ),
+    );
+    return { content, components: [row] };
   }
 
   /** Directory completion: recent agent dirs and roots, then path-prefix completion. */

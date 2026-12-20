@@ -62,6 +62,18 @@ test('claude hook payloads', () => {
   });
   assert.equal(claude.parseHook({ hook_event_name: 'Notification', notification_type: 'idle_prompt' }), null);
   assert.deepEqual(claude.parseHook({ hook_event_name: 'Stop' }), { type: 'turn-end' });
+  assert.deepEqual(claude.parseHook({ hook_event_name: 'SubagentStart', agent_id: 'a1', agent_type: 'Explore', agent_transcript_path: '/sub.jsonl' }), {
+    type: 'subagent-start',
+    id: 'a1',
+    label: 'Explore',
+    transcript: '/sub.jsonl',
+  });
+  assert.deepEqual(claude.parseHook({ hook_event_name: 'SubagentStop', agent_id: 'a1', agent_type: 'Explore', agent_transcript_path: '/sub.jsonl' }), {
+    type: 'subagent-end',
+    id: 'a1',
+    label: 'Explore',
+    transcript: '/sub.jsonl',
+  });
 });
 
 test('claude transcript records', () => {
@@ -192,8 +204,12 @@ test('agy transcript steps, hooks and launch', async () => {
   assert.deepEqual(agy.parseHook({ ...base, hookEventName: 'PreInvocation', invocationNum: 3 }), [session]);
   assert.deepEqual(agy.parseHook({ ...base, hookEventName: 'Stop', fullyIdle: true }), [session, { type: 'turn-end' }]);
   assert.deepEqual(agy.parseHook({ ...base, rootConversationId: 'c1', hookEventName: 'Stop', fullyIdle: false }), [session, { type: 'turn-end' }]);
-  assert.equal(agy.parseHook({ conversationId: 'sub1', rootConversationId: 'c1', transcriptPath: '/sub.jsonl', hookEventName: 'PreInvocation', invocationNum: 0 }), null);
-  assert.equal(agy.parseHook({ conversationId: 'sub1', rootConversationId: 'c1', transcriptPath: '/sub.jsonl', hookEventName: 'Stop', fullyIdle: true }), null);
+  assert.deepEqual(agy.parseHook({ conversationId: 'sub1', rootConversationId: 'c1', transcriptPath: '/sub.jsonl', hookEventName: 'PreInvocation', invocationNum: 0 }), [
+    { type: 'subagent-start', id: 'sub1', transcript: '/sub.jsonl' },
+  ]);
+  assert.deepEqual(agy.parseHook({ conversationId: 'sub1', rootConversationId: 'c1', transcriptPath: '/sub.jsonl', hookEventName: 'Stop', fullyIdle: true }), [
+    { type: 'subagent-end', id: 'sub1', transcript: '/sub.jsonl' },
+  ]);
   assert.equal(agy.parseHook({}), null);
   assert.ok(!agy.noFork);
   assert.ok(agy.systemPrompt);

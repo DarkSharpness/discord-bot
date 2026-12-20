@@ -28,7 +28,16 @@ export type HookSignal =
   | { type: 'turn-start' }
   | { type: 'turn-end' }
   /** The agent is blocked on the user (permission dialog, question, ...). */
-  | { type: 'attention'; message: string };
+  | { type: 'attention'; message: string }
+  | { type: 'subagent-start'; id: string; label?: string; transcript?: string }
+  | { type: 'subagent-end'; id: string; label?: string; transcript?: string };
+
+export interface DiscoveredSubagent {
+  id: string;
+  label?: string;
+  transcript: string;
+  startedAt: number;
+}
 
 export interface LaunchRequest {
   record: AgentRecord;
@@ -94,8 +103,12 @@ export interface AgentAdapter {
   launch(request: LaunchRequest): LaunchSpec;
   parseHook(payload: unknown): HookSignal | HookSignal[] | null;
   parseTranscript(record: unknown): TranscriptItem[];
+  /** Parse a subagent transcript record (defaults to `parseTranscript` when omitted). */
+  parseSubagentTranscript?(record: unknown): TranscriptItem[];
   /** Find the transcript when no hook announced it. */
   discover?(record: AgentRecord, claimed: ReadonlySet<string>): Promise<{ sessionId: string; transcript: string } | null>;
+  /** Discover subagent transcripts belonging to this agent (for CLIs without subagent hooks or older sessions). */
+  discoverSubagents?(record: AgentRecord): Promise<DiscoveredSubagent[]>;
   /** Models offered by `model` autocomplete (any other name can still be typed). */
   models?(): Promise<ModelChoice[]>;
   /**

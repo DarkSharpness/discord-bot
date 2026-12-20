@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, type Client, type Message, type SendableChannels } from 'discord.js';
-import { AgentSession, normalize, UserError, type AgentSink } from '../agent-session.ts';
+import { AgentSession, normalize, UserError, type AgentSink, type SubagentState } from '../agent-session.ts';
 import { adapterFor } from '../agents/index.ts';
 import type { Config } from '../config.ts';
-import { activityLine, type Step } from '../format/activity.ts';
+import { activityLine, countSteps, type Step } from '../format/activity.ts';
 import { renderReply } from '../format/render.ts';
 import { AGENT_MESSAGE_PREFIX, agentMessage, relayInstructions } from '../instructions.ts';
 import { localSessions, targetName } from '../claude-registry.ts';
@@ -481,7 +481,34 @@ export class Room {
       },
       nativeReceived: (from, text) => this.nativeMessage('received', from, text),
       inputState: (text, state) => void this.inputState(text, state),
+      subagentStarted: (sub) => this.onSubagentStarted(sub),
+      subagentEnded: (sub) => this.onSubagentEnded(sub),
     };
+  }
+
+  private async onSubagentStarted(sub: SubagentState): Promise<void> {
+    await this.notice(`-# 🤖 subagent **${sub.label}** started`);
+  }
+
+  private async onSubagentEnded(sub: SubagentState): Promise<void> {
+    const secs = Math.max(1, Math.round(((sub.endedAt ?? Date.now()) - sub.startedAt) / 1000));
+    const dur = secs >= 60 ? `${Math.floor(secs / 60)}m ${secs % 60}s` : `${secs}s`;
+    const summary = sub.steps.length ? ` · ${countSteps(sub.steps)}` : '';
+    const components = sub.steps.length
+      ? [
+          new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder()
+              .setCustomId(buttonId('tools', this.id, this.name, sub.activityId))
+              .setLabel(`Show ${sub.steps.length === 1 ? 'step' : `${sub.steps.length} steps`}`)
+              .setStyle(ButtonStyle.Secondary),
+          ),
+        ]
+      : undefined;
+    if (sub.steps.length) {
+      await mkdir(this.activityDir, { recursive: true, mode: 0o700 });
+      await writeFile(join(this.activityDir, `${sub.activityId}.json`), JSON.stringify(sub.steps), { mode: 0o600 });
+    }
+    await this.notice(`-# 🤖 subagent **${sub.label}** done${summary} (${dur})`, components ? { components } : {});
   }
 
   private async agentText(text: string): Promise<void> {
@@ -631,6 +658,9 @@ export class Room {
   async activitySteps(id: string): Promise<Step[] | null> {
     if (!/^[a-z0-9]+$/.test(id)) return null;
     if (this.activity?.id === id) return this.activity.steps;
+    for (const sub of this.session.subagents.values()) {
+      if (sub.activityId === id) return sub.steps;
+    }
     return readFile(join(this.activityDir, `${id}.json`), 'utf8').then((t) => JSON.parse(t) as Step[], () => null);
   }
 

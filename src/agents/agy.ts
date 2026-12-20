@@ -284,9 +284,12 @@ export const agy: AgentAdapter = {
 
   parseHook(payload): HookSignal[] | null {
     const p = payload as Json;
-    // Subagents inherit RELAY_HOOK_EVENTS and write to the same events file; ignore them so they
-    // never hijack the main conversation's sessionId, transcript offset, or turn state.
+    // Subagents inherit RELAY_HOOK_EVENTS and write to the same events file: surface their
+    // lifecycle as subagent signals so they never hijack the main conversation's state.
     if (typeof p?.rootConversationId === 'string' && p.rootConversationId && typeof p?.conversationId === 'string' && p.conversationId !== p.rootConversationId) {
+      const transcript = typeof p.transcriptPath === 'string' ? p.transcriptPath : undefined;
+      if (p.hookEventName === 'Stop' && p.fullyIdle !== false) return [{ type: 'subagent-end', id: p.conversationId, transcript }];
+      if (p.hookEventName === 'SessionStart' || p.hookEventName === 'PreInvocation') return [{ type: 'subagent-start', id: p.conversationId, transcript }];
       return null;
     }
     const signals: HookSignal[] = [];

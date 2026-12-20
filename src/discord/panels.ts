@@ -3,7 +3,7 @@ import { screenExcerpt, type MenuOption } from '../screen.ts';
 import type { Post } from './poster.ts';
 
 /** Buttons encode `relay:<action>:<channelId>:<handle>:<arg>`. */
-export type PanelAction = 'key' | 'refresh' | 'restart' | 'fork' | 'help' | 'tools';
+export type PanelAction = 'key' | 'refresh' | 'restart' | 'fork' | 'help' | 'tools' | 'subagents';
 
 export function buttonId(action: PanelAction, channelId: string, handle: string, arg = ''): string {
   return ['relay', action, channelId, handle, arg].join(':');
