@@ -1069,7 +1069,8 @@ export class Relay {
       return;
     }
     if (parsed.action === 'subagents') {
-      await i.update({ ...this.renderSubagentsView(room), allowedMentions: { parse: [] } });
+      const page = Math.max(0, Number.parseInt(parsed.arg.split('.')[1] ?? '0', 10) || 0);
+      await i.update({ ...this.renderSubagentsView(room, page), allowedMentions: { parse: [] } });
       return;
     }
     if (parsed.action === 'tools') {
@@ -1242,45 +1243,83 @@ export class Relay {
     await i.respond(choices.slice(0, 25));
   }
 
-  /** Private /subagents dashboard: running and recent subagents with Refresh and Show N steps buttons. */
-  private renderSubagentsView(room: Room): { content: string; components: ActionRowBuilder<ButtonBuilder>[] } {
+  /** Private /subagents dashboard: sectioned (Running / Done) and paginated (5 per page) with Refresh & step buttons. */
+  private renderSubagentsView(room: Room, reqPage = 0): { content: string; components: ActionRowBuilder<ButtonBuilder>[] } {
+    const PER_PAGE = 5;
     const all = [...room.session.subagents.values()].sort((a, b) => {
       if (a.status !== b.status) return a.status === 'running' ? -1 : 1;
       return b.startedAt - a.startedAt;
     });
-    const shown = all.slice(0, 10);
+    const runningCount = all.filter((s) => s.status === 'running').length;
+    const doneCount = all.length - runningCount;
+    const totalPages = Math.max(1, Math.ceil(all.length / PER_PAGE));
+    const page = Math.min(Math.max(0, reqPage), totalPages - 1);
+    const slice = all.slice(page * PER_PAGE, (page + 1) * PER_PAGE);
+
     const fmtDur = (ms: number) => {
       const s = Math.max(1, Math.round(ms / 1000));
       return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
     };
-    const lines = shown.map((sub, idx) => {
+    const fmtItem = (sub: (typeof slice)[number], num: number) => {
       const dur = fmtDur((sub.endedAt ?? Date.now()) - sub.startedAt);
       if (sub.status === 'running') {
         const last = sub.steps.at(-1);
         const cur = last ? ` · ${stepLabel(last)}` : '';
-        return `${idx + 1}. 🟢 **${sub.label}** · running (${dur}) · ${sub.steps.length} steps${cur}`;
+        return `${num}. 🟠 **${sub.label}** · running (${dur}) · ${sub.steps.length} steps${cur}`;
       }
       const summary = sub.steps.length ? countSteps(sub.steps) : '0 steps';
-      return `${idx + 1}. ✅ **${sub.label}** · done (${dur}) · ${summary}`;
-    });
-    const running = all.filter((s) => s.status === 'running').length;
+      return `${num}. ✅ **${sub.label}** · done (${dur}) · ${summary}`;
+    };
+
+    const pageInfo = totalPages > 1 ? ` · Page ${page + 1}/${totalPages}` : '';
     const header = all.length
-      ? `**Subagents of ${room.name}** (${running} running, ${all.length - running} done)`
+      ? `**Subagents of ${room.name}** (🟠 ${runningCount} running · ✅ ${doneCount} done${pageInfo})`
       : `**Subagents of ${room.name}**\nNo subagents recorded in this session yet.`;
-    const content = lines.length ? `${header}\n${lines.join('\n')}`.slice(0, 1950) : header;
-    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder().setCustomId(buttonId('subagents', room.id, room.name, 'refresh')).setLabel('🔄 Refresh').setStyle(ButtonStyle.Secondary),
-      ...shown
-        .filter((s) => s.steps.length > 0)
-        .slice(0, 4)
-        .map((sub) =>
-          new ButtonBuilder()
-            .setCustomId(buttonId('tools', room.id, room.name, sub.activityId))
-            .setLabel(`${sub.label.slice(0, 22)} (${sub.steps.length})`)
-            .setStyle(ButtonStyle.Primary),
-        ),
+
+    const sections: string[] = [];
+    const pageRunning = slice.map((s, i) => ({ s, num: page * PER_PAGE + i + 1 })).filter(({ s }) => s.status === 'running');
+    const pageDone = slice.map((s, i) => ({ s, num: page * PER_PAGE + i + 1 })).filter(({ s }) => s.status === 'done');
+    if (pageRunning.length) sections.push(`**🟠 Running**\n${pageRunning.map(({ s, num }) => fmtItem(s, num)).join('\n')}`);
+    if (pageDone.length) sections.push(`**✅ Done**\n${pageDone.map(({ s, num }) => fmtItem(s, num)).join('\n')}`);
+    const content = sections.length ? `${header}\n\n${sections.join('\n\n')}`.slice(0, 1950) : header;
+
+    const components: ActionRowBuilder<ButtonBuilder>[] = [];
+    const stepButtons = slice
+      .map((sub, i) => ({ sub, num: page * PER_PAGE + i + 1 }))
+      .filter(({ sub }) => sub.steps.length > 0)
+      .map(({ sub, num }) =>
+        new ButtonBuilder()
+          .setCustomId(buttonId('tools', room.id, room.name, sub.activityId))
+          .setLabel(`${num}. ${sub.label.slice(0, 18)} (${sub.steps.length})`)
+          .setStyle(ButtonStyle.Primary),
+      );
+    if (stepButtons.length) components.push(new ActionRowBuilder<ButtonBuilder>().addComponents(...stepButtons));
+
+    const nav = new ActionRowBuilder<ButtonBuilder>();
+    if (totalPages > 1) {
+      nav.addComponents(
+        new ButtonBuilder()
+          .setCustomId(buttonId('subagents', room.id, room.name, `p.${Math.max(0, page - 1)}`))
+          .setLabel('◀ Prev')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(page === 0),
+        new ButtonBuilder()
+          .setCustomId(buttonId('subagents', room.id, room.name, 'p.cur'))
+          .setLabel(`${page + 1} / ${totalPages}`)
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(true),
+        new ButtonBuilder()
+          .setCustomId(buttonId('subagents', room.id, room.name, `p.${Math.min(totalPages - 1, page + 1)}`))
+          .setLabel('Next ▶')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(page >= totalPages - 1),
+      );
+    }
+    nav.addComponents(
+      new ButtonBuilder().setCustomId(buttonId('subagents', room.id, room.name, `r.${page}`)).setLabel('🔄 Refresh').setStyle(ButtonStyle.Secondary),
     );
-    return { content, components: [row] };
+    components.push(nav);
+    return { content, components };
   }
 
   /** Directory completion: recent agent dirs and roots, then path-prefix completion. */
