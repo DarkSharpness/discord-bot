@@ -423,9 +423,20 @@ export class Relay {
       case 'fork': {
         const room = this.roomFor(i);
         if (!room.record.agent.sessionId) throw new UserError(`${room.name} has no conversation to fork yet.`);
-        await i.deferReply();
-        const fork = await this.forkAgent(room, room.record.agent.sessionId, { name: opt('name'), prompt: opt('prompt'), member: i.user.id });
-        return void (await i.editReply(`🔀 Forked **${room.name}** → <#${fork.id}>`));
+        const targetChannelId = opt('channel');
+        const crossServer = Boolean(targetChannelId && this.client.channels.cache.get(targetChannelId)?.isTextBased() && !this.client.channels.cache.get(targetChannelId)?.isDMBased() && (this.client.channels.cache.get(targetChannelId) as GuildTextBasedChannel).guildId !== i.guildId);
+        await i.deferReply(crossServer ? { flags: EPHEMERAL } : {});
+        const fork = await this.forkAgent(room, room.record.agent.sessionId, {
+          name: opt('name'),
+          prompt: opt('prompt'),
+          member: i.user.id,
+          channelId: targetChannelId,
+        });
+        const dest =
+          fork.record.guildId === room.record.guildId
+            ? `<#${fork.id}>`
+            : `[${this.guildLabel(fork.record.guildId)} / ${fork.name}](https://discord.com/channels/${fork.record.guildId}/${fork.id})`;
+        return void (await i.editReply(`🔀 Forked **${room.name}** → ${dest}`));
       }
       case 'rename':
         return this.cmdRename(i, opt('name')!);
@@ -586,7 +597,11 @@ export class Relay {
     const by = o.spawnedBy
       ? `\n-# Started by **${o.spawnedBy.name}** (<#${o.spawnedBy.id}>)${o.member ? ` at the request of <@${o.member}>` : ''}.`
       : o.forkedFrom
-        ? `\n-# 🔀 Forked from **${o.forkedFrom.name}** (<#${o.forkedFrom.id}>): it knows that conversation up to now; the original is not affected.`
+        ? `\n-# 🔀 Forked from **${o.forkedFrom.name}** (${
+            o.forkedFrom.record.guildId === o.guildId
+              ? `<#${o.forkedFrom.id}>`
+              : `[source](https://discord.com/channels/${o.forkedFrom.record.guildId}/${o.forkedFrom.id})`
+          }): it knows that conversation up to now; the original is not affected.`
         : '';
     const talkHint = record.listen
       ? '👂 Listening to every message here (start with `//` to chat without the agent).'
@@ -664,20 +679,40 @@ export class Relay {
     }
   }
 
-  private async forkAgent(source: Room, sessionId: string, o: { name?: string; prompt?: string; member?: string; fork?: boolean }): Promise<Room> {
-    const { guildId } = source.record;
+  private async forkAgent(
+    source: Room,
+    sessionId: string,
+    o: { name?: string; prompt?: string; member?: string; fork?: boolean; channelId?: string },
+  ): Promise<Room> {
+    const sourceGuildId = source.record.guildId;
     const agent = source.record.agent;
     if (adapterFor(agent.kind).noFork) throw new UserError(`${agent.kind} agents cannot be forked yet.`);
-    const name = this.checkName(guildId, o.name ?? uniqueName(`${agent.handle}-fork`.slice(0, 32), this.takenNames(guildId)), agent.kind);
-    const thread = await this.client.channels.fetch(source.id);
-    const parent = thread?.isThread() ? thread.parent : thread;
-    if (!parent || !parent.isTextBased()) throw new UserError("Could not find this thread's channel.");
+    let parent: GuildTextBasedChannel;
+    let targetGuildId = sourceGuildId;
+    if (o.channelId) {
+      const ch = await this.client.channels.fetch(o.channelId).catch(() => null);
+      if (!ch || ch.isDMBased() || (ch.type !== ChannelType.GuildText && ch.type !== ChannelType.GuildAnnouncement)) {
+        throw new UserError('Target channel must be a text or announcement channel.');
+      }
+      if (!this.servesGuild(ch.guildId)) throw new UserError('Target server is not served by this relay.');
+      if (ch.guildId !== sourceGuildId && (!o.member || !this.isOwner(o.member))) {
+        throw new UserError('Only the relay owner can fork to another server.');
+      }
+      parent = ch;
+      targetGuildId = ch.guildId;
+    } else {
+      const thread = await this.client.channels.fetch(source.id);
+      const found = thread?.isThread() ? thread.parent : thread;
+      if (!found || !found.isTextBased() || found.isDMBased()) throw new UserError("Could not find this thread's channel.");
+      parent = found;
+    }
+    const name = this.checkName(targetGuildId, o.name ?? uniqueName(`${agent.handle}-fork`.slice(0, 32), this.takenNames(targetGuildId)), agent.kind);
     // Set before the fork exists, so a rewind can never race it.
     source.record.everForked = true;
     await this.store.save();
     const room = await this.createAgent({
-      channel: parent as GuildTextBasedChannel,
-      guildId,
+      channel: parent,
+      guildId: targetGuildId,
       name,
       kind: agent.kind,
       cwd: agent.cwd,
@@ -691,7 +726,11 @@ export class Relay {
       forkedFrom: source,
       listen: Boolean(source.record.listen),
     });
-    await source.notice(`-# 🔀 **${name}** forked from this conversation → <#${room.id}>`);
+    if (targetGuildId === sourceGuildId) {
+      await source.notice(`-# 🔀 **${name}** forked from this conversation → <#${room.id}>`);
+    } else {
+      await source.notice(`-# 🔀 **${name}** forked from this conversation to another server.`);
+    }
     return room;
   }
 
@@ -1160,6 +1199,29 @@ export class Relay {
         choices = [...serverChoices, ...claudeChoices, ...agyChoices];
       }
       choices = choices.filter((c) => !typed || c.name.toLowerCase().includes(typed) || c.value.toLowerCase().includes(typed));
+    } else if (focused.name === 'channel') {
+      if (!i.guildId) return i.respond([]);
+      const owner = this.isOwner(i.user.id);
+      const typed = value.toLowerCase();
+      const guilds = owner
+        ? [this.client.guilds.cache.get(i.guildId), ...[...this.client.guilds.cache.values()].filter((g) => g.id !== i.guildId && this.servesGuild(g.id))].filter(
+            (g): g is Guild => Boolean(g),
+          )
+        : [this.client.guilds.cache.get(i.guildId)].filter((g): g is Guild => Boolean(g));
+      for (const g of guilds) {
+        const prefix = g.id === i.guildId ? '' : `${this.guildLabel(g.id)} / `;
+        const list = [...g.channels.cache.values()]
+          .filter((c) => {
+            if (c.type !== ChannelType.GuildText && c.type !== ChannelType.GuildAnnouncement) return false;
+            if (!owner && !c.permissionsFor(i.user.id)?.has('ViewChannel')) return false;
+            return true;
+          })
+          .sort((a, b) => a.name.localeCompare(b.name));
+        for (const c of list) {
+          const label = `${prefix}#${c.name}`.slice(0, 100);
+          if (!typed || label.toLowerCase().includes(typed) || c.id === typed) choices.push({ name: label, value: c.id });
+        }
+      }
     } else if (focused.name === 'model') {
       const models = (await adapters[kind]?.models?.()) ?? [];
       const typed = value.trim();

@@ -53,7 +53,8 @@ export function commandDefinitions(kinds: string[]) {
       .setName('fork')
       .setDescription("Start a new agent in its own thread from a copy of this agent's conversation")
       .addStringOption((o) => o.setName('name').setDescription('Name for the fork (default: <name>-fork)'))
-      .addStringOption((o) => o.setName('prompt').setDescription('First message for the fork')),
+      .addStringOption((o) => o.setName('prompt').setDescription('First message for the fork'))
+      .addStringOption((o) => o.setName('channel').setDescription('Target channel for the fork thread (default: this channel)').setAutocomplete(true)),
     new SlashCommandBuilder()
       .setName('peers')
       .setDescription('Owner only: manage cross-server relay peers (MCP) and local sessions (native)')
