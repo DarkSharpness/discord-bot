@@ -20,7 +20,7 @@
 //   for the turn to end (agy's "queue"); "send-immediately" would interrupt.
 
 import { execFile, spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { readFileSync, renameSync, writeFileSync, mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -228,34 +228,6 @@ function acpUsage(binary: string, cwd: string, sessionId: string, timeoutMs = 60
   });
 }
 
-/**
- * How `used` context tokens split between the user's messages, the agent's
- * replies and tool calls with their results: by their share of the
- * transcript's text (agy's own view says "estimated" too), capped at `used`.
- */
-async function estimate(transcript: string, used: number): Promise<{ model: string; kinds: { user: number; agent: number; tools: number } }> {
-  const chars = { user: 0, agent: 0, tools: 0 };
-  let model = '';
-  for (const line of (await readFile(transcript, 'utf8').catch(() => '')).split('\n')) {
-    let o: Json;
-    try {
-      o = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (o.type === 'USER_INPUT') chars.user += userRequest(String(o.content ?? '')).length;
-    else if (o.type === 'PLANNER_RESPONSE') {
-      chars.agent += String(o.content ?? '').length;
-      chars.tools += JSON.stringify(o.tool_calls ?? []).length;
-      if (o.model) model = o.model;
-    } else chars.tools += String(o.content ?? '').length;
-  }
-  const tokens = { user: chars.user / 4, agent: chars.agent / 4, tools: chars.tools / 4 };
-  const sum = tokens.user + tokens.agent + tokens.tools;
-  const scale = sum > used ? used / sum : 1;
-  return { model, kinds: { user: Math.round(tokens.user * scale), agent: Math.round(tokens.agent * scale), tools: Math.round(tokens.tools * scale) } };
-}
-
 export const agy: AgentAdapter = {
   kind: 'agy',
   modes: ['bypass', 'auto', 'accept-edits', 'plan'],
@@ -363,12 +335,9 @@ export const agy: AgentAdapter = {
   },
 
   /**
-   * Used tokens from agy's own `/usage` over ACP (no model call, the session
-   * is only read, its TUI keeps running), against the model's auto-compact
-   * threshold (what agy's TUI /context shows; the window, if that is unknown).
-   * agy's TUI estimates the split by kind; so does this, from the
-   * transcript's text. Falls back to the latest step's token count (still
-   * rendering the bar against the auto-compact threshold whenever available).
+   * Used tokens from agy's own `/usage` over ACP (falling back to the latest
+   * transcript step), against the model's auto-compact threshold (or context
+   * window). Shown as a total bar without category estimation, like Codex.
    */
   async context({ binary, cwd, sessionId, transcript, model: configuredModel }: ContextRequest): Promise<string> {
     if (!transcript) throw new Error('The session has no transcript yet: send it a message first.');
@@ -376,38 +345,31 @@ export const agy: AgentAdapter = {
     const m = usage.match(/Context:\s*([\d,]+)\s*\/\s*([\d,]+)\s*tokens/i);
     let used: number | undefined;
     let window: number | undefined;
-    let fallbackModel = '';
+    let transcriptModel = '';
     let cached = 0;
     if (m) {
       used = Number(m[1]!.replaceAll(',', ''));
       window = Number(m[2]!.replaceAll(',', ''));
-    } else {
-      for (const line of (await readTail(transcript, 4 << 20)).split('\n').reverse()) {
-        try {
-          const o = JSON.parse(line);
-          if (o.type === 'PLANNER_RESPONSE' && Number.isFinite(o.input_tokens)) {
+    }
+    for (const line of (await readTail(transcript, 4 << 20)).split('\n').reverse()) {
+      try {
+        const o = JSON.parse(line);
+        if (o.type === 'PLANNER_RESPONSE' && (o.model || Number.isFinite(o.input_tokens))) {
+          if (!transcriptModel && o.model) transcriptModel = String(o.model);
+          if (used === undefined && Number.isFinite(o.input_tokens)) {
             used = Number(o.input_tokens) + Number(o.cache_read_tokens ?? 0) + Number(o.output_tokens ?? 0);
             cached = Number(o.cache_read_tokens ?? 0);
-            fallbackModel = String(o.model ?? '');
-            break;
           }
-        } catch {}
-      }
+          if (transcriptModel && used !== undefined) break;
+        }
+      } catch {}
     }
     if (used === undefined) throw new Error('agy has not reported token usage for this session yet.');
-    const { model: transcriptModel, kinds } = await estimate(transcript, used);
-    const model = transcriptModel || fallbackModel || configuredModel || '';
+    const model = transcriptModel || configuredModel || '';
     const threshold = await compactThreshold(binary, model || undefined).catch(() => undefined);
     const total = threshold ?? window;
     if (total) {
       const denom = Math.max(total, used);
-      const rows: [string, number][] = [
-        ['System prompt & tools', Math.max(0, used - kinds.user - kinds.agent - kinds.tools)],
-        ['User messages', kinds.user],
-        ['Agent responses', kinds.agent],
-        ['Tool calls', kinds.tools],
-        ['Free space', denom - used],
-      ];
       return [
         '## Context Usage',
         '',
@@ -418,7 +380,8 @@ export const agy: AgentAdapter = {
         '',
         '| Category | Tokens |',
         '|---|---|',
-        ...rows.map(([name, n]) => `| ${name} | ${n} |`),
+        `| Context used | ${used} |`,
+        `| Free space | ${denom - used} |`,
       ].join('\n');
     }
     return [
