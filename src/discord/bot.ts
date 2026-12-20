@@ -441,6 +441,20 @@ export class Relay {
             : `🔕 **${room.name}** is no longer listening: @mention the bot to talk to it.`,
         ));
       }
+      case 'prefs': {
+        const prefs = ((this.store.data.userPrefs ??= {})[i.user.id] ??= {});
+        const listen = i.options.getBoolean('listen');
+        if (listen !== null) {
+          prefs.listen = listen;
+          await this.store.save();
+        }
+        const status = prefs.listen ? 'on (`true`)' : 'off (`false`)';
+        const header = listen !== null ? 'Saved your personal defaults:' : 'Your personal defaults:';
+        return void (await i.reply({
+          content: `${header}\n• Default \`/listen\` on new agents: **${status}**\n-# Forks always inherit the source session's \`/listen\` setting. Change with \`/prefs listen:true|false\`.`,
+          flags: EPHEMERAL,
+        }));
+      }
       case 'file':
         return this.cmdFile(i, opt('path')!, i.options.getBoolean('private') ?? false);
       case 'close': {
@@ -536,6 +550,8 @@ export class Relay {
     spawnedBy?: Room;
     fork?: boolean;
     forkedFrom?: Room;
+    /** Explicit /listen state (e.g. inherited by a fork); otherwise falls back to creator's personal prefs. */
+    listen?: boolean;
   }): Promise<Room> {
     let thread: ThreadChannel;
     if (o.channel.isThread()) {
@@ -552,6 +568,8 @@ export class Relay {
     if (o.spawnedBy) record.spawnedBy = { id: o.spawnedBy.record.agent.id, name: o.spawnedBy.name };
     if (o.member) record.createdBy = o.member;
     if (o.forkedFrom) record.forkedFrom = { id: o.forkedFrom.record.agent.id, name: o.forkedFrom.name };
+    const listen = o.listen !== undefined ? o.listen : Boolean(o.member && this.store.data.userPrefs?.[o.member]?.listen);
+    if (listen) record.listen = true;
     const room = new Room(record, this.ctx);
     this.rooms.set(thread.id, room);
     this.store.data.rooms[thread.id] = record;
@@ -570,7 +588,10 @@ export class Relay {
       : o.forkedFrom
         ? `\n-# 🔀 Forked from **${o.forkedFrom.name}** (<#${o.forkedFrom.id}>): it knows that conversation up to now; the original is not affected.`
         : '';
-    await room.notice(`${await this.startedLine(room)}${by}\nMention me in this thread to talk to it. New here? \`/help\``);
+    const talkHint = record.listen
+      ? '👂 Listening to every message here (start with `//` to chat without the agent).'
+      : 'Mention me in this thread to talk to it.';
+    await room.notice(`${await this.startedLine(room)}${by}\n${talkHint} New here? \`/help\``);
     if (o.spawnedBy && o.prompt) {
       await room.post(
         { content: `-# 📋 Task from **${o.spawnedBy.name}**\n${o.prompt}`.slice(0, 2000) },
@@ -668,6 +689,7 @@ export class Relay {
       prompt: o.prompt,
       member: o.member,
       forkedFrom: source,
+      listen: Boolean(source.record.listen),
     });
     await source.notice(`-# 🔀 **${name}** forked from this conversation → <#${room.id}>`);
     return room;

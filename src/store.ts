@@ -109,12 +109,20 @@ export interface AllowedServerPeer {
   addedAt: number;
 }
 
+/** Per-user personal defaults applied to new agents they create. */
+export interface UserPrefs {
+  /** Default /listen state for new agents created by this user. */
+  listen?: boolean;
+}
+
 export interface State {
   rooms: Record<string, RoomRecord>;
   /** Per server (guild id): local non-relay sessions allowed with /peers allow (native tools only). */
   peers: Record<string, AllowedPeer[]>;
   /** Per server (guild id): cross-server relay agents allowed with /peers allow (MCP only). */
   serverPeers?: Record<string, AllowedServerPeer[]>;
+  /** Per Discord user id: personal defaults (e.g. default /listen). */
+  userPrefs?: Record<string, UserPrefs>;
 }
 
 /** Bring state written by older versions up to date. */
@@ -144,7 +152,7 @@ function migrate(state: State): State {
 
 /** JSON file with atomic, serialized writes. Callers mutate `data` then call `save()`. */
 export class Store {
-  data: State = { rooms: {}, peers: {}, serverPeers: {} };
+  data: State = { rooms: {}, peers: {}, serverPeers: {}, userPrefs: {} };
   private pending: Promise<void> = Promise.resolve();
   private readonly file: string;
 
@@ -158,6 +166,7 @@ export class Store {
       data.rooms ??= {};
       data.peers ??= {};
       data.serverPeers ??= {};
+      data.userPrefs ??= {};
       this.data = migrate(data);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;

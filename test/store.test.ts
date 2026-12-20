@@ -28,3 +28,19 @@ test('multi-agent rooms from v1 become one-agent rooms with unique names per ser
   assert.deepEqual(b!.agent.inbox, []);
   assert.equal('agents' in b!, false);
 });
+
+test('userPrefs and serverPeers initialize and persist across save/load', async () => {
+  const file = join(await mkdtemp(join(tmpdir(), 'relay-store-prefs-')), 'state.json');
+  const s1 = new Store(file);
+  await s1.load();
+  assert.deepEqual(s1.data.userPrefs, {});
+  assert.deepEqual(s1.data.serverPeers, {});
+  s1.data.userPrefs!['u1'] = { listen: true };
+  s1.data.serverPeers!['g1'] = [{ agentId: 'a2', guildId: 'g2', addedAt: 123 }];
+  await s1.save();
+
+  const s2 = new Store(file);
+  await s2.load();
+  assert.deepEqual(s2.data.userPrefs, { u1: { listen: true } });
+  assert.deepEqual(s2.data.serverPeers, { g1: [{ agentId: 'a2', guildId: 'g2', addedAt: 123 }] });
+});

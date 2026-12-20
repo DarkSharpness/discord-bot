@@ -36,6 +36,10 @@ export function commandDefinitions(kinds: string[]) {
       .setDescription('Whether every message in this thread goes to the agent, without @mentioning the bot')
       .addBooleanOption((o) => o.setName('on').setDescription('True: listen to every message (// opts out); False: only @mentions').setRequired(true)),
     new SlashCommandBuilder()
+      .setName('prefs')
+      .setDescription('View or set your personal defaults for new agents (only you see it)')
+      .addBooleanOption((o) => o.setName('listen').setDescription('Default /listen state for new agents you create')),
+    new SlashCommandBuilder()
       .setName('context')
       .setDescription("How full this agent's context is, by category")
       .addBooleanOption((o) => o.setName('private').setDescription('Only you can see it')),
