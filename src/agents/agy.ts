@@ -255,10 +255,11 @@ async function estimate(transcript: string, used: number): Promise<{ model: stri
 export const agy: AgentAdapter = {
   kind: 'agy',
   modes: ['bypass', 'auto', 'accept-edits', 'plan'],
-  systemPrompt: false,
+  // Relay instructions are injected as a SYSTEM_MESSAGE step by the PreInvocation hook.
+  systemPrompt: true,
   attentionHook: false,
 
-  launch({ record, resume, fork, hookArgv, events, mcp, stateDir }: LaunchRequest): LaunchSpec {
+  launch({ record, resume, fork, hookArgv, events, mcp, stateDir, instructions }: LaunchRequest): LaunchSpec {
     if (fork) throw new Error('agy forks must be created through adapter.fork() before launch.');
     registerGlobally(hookArgv, mcp);
     const argv: string[] = [];
@@ -269,6 +270,7 @@ export const agy: AgentAdapter = {
     argv.push('--settings', JSON.stringify({ trustedWorkspaces: [record.cwd], queuedMessages: 'queue' }));
     return {
       argv,
+      files: [{ path: join(stateDir, 'instructions.txt'), content: instructions }],
       sessionId: resume,
       transcript: resume ? transcriptOf(resume) : undefined,
       // Read by the global hook and MCP entries (agy passes its environment on).

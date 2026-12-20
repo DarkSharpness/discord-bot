@@ -196,6 +196,34 @@ test('agy transcript steps, hooks and launch', async () => {
   assert.equal(agy.parseHook({ conversationId: 'sub1', rootConversationId: 'c1', transcriptPath: '/sub.jsonl', hookEventName: 'Stop', fullyIdle: true }), null);
   assert.equal(agy.parseHook({}), null);
   assert.ok(!agy.noFork);
+  assert.ok(agy.systemPrompt);
   assert.equal(typeof agy.fork, 'function');
   assert.equal(typeof agy.ask, 'function');
+});
+
+test('agy PreInvocation hook injects instructions once per conversation and hash, ignoring subagents', async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { agyInjection } = await import('../src/hooks/inject.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'relay-inject-'));
+  try {
+    writeFileSync(join(dir, 'instructions.txt'), 'You are agent "alpha".');
+    const mainEv = { hookEventName: 'PreInvocation', invocationNum: 0, conversationId: 'c1', rootConversationId: 'c1' };
+    // Subagents and non-zero invocations are ignored.
+    assert.equal(agyInjection({ ...mainEv, conversationId: 'sub1' }, dir), null);
+    assert.equal(agyInjection({ ...mainEv, invocationNum: 1 }, dir), null);
+    // First main invocation injects.
+    const first = agyInjection(mainEv, dir);
+    assert.deepEqual(JSON.parse(first!), { injectSteps: [{ systemMessage: { systemMessage: 'You are agent "alpha".' } }] });
+    // Second call for the same conversation and instructions is deduped.
+    assert.equal(agyInjection(mainEv, dir), null);
+    // Updated instructions (e.g. after /rename) inject again once.
+    writeFileSync(join(dir, 'instructions.txt'), 'You are agent "beta".');
+    const renamed = agyInjection(mainEv, dir);
+    assert.deepEqual(JSON.parse(renamed!), { injectSteps: [{ systemMessage: { systemMessage: 'You are agent "beta".' } }] });
+    assert.equal(agyInjection(mainEv, dir), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
