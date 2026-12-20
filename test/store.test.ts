@@ -44,3 +44,10 @@ test('userPrefs and serverPeers initialize and persist across save/load', async 
   assert.deepEqual(s2.data.userPrefs, { u1: { listen: true } });
   assert.deepEqual(s2.data.serverPeers, { g1: [{ agentId: 'a2', guildId: 'g2', addedAt: 123 }] });
 });
+
+test('discordUrlExpiryMs extracts signed attachment expiry timestamps', async () => {
+  const { discordUrlExpiryMs } = await import('../src/discord/room.ts');
+  assert.equal(discordUrlExpiryMs('https://cdn.discordapp.com/attachments/1/2/a.png?ex=6789abcd&is=67885a4d&hm=abc'), 0x6789abcd * 1000);
+  assert.equal(discordUrlExpiryMs('https://unpkg.com/@lobehub/icons-static-png@latest/dark/openai.png'), null);
+  assert.equal(discordUrlExpiryMs('not-a-url'), null);
+});

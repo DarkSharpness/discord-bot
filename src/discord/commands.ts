@@ -31,6 +31,12 @@ export function commandDefinitions(kinds: string[]) {
       .setName('rename')
       .setDescription('Rename the agent (and its thread)')
       .addStringOption((o) => o.setName('name').setDescription('New name, unique in this server').setRequired(true)),
+    new SlashCommandBuilder()
+      .setName('avatar')
+      .setDescription("Set or clear this thread's agent avatar (inherited on fork)")
+      .addAttachmentOption((o) => o.setName('image').setDescription('Upload an image (PNG, JPG, WEBP, GIF)'))
+      .addStringOption((o) => o.setName('url').setDescription('Or paste a permanent https:// image URL'))
+      .addBooleanOption((o) => o.setName('clear').setDescription('Reset to the default icon for this agent kind')),
     new SlashCommandBuilder().setName('close').setDescription('Stop the agent and archive its thread'),
     new SlashCommandBuilder()
       .setName('listen')

@@ -58,7 +58,20 @@ const RECALL = '↩️';
 const ACTIVITY_DEBOUNCE_MS = 1200;
 const TYPING_REFRESH_MS = 8000;
 const TYPING_MAX_MS = 60 * 60 * 1000;
+/** Parse Discord signed attachment URL expiry (`?ex=<hex>`) in ms, or null if not a signed Discord URL. */
+export function discordUrlExpiryMs(url: string): number | null {
+  try {
+    const ex = new URL(url).searchParams.get('ex');
+    if (!ex || !/^[0-9a-f]+$/i.test(ex)) return null;
+    const ms = Number.parseInt(ex, 16) * 1000;
+    return Number.isFinite(ms) ? ms : null;
+  } catch {
+    return null;
+  }
+}
+
 const INLINE_MESSAGE_LIMIT = 3000;
+const AVATAR_REFRESH_LEAD_MS = 60 * 60 * 1000;
 
 /** A Discord thread and its one agent. Owns the agent's session and everything it shows in Discord. */
 export class Room {
@@ -136,8 +149,32 @@ export class Room {
   }
 
   get avatarURL(): string | undefined {
+    const custom = this.record.avatar?.url?.trim();
+    if (custom && /^https:\/\//i.test(custom)) return custom;
     const url = this.ctx.config.agents[this.record.agent.kind]?.avatarURL?.trim();
     return url && /^https:\/\//i.test(url) ? url : undefined;
+  }
+
+  /** Refresh a Discord-uploaded avatar's signed CDN URL if it is within 1 hour of expiring. */
+  async ensureFreshAvatar(): Promise<string | undefined> {
+    const av = this.record.avatar;
+    if (av?.channelId && av.messageId) {
+      const exp = discordUrlExpiryMs(av.url);
+      if (exp !== null && Date.now() >= exp - AVATAR_REFRESH_LEAD_MS) {
+        try {
+          const ch = await this.ctx.client.channels.fetch(av.channelId);
+          if (ch?.isTextBased()) {
+            const msg = await ch.messages.fetch(av.messageId);
+            const fresh = msg.attachments.first()?.url;
+            if (fresh && fresh !== av.url) {
+              av.url = fresh;
+              void this.ctx.store.save();
+            }
+          }
+        } catch {}
+      }
+    }
+    return this.avatarURL;
   }
 
   private identity(name = this.name, avatarURL = this.avatarURL): Identity {
@@ -190,7 +227,12 @@ export class Room {
   /** Post as `as` (an agent or forwarded identity) or as the relay itself. */
   post(post: Post, as?: Identity): Promise<Message> {
     return this.enqueue(async () => {
-      const message = await this.ctx.poster.send(await this.channel(), post, as);
+      let identity = as;
+      if (identity && this.record.avatar && identity.avatarURL === this.record.avatar.url) {
+        const fresh = await this.ensureFreshAvatar();
+        identity = fresh ? { ...identity, avatarURL: fresh } : { name: identity.name };
+      }
+      const message = await this.ctx.poster.send(await this.channel(), post, identity);
       this.remember(message.id);
       return message;
     });
@@ -681,7 +723,7 @@ export class Room {
         activity.lines = activity.lines.slice(activity.message ? activity.posted : 0);
         while (activity.lines.join('\n').length > 1900) activity.lines.shift();
         content = activity.lines.join('\n');
-        activity.message = await this.ctx.poster.send(channel, { content }, this.identity());
+        activity.message = await this.ctx.poster.send(channel, { content }, this.identity(this.name, await this.ensureFreshAvatar()));
         this.remember(activity.message.id);
       }
       activity.posted = activity.lines.length;
@@ -700,7 +742,7 @@ export class Room {
     ];
     if (activity.message) await this.ctx.poster.edit(channel, activity.message, content, components).catch(() => {});
     else {
-      activity.message = await this.ctx.poster.send(channel, { content, components }, this.identity());
+      activity.message = await this.ctx.poster.send(channel, { content, components }, this.identity(this.name, await this.ensureFreshAvatar()));
       this.remember(activity.message.id);
     }
     activity.posted = activity.steps.length;

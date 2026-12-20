@@ -40,11 +40,21 @@ export interface AgentRecord {
   introduced?: boolean;
 }
 
+/** Custom webhook avatar for one agent thread (permanent URL or Discord attachment ref). */
+export interface RoomAvatar {
+  url: string;
+  /** When uploaded via Discord attachment, used to refresh the signed CDN URL before expiry. */
+  channelId?: string;
+  messageId?: string;
+}
+
 /** A Discord thread with its one agent. */
 export interface RoomRecord {
   channelId: string;
   guildId: string;
   agent: AgentRecord;
+  /** Custom webhook avatar (overrides the CLI kind default; inherited on fork). */
+  avatar?: RoomAvatar;
   /** Agent messages delivered since a human last spoke here (loop guard). */
   agentTurns: number;
   /**

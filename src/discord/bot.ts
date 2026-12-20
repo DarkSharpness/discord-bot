@@ -32,7 +32,7 @@ import { agentMessage } from '../instructions.ts';
 import { localSessions } from '../claude-registry.ts';
 import { hasAgySession, localAgySessions } from '../agy-registry.ts';
 import { findMenu } from '../screen.ts';
-import { Store } from '../store.ts';
+import { Store, type RoomAvatar } from '../store.ts';
 import * as tmux from '../tmux.ts';
 import { commandDefinitions, FORK_HERE, REWIND_HERE } from './commands.ts';
 import { completePath, viewPath, withinRoots } from './files.ts';
@@ -247,15 +247,16 @@ export class Relay {
   private async routeAgentMessage(from: Room, entry: OutboxEntry, sourceUrl: string): Promise<void> {
     const localPeers = this.roomsIn(from.record.guildId).filter((r) => r !== from);
     const localTarget = localPeers.find((r) => r.record.agent.id === entry.toId) ?? localPeers.find((r) => r.name === entry.to);
+    const fromAvatar = await from.ensureFreshAvatar();
     if (localTarget) {
-      await localTarget.receive(entry, from.name, from.record.agent.id, sourceUrl, from.avatarURL);
+      await localTarget.receive(entry, from.name, from.record.agent.id, sourceUrl, fromAvatar);
       return;
     }
     const remotePeers = this.allowedRemoteRooms(from.record.guildId);
     const remoteTarget =
       remotePeers.find((r) => r.record.agent.id === entry.toId) ?? remotePeers.find((r) => this.remoteAgentLabel(r) === entry.to);
     if (!remoteTarget) throw new Error(`there is no reachable agent named ${entry.to} in this server`);
-    await remoteTarget.receive(entry, this.remoteAgentLabel(from), from.record.agent.id, sourceUrl, from.avatarURL);
+    await remoteTarget.receive(entry, this.remoteAgentLabel(from), from.record.agent.id, sourceUrl, fromAvatar);
   }
 
   // ---- chat messages -------------------------------------------------------------
@@ -444,6 +445,8 @@ export class Relay {
       }
       case 'rename':
         return this.cmdRename(i, opt('name')!);
+      case 'avatar':
+        return this.cmdAvatar(i);
       case 'listen': {
         const room = this.roomFor(i);
         this.mayManage(room, i.user.id, 'change listening for');
@@ -567,6 +570,8 @@ export class Relay {
     forkedFrom?: Room;
     /** Explicit /listen state (e.g. inherited by a fork); otherwise falls back to creator's personal prefs. */
     listen?: boolean;
+    /** Custom avatar snapshot inherited by a fork. */
+    avatar?: RoomAvatar;
   }): Promise<Room> {
     let thread: ThreadChannel;
     if (o.channel.isThread()) {
@@ -585,6 +590,7 @@ export class Relay {
     if (o.forkedFrom) record.forkedFrom = { id: o.forkedFrom.record.agent.id, name: o.forkedFrom.name };
     const listen = o.listen !== undefined ? o.listen : Boolean(o.member && this.store.data.userPrefs?.[o.member]?.listen);
     if (listen) record.listen = true;
+    if (o.avatar) record.avatar = { ...o.avatar };
     const room = new Room(record, this.ctx);
     this.rooms.set(thread.id, room);
     this.store.data.rooms[thread.id] = record;
@@ -729,6 +735,7 @@ export class Relay {
       member: o.member,
       forkedFrom: source,
       listen: Boolean(source.record.listen),
+      avatar: source.record.avatar ? { ...source.record.avatar } : undefined,
     });
     if (targetGuildId === sourceGuildId) {
       await source.notice(`-# 🔀 **${name}** forked from this conversation → <#${room.id}>`);
@@ -812,6 +819,47 @@ export class Relay {
       await mkdir(cwd, { recursive: true });
     }
     return cwd;
+  }
+
+  private async cmdAvatar(i: ChatInputCommandInteraction): Promise<void> {
+    const room = this.roomFor(i);
+    this.mayManage(room, i.user.id, 'change the avatar for');
+    const image = i.options.getAttachment('image');
+    const url = i.options.getString('url')?.trim();
+    const clear = i.options.getBoolean('clear') ?? false;
+    if (clear) {
+      delete room.record.avatar;
+      await this.store.save();
+      return void (await i.reply(`🖼️ Reset **${room.name}**'s avatar to the default \`${room.record.agent.kind}\` icon.`));
+    }
+    if (image) {
+      const okType = image.contentType?.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(image.name ?? '');
+      if (!okType) throw new UserError('Please upload an image file (PNG, JPG, WEBP, or GIF).');
+      if (image.size > 8 * 1024 * 1024) throw new UserError('Avatar image must be 8 MiB or smaller.');
+      await i.deferReply();
+      const res = await fetch(image.url);
+      if (!res.ok) throw new UserError('Could not download the uploaded image.');
+      const buf = Buffer.from(await res.arrayBuffer());
+      const reply = await i.editReply({
+        content: `🖼️ Updated **${room.name}**'s avatar.`,
+        files: [{ attachment: buf, name: image.name || 'avatar.png' }],
+      });
+      const savedUrl = reply.attachments.first()?.url ?? image.url;
+      room.record.avatar = { url: savedUrl, channelId: reply.channelId, messageId: reply.id };
+      await this.store.save();
+      return;
+    }
+    if (url) {
+      if (!/^https:\/\//i.test(url)) throw new UserError('Avatar URL must start with `https://`.');
+      room.record.avatar = { url };
+      await this.store.save();
+      return void (await i.reply(`🖼️ Updated **${room.name}**'s avatar.`));
+    }
+    const cur = room.record.avatar;
+    const status = cur
+      ? `Custom avatar (${cur.messageId ? 'uploaded image, auto-refreshed' : `<${cur.url}>`}).`
+      : `Default \`${room.record.agent.kind}\` icon.`;
+    await i.reply({ content: `**${room.name}** avatar: ${status}\n-# Use \`/avatar image:…\`, \`/avatar url:https://…\`, or \`/avatar clear:True\`.`, flags: EPHEMERAL });
   }
 
   private async cmdRename(i: ChatInputCommandInteraction, name: string): Promise<void> {
