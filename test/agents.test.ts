@@ -215,6 +215,11 @@ test('agy transcript steps, hooks and launch', async () => {
   assert.ok(agy.systemPrompt);
   assert.equal(typeof agy.fork, 'function');
   assert.equal(typeof agy.ask, 'function');
+  assert.equal(agy.detectModel?.({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high' }), 'gemini-4-neon-high');
+  assert.equal(agy.detectModel?.({ hookEventName: 'PreInvocation', conversationId: 'c1', rootConversationId: 'c1', modelName: 'gemini-4-carbon-medium' }), 'gemini-4-carbon-medium');
+  assert.equal(agy.detectModel?.({ hookEventName: 'PreInvocation', conversationId: 'sub1', rootConversationId: 'c1', modelName: 'gemini-3.8-flash' }), undefined);
+  assert.equal(claude.detectModel?.({ type: 'assistant', message: { model: 'claude-opus-4-6' } }), 'claude-opus-4-6');
+  assert.equal(codex.detectModel?.({ type: 'turn_context', payload: { model: 'gpt-6.3-astra' } }), 'gpt-6.3-astra');
 });
 
 test('agy PreInvocation hook injects instructions once per conversation and hash, ignoring subagents', async () => {

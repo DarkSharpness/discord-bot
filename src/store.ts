@@ -24,6 +24,8 @@ export interface AgentRecord {
   cwd: string;
   tmux: string;
   model?: string;
+  /** Runtime model reported by the CLI when `model` was not explicitly set (display-only). */
+  detectedModel?: string;
   mode?: string;
   launchedAt: number;
   status: 'running' | 'exited';

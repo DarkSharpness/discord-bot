@@ -541,6 +541,8 @@ export class AgentSession {
     const { records, offset } = await readJsonl(this.eventsFile, this.record.eventsOffset);
     if (offset === this.record.eventsOffset) return;
     for (const event of records) {
+      const detected = !this.record.model ? this.adapter.detectModel?.(event) : undefined;
+      if (detected && detected !== this.record.detectedModel) this.record.detectedModel = detected;
       const signals = this.adapter.parseHook(event);
       const receivedAt = (event as { relay_received_at?: number }).relay_received_at ?? Date.now();
       for (const signal of signals ? [signals].flat() : []) await this.onSignal(signal, Date.now() - receivedAt);
@@ -708,6 +710,8 @@ export class AgentSession {
         // first written to, so an offset taken at startup cannot skip it.
         const at = Date.parse((record as { timestamp?: string })?.timestamp ?? '');
         if (r.resumed && at < r.launchedAt - 1000) continue;
+        const detected = !r.model ? this.adapter.detectModel?.(record) : undefined;
+        if (detected && detected !== r.detectedModel) r.detectedModel = detected;
         this.lastPoint = this.adapter.checkpoint?.(record) ?? this.lastPoint;
         for (const item of this.adapter.parseTranscript(record)) await this.onItem(item);
       }

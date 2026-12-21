@@ -275,6 +275,13 @@ export const agy: AgentAdapter = {
     return signals.length ? signals : null;
   },
 
+  detectModel(record) {
+    const o = record as Json;
+    if (o?.rootConversationId && o.conversationId && o.conversationId !== o.rootConversationId) return undefined;
+    const m = o?.type === 'PLANNER_RESPONSE' ? o.model : o?.modelName;
+    return typeof m === 'string' && m && m !== 'auto' ? m : undefined;
+  },
+
   parseTranscript(record): TranscriptItem[] {
     const o = record as Json;
     if (!o || o.status !== 'DONE') return [];

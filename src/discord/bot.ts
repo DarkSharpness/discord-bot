@@ -464,6 +464,7 @@ export class Relay {
           const cleaned = await this.cleanModel(room.record.agent.kind, rawModel);
           if (cleaned) {
             room.record.agent.model = cleaned;
+            delete room.record.agent.detectedModel;
             changes.push(`model: \`${cleaned}\``);
           }
         }
@@ -684,9 +685,10 @@ export class Relay {
       : 'Mention me in this thread to talk to it.';
     await room.notice(`${await this.startedLine(room)}${by}\n${talkHint} New here? \`/help\``);
     if (o.spawnedBy && o.prompt) {
+      const spawnerAvatar = await o.spawnedBy.ensureFreshAvatar();
       await room.post(
         { content: `-# 📋 Task from **${o.spawnedBy.name}**\n${o.prompt}`.slice(0, 2000) },
-        { name: `📨 ${o.spawnedBy.name}`, ...(o.spawnedBy.avatarURL && { avatarURL: o.spawnedBy.avatarURL }) },
+        { name: `📨 ${o.spawnedBy.name}`, ...(spawnerAvatar && { avatarURL: spawnerAvatar }) },
       );
       void room.afterStart(agentMessage(o.spawnedBy.name, o.prompt));
     } else {
@@ -825,14 +827,19 @@ export class Relay {
     const thread = await this.client.channels.fetch(from.id);
     const parent = thread?.isThread() ? thread.parent : null;
     if (!parent || !parent.isTextBased()) throw new UserError("Could not find the channel of this agent's thread.");
-    const mode = (kind === from.record.agent.kind ? from.record.agent.mode : undefined) ?? this.config.agents[kind]?.mode;
+    const sameKind = kind === from.record.agent.kind;
+    const mode = (sameKind ? from.record.agent.mode : undefined) ?? this.config.agents[kind]?.mode;
+    const model =
+      (await this.cleanModel(kind, request.model)) ??
+      (sameKind ? from.record.agent.model : undefined) ??
+      this.config.agents[kind]?.model;
     return this.createAgent({
       channel: parent as GuildTextBasedChannel,
       guildId,
       name,
       kind,
       cwd,
-      model: (await this.cleanModel(kind, request.model)) ?? this.config.agents[kind]?.model,
+      model,
       mode,
       prompt: request.task,
       member: from.lastSpeaker,
@@ -1152,11 +1159,17 @@ export class Relay {
     if (!room) {
       const rooms = this.roomsIn(guildId).filter((r) => this.canUserViewRoom(r, userId));
       if (rooms.length === 0) return 'No agents in this server yet. Use /new.';
-      return rooms.map((r) => `<#${r.id}> **${r.name}** · ${r.record.agent.kind} · ${icon[r.state]}${r.record.agent.inbox.length ? ` · ${r.record.agent.inbox.length} queued` : ''}`).join('\n');
+      return rooms
+        .map((r) => {
+          const m = r.record.agent.model ?? r.record.agent.detectedModel;
+          return `<#${r.id}> **${r.name}** · ${r.record.agent.kind}${m ? ` · ${m}` : ''} · ${icon[r.state]}${r.record.agent.inbox.length ? ` · ${r.record.agent.inbox.length} queued` : ''}`;
+        })
+        .join('\n');
     }
     const a = room.record.agent;
+    const model = a.model ?? a.detectedModel;
     return [
-      `**${a.handle}** · ${a.kind}${a.model ? ` · ${a.model}` : ''}${a.mode ? ` · ${a.mode}` : ''} · ${icon[room.state]}${room.record.listen ? ' · 👂 listening' : ''}`,
+      `**${a.handle}** · ${a.kind}${model ? ` · ${model}` : ''}${a.mode ? ` · ${a.mode}` : ''} · ${icon[room.state]}${room.record.listen ? ' · 👂 listening' : ''}`,
       // tmux and session ids are local handles: the owner's business.
       this.isOwner(userId)
         ? `-# \`${a.cwd}\` · \`tmux attach -t ${a.tmux}\`${a.sessionId ? ` · session \`${a.sessionId}\`` : ''}`

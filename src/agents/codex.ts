@@ -177,6 +177,11 @@ export const codex: AgentAdapter = {
 
   parseHook: () => null,
 
+  detectModel(record) {
+    const o = record as Json;
+    return o?.type === 'turn_context' && typeof o.payload?.model === 'string' && o.payload.model ? o.payload.model : undefined;
+  },
+
   parseTranscript(record): TranscriptItem[] {
     const o = record as Json;
     const p = o?.payload as Json | undefined;
