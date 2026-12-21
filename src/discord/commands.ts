@@ -25,7 +25,11 @@ export function commandDefinitions(kinds: string[]) {
       .setDescription('Send tmux keys, e.g. "Escape", "C-c", "Down Enter"')
       .addStringOption((o) => o.setName('keys').setDescription('Space-separated tmux key names').setRequired(true)),
     new SlashCommandBuilder().setName('interrupt').setDescription('Press Escape (stops the current turn)'),
-    new SlashCommandBuilder().setName('restart').setDescription('Resume a stopped agent'),
+    new SlashCommandBuilder()
+      .setName('restart')
+      .setDescription('Resume a stopped agent, or restart it with a new mode/model')
+      .addStringOption((o) => o.setName('mode').setDescription('New permission / approval mode').setAutocomplete(true))
+      .addStringOption((o) => o.setName('model').setDescription('New model (alias or full name)').setAutocomplete(true)),
     new SlashCommandBuilder().setName('kill').setDescription("Stop the agent's process (the conversation is kept)"),
     new SlashCommandBuilder()
       .setName('rename')

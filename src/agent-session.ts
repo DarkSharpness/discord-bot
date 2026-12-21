@@ -477,6 +477,16 @@ export class AgentSession {
     await this.markExited();
   }
 
+  /** Stop the CLI without posting an exited notice (for an immediate in-place restart). */
+  async stopQuietly(): Promise<void> {
+    await this.pollTranscript(Infinity).catch(() => {});
+    this.stopWatching();
+    await tmux.killSession(this.record.tmux);
+    this.record.status = 'exited';
+    this.setBusy(false);
+    await this.ctx.save();
+  }
+
   private async markExited(): Promise<void> {
     if (this.record.status === 'exited') return;
     this.stopWatching();

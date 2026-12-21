@@ -186,8 +186,11 @@ export class Room {
     if (this.record.agent.status === 'running') this.session.watch();
   }
 
-  async restart(): Promise<void> {
-    if (await this.session.alive()) throw new UserError(`${this.name} is already running.`);
+  async restart(force = false): Promise<void> {
+    if (await this.session.alive()) {
+      if (!force) throw new UserError(`${this.name} is already running.`);
+      await this.session.stopQuietly();
+    }
     await this.session.start(this.record.agent.sessionId);
     void this.afterStart();
   }

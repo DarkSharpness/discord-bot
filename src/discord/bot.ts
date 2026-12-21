@@ -444,9 +444,33 @@ export class Relay {
       }
       case 'restart': {
         const room = this.roomFor(i);
+        const newMode = opt('mode');
+        const rawModel = opt('model');
+        const changing = Boolean(newMode || rawModel);
+        if (changing) {
+          this.mayManage(room, i.user.id, 'change settings for');
+          const adapter = adapterFor(room.record.agent.kind);
+          if (newMode && !adapter.modes.includes(newMode)) {
+            throw new UserError(`Unknown mode for ${room.record.agent.kind}. Choose one of: ${adapter.modes.join(', ')}`);
+          }
+        }
         await i.deferReply({ flags: EPHEMERAL });
-        await room.restart();
-        return void (await i.editReply(`Restarting ${room.name}…`));
+        const changes: string[] = [];
+        if (newMode) {
+          room.record.agent.mode = newMode;
+          changes.push(`mode: \`${newMode}\``);
+        }
+        if (rawModel) {
+          const cleaned = await this.cleanModel(room.record.agent.kind, rawModel);
+          if (cleaned) {
+            room.record.agent.model = cleaned;
+            changes.push(`model: \`${cleaned}\``);
+          }
+        }
+        if (changes.length) await this.store.save();
+        await room.restart(changing);
+        if (changes.length) await room.notice(`-# 🔄 Restarted **${room.name}** (${changes.join(' · ')})`);
+        return void (await i.editReply(changes.length ? `Restarted ${room.name} (${changes.join(', ')}).` : `Restarting ${room.name}…`));
       }
       case 'kill': {
         const room = this.roomFor(i);
@@ -1243,7 +1267,7 @@ export class Relay {
     if (!this.allowed(i.user.id, i.guildId)) return i.respond([]);
     const focused = i.options.getFocused(true);
     const value = String(focused.value);
-    const kind = i.options.getString('agent') ?? this.config.defaultAgent;
+    const kind = i.options.getString('agent') ?? this.rooms.get(i.channelId)?.record.agent.kind ?? this.config.defaultAgent;
     let choices: { name: string; value: string }[] = [];
     if (focused.name === 'dir') {
       choices = await this.completeDir(value, i.guildId, i.user.id);
