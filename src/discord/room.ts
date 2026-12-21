@@ -318,24 +318,37 @@ export class Room {
     for (const e of keep) await message.react(e).catch(() => {});
   }
 
-  /** The agent's input queue moved: update the message it concerns. */
-  private async inputState(text: string, state: 'queued' | 'started' | 'absorbed'): Promise<void> {
+  /** Match unread in-flight items against a transcript prompt (exact, or contained when CLI batches queued messages). */
+  private matchInFlight(text: string): TrackedMessage[] {
     const key = normalize(text);
-    const item = this.inFlight.find((t) => normalize(t.text) === key && !t.read);
+    const exact = this.inFlight.find((t) => !t.read && normalize(t.text) === key);
+    if (exact) return [exact];
+    return this.inFlight.filter((t) => {
+      if (t.read) return false;
+      const tk = normalize(t.text);
+      return tk.length >= 8 && key.includes(tk);
+    });
+  }
+
+  /** The agent's input queue moved: update the message(s) it concerns. */
+  private async inputState(text: string, state: 'queued' | 'started' | 'absorbed'): Promise<void> {
+    const items = this.matchInFlight(text);
     if (state === 'started') {
       // A new turn: whatever an earlier turn read is done.
       const finished = this.inFlight.filter((t) => t.read && t.state === 'working');
       this.inFlight = this.inFlight.filter((t) => !finished.includes(t));
       for (const t of finished) await this.react(t.id, DONE);
     }
-    if (!item) return;
-    if (state === 'queued') {
-      if (item.state === 'working') await this.react(item.id, QUEUED);
-      item.state = 'waiting';
-    } else {
-      item.read = true;
-      if (item.state === 'waiting') await this.react(item.id, WORKING);
-      item.state = 'working';
+    if (!items.length) return;
+    for (const item of items) {
+      if (state === 'queued') {
+        if (item.state === 'working') await this.react(item.id, QUEUED);
+        item.state = 'waiting';
+      } else {
+        item.read = true;
+        if (item.state === 'waiting') await this.react(item.id, WORKING);
+        item.state = 'working';
+      }
     }
     await this.ctx.store.save();
   }
@@ -472,8 +485,7 @@ export class Room {
       tool: async (step) => this.agentTool(step),
       terminalPrompt: async (text) => {
         // After a restart the session no longer knows what the relay typed: a tracked message is ours.
-        const key = normalize(text);
-        if (this.inFlight.some((t) => normalize(t.text) === key && !t.read)) return this.inputState(text, 'started');
+        if (this.matchInFlight(text).length) return this.inputState(text, 'started');
         if (text.startsWith(AGENT_MESSAGE_PREFIX)) return; // our own delivery, already shown as 📨
         this.humanTurn = true; // someone typed in the terminal
         const quoted = text.slice(0, 1500).split('\n').map((l) => `> ${l}`).join('\n');

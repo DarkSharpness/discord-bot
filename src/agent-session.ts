@@ -736,10 +736,14 @@ export class AgentSession {
       case 'error':
         return this.sink.error(item.text);
       case 'prompt': {
-        const i = this.sent.indexOf(normalize(item.text));
-        if (i >= 0) {
-          this.sent.splice(i, 1);
-          // Without input-queue records (Codex steering), a prompt that follows a turn start began
+        const key = normalize(item.text);
+        const matched = this.sent.filter((s) => s === key || (s.length >= 8 && key.includes(s)));
+        if (matched.length) {
+          for (const s of matched) {
+            const idx = this.sent.indexOf(s);
+            if (idx >= 0) this.sent.splice(idx, 1);
+          }
+          // Without input-queue records (Codex steering, agy batching), a prompt that follows a turn start began
           // that turn; one that arrives mid-turn was folded into the running turn.
           this.sink.inputState(item.text, this.adapter.inputQueue || this.freshTurn ? 'started' : 'absorbed');
           this.freshTurn = false;
