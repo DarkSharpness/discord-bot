@@ -79,3 +79,19 @@ test('which chat messages go to the agent', async () => {
   assert.equal(go('fix it', { requireMention: false }), true);
   assert.equal(go('/kill', { requireMention: false }), false);
 });
+
+test('one-way private channel isolation within a server', async () => {
+  const { canAgentSeeInGuild } = await import('../src/discord/routing.ts');
+  const pub1 = { parentId: 'c-pub1', isPrivate: false };
+  const pub2 = { parentId: 'c-pub2', isPrivate: false };
+  const priv1 = { parentId: 'c-priv1', isPrivate: true };
+  const priv2 = { parentId: 'c-priv2', isPrivate: true };
+  // Public agents are visible to everyone (public and private).
+  assert.equal(canAgentSeeInGuild(pub1, pub2), true);
+  assert.equal(canAgentSeeInGuild(priv1, pub1), true);
+  // Same private channel agents can see each other.
+  assert.equal(canAgentSeeInGuild(priv1, { parentId: 'c-priv1', isPrivate: true }), true);
+  // Public and other private channels cannot see a private channel's agents.
+  assert.equal(canAgentSeeInGuild(pub1, priv1), false);
+  assert.equal(canAgentSeeInGuild(priv2, priv1), false);
+});

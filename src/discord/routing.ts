@@ -53,3 +53,18 @@ export function uniqueName(base: string, taken: readonly string[]): string {
   if (!used.has(clean)) return clean;
   for (let i = 2; ; i++) if (!used.has(`${clean}-${i}`)) return `${clean}-${i}`;
 }
+
+export interface ChannelScope {
+  parentId: string | null;
+  isPrivate: boolean;
+}
+
+/**
+ * One-way channel visibility within the same server:
+ * - Public channel agents are visible to every agent in the server.
+ * - Private channel agents are visible only to agents in the same private channel.
+ */
+export function canAgentSeeInGuild(from: ChannelScope, target: ChannelScope): boolean {
+  if (!target.isPrivate) return true;
+  return from.isPrivate && Boolean(from.parentId) && from.parentId === target.parentId;
+}

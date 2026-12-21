@@ -23,8 +23,8 @@ export interface RelayContext {
   store: Store;
   log(message: string): void;
   claimedTranscripts(): Set<string>;
-  /** Where the server's agent directory (for list_agents) is written. */
-  directoryFile(guildId: string): string;
+  /** Where the server's (or private channel's) agent directory is written. */
+  directoryFile(guildId: string, channelId?: string): string;
   /** Deliver a send_message from one agent to another agent of the same server. */
   routeAgentMessage(from: Room, entry: OutboxEntry, sourceUrl: string): Promise<void>;
   /** Whether `name` is a relay agent of the server (rather than a subagent or a local session). */
@@ -107,7 +107,7 @@ export class Room {
       get instructions() {
         return relayInstructions(agent.handle);
       },
-      directoryFile: ctx.directoryFile(record.guildId),
+      directoryFile: ctx.directoryFile(record.guildId, record.channelId),
       save: () => ctx.store.save(),
       claimedTranscripts: () => ctx.claimedTranscripts(),
       log: ctx.log,

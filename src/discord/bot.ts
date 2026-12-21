@@ -43,7 +43,7 @@ import { parseContext, renderContext } from '../format/context.ts';
 import { helpCard, isHelpTopic, type HelpTopic } from './help.ts';
 import { Poster } from './poster.ts';
 import { Room, type RelayContext } from './room.ts';
-import { blockedCommand, forAgent, NAME, stripBotMention, uniqueName } from './routing.ts';
+import { blockedCommand, canAgentSeeInGuild, forAgent, NAME, stripBotMention, uniqueName, type ChannelScope } from './routing.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const EPHEMERAL = MessageFlags.Ephemeral;
@@ -79,7 +79,13 @@ export class Relay {
       store: this.store,
       log: (message) => console.log(new Date().toISOString(), message),
       claimedTranscripts: () => new Set([...this.rooms.values()].map((r) => r.record.agent.transcript).filter((t): t is string => !!t)),
-      directoryFile: (guildId) => join(config.dataDir, 'directory', `${guildId}.json`),
+      directoryFile: (guildId, channelId) => {
+        if (channelId) {
+          const scope = this.channelScope(channelId);
+          if (scope.isPrivate && scope.parentId) return join(config.dataDir, 'directory', `${guildId}-${scope.parentId}.json`);
+        }
+        return join(config.dataDir, 'directory', `${guildId}.json`);
+      },
       routeAgentMessage: (from, entry, sourceUrl) => this.routeAgentMessage(from, entry, sourceUrl),
       isAgent: (guildId, name) => this.roomsIn(guildId).some((r) => r.name.toLowerCase() === name.toLowerCase()),
       spawnAgent: (from, request) => this.spawnAgent(from, request),
@@ -180,6 +186,29 @@ export class Relay {
     }
   }
 
+  /** Whether a channel (or a thread's parent channel) is private (`@everyone` lacks ViewChannel). */
+  private channelScope(channelId: string): ChannelScope {
+    const ch = this.client.channels.cache.get(channelId);
+    if (!ch || ch.isDMBased()) return { parentId: null, isPrivate: false };
+    const parent = ch.isThread() ? ch.parent : ch;
+    if (!parent || parent.isDMBased()) return { parentId: null, isPrivate: ch.type === ChannelType.PrivateThread };
+    const everyoneCanView = parent.permissionsFor(parent.guild.roles.everyone)?.has('ViewChannel');
+    const isPrivate = ch.type === ChannelType.PrivateThread || everyoneCanView === false;
+    return { parentId: parent.id, isPrivate };
+  }
+
+  /** Whether `userId` may see `room` in Discord (owner always; members need ViewChannel on the thread/parent). */
+  private canUserViewRoom(room: Room, userId: string): boolean {
+    if (this.isOwner(userId)) return true;
+    const ch = this.client.channels.cache.get(room.id);
+    if (!ch || ch.isDMBased()) return false;
+    return ch.permissionsFor(userId)?.has('ViewChannel') === true;
+  }
+
+  private canAgentReach(from: Room, target: Room): boolean {
+    return canAgentSeeInGuild(this.channelScope(from.id), this.channelScope(target.id));
+  }
+
   /** Display name for a Discord server, disambiguated with its last 4 digits if two servers share a name. */
   private guildLabel(guildId: string): string {
     const guild = this.client.guilds.cache.get(guildId);
@@ -200,10 +229,17 @@ export class Relay {
     return [...this.rooms.values()].filter((r) => r.record.guildId !== guildId && ids.has(r.record.agent.id));
   }
 
+  private async writeDirectoryFile(key: string, file: string, body: string): Promise<void> {
+    if (this.directories.get(key) === body) return;
+    await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+    await writeFile(`${file}.tmp`, body, { mode: 0o600 });
+    await rename(`${file}.tmp`, file);
+    this.directories.set(key, body);
+  }
+
   /**
-   * Refresh each server's agent directory and retry queued agent messages.
-   * The directory is read by list_agents (agents + remoteAgents) and by native
-   * SendMessage / send_message guards (agents + peers — never remoteAgents).
+   * Refresh each server's agent directory (public scope + each private channel
+   * scope) and retry queued agent messages.
    */
   private async housekeep(): Promise<void> {
     const serverPeers = (this.store.data.serverPeers ??= {});
@@ -212,16 +248,19 @@ export class Relay {
       ...Object.keys(this.store.data.peers),
       ...Object.keys(serverPeers),
     ]);
+    const toEntry = (r: Room): DirectoryEntry => ({
+      id: r.record.agent.id,
+      name: r.name,
+      sessionId: r.record.agent.sessionId,
+      kind: r.record.agent.kind,
+      cwd: r.record.agent.cwd,
+      status: r.state,
+      queued: r.record.agent.inbox.length,
+    });
     for (const guildId of guilds) {
-      const agents: DirectoryEntry[] = this.roomsIn(guildId).map((r) => ({
-        id: r.record.agent.id,
-        name: r.name,
-        sessionId: r.record.agent.sessionId,
-        kind: r.record.agent.kind,
-        cwd: r.record.agent.cwd,
-        status: r.state,
-        queued: r.record.agent.inbox.length,
-      }));
+      const guildRooms = this.roomsIn(guildId);
+      const scoped = guildRooms.map((r) => ({ room: r, scope: this.channelScope(r.id) }));
+      const publicAgents = scoped.filter((x) => !x.scope.isPrivate).map((x) => toEntry(x.room));
       // Cross-server relay agents: exposed to Relay MCP only (no sessionId, never read by native guards).
       const remoteAgents: DirectoryEntry[] = this.allowedRemoteRooms(guildId).map((r) => ({
         id: r.record.agent.id,
@@ -232,20 +271,23 @@ export class Relay {
         queued: r.record.agent.inbox.length,
       }));
       const peers = (this.store.data.peers[guildId] ?? []).map(({ sessionId, name, kind }) => ({ sessionId, name, ...(kind && { kind }) }));
-      const body = JSON.stringify({ agents, remoteAgents, peers }, null, 1);
-      if (this.directories.get(guildId) === body) continue;
-      const file = this.ctx.directoryFile(guildId);
-      await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-      await writeFile(`${file}.tmp`, body, { mode: 0o600 });
-      await rename(`${file}.tmp`, file);
-      this.directories.set(guildId, body);
+      // Public directory: only public-channel agents (never leaks private-channel agents).
+      await this.writeDirectoryFile(guildId, this.ctx.directoryFile(guildId), JSON.stringify({ agents: publicAgents, remoteAgents, peers }, null, 1));
+      // Each private channel gets its own directory: public agents + agents in that same private channel.
+      const privateParents = new Set(scoped.filter((x) => x.scope.isPrivate && x.scope.parentId).map((x) => x.scope.parentId!));
+      for (const parentId of privateParents) {
+        const samePrivate = scoped.filter((x) => x.scope.isPrivate && x.scope.parentId === parentId).map((x) => toEntry(x.room));
+        const agents = [...publicAgents, ...samePrivate];
+        const key = `${guildId}-${parentId}`;
+        await this.writeDirectoryFile(key, join(this.config.dataDir, 'directory', `${key}.json`), JSON.stringify({ agents, remoteAgents, peers }, null, 1));
+      }
     }
     for (const room of this.rooms.values()) await room.drain().catch((e) => this.ctx.log(`drain ${room.name}: ${e.message}`));
   }
 
-  /** send_message from one agent to another: same server, or an allowed cross-server relay peer. */
+  /** send_message from one agent to another: same server (respecting private channel isolation), or an allowed cross-server relay peer. */
   private async routeAgentMessage(from: Room, entry: OutboxEntry, sourceUrl: string): Promise<void> {
-    const localPeers = this.roomsIn(from.record.guildId).filter((r) => r !== from);
+    const localPeers = this.roomsIn(from.record.guildId).filter((r) => r !== from && this.canAgentReach(from, r));
     const localTarget = localPeers.find((r) => r.record.agent.id === entry.toId) ?? localPeers.find((r) => r.name === entry.to);
     const fromAvatar = await from.ensureFreshAvatar();
     if (localTarget) {
@@ -1045,7 +1087,9 @@ export class Relay {
   private async fileRoots(guildId: string | null, userId: string): Promise<{ roots: string[]; denied: string[] }> {
     const owner = this.isOwner(userId);
     const cwds: string[] = [];
-    for (const r of this.roomsIn(guildId)) if (owner || (await this.inWorkspace(r.record.agent.cwd))) cwds.push(r.record.agent.cwd);
+    for (const r of this.roomsIn(guildId)) {
+      if (owner || (this.canUserViewRoom(r, userId) && (await this.inWorkspace(r.record.agent.cwd)))) cwds.push(r.record.agent.cwd);
+    }
     return { roots: [...this.config.workspaceRoots.map((r) => resolve(expandHome(r))), ...cwds], denied: [this.config.dataDir] };
   }
 
@@ -1080,7 +1124,7 @@ export class Relay {
     const icon = { idle: '💤 idle', working: '⏳ working', stopped: '⏹️ stopped' };
     const room = this.rooms.get(channelId);
     if (!room) {
-      const rooms = this.roomsIn(guildId);
+      const rooms = this.roomsIn(guildId).filter((r) => this.canUserViewRoom(r, userId));
       if (rooms.length === 0) return 'No agents in this server yet. Use /new.';
       return rooms.map((r) => `<#${r.id}> **${r.name}** · ${r.record.agent.kind} · ${icon[r.state]}${r.record.agent.inbox.length ? ` · ${r.record.agent.inbox.length} queued` : ''}`).join('\n');
     }
@@ -1202,7 +1246,7 @@ export class Relay {
     const kind = i.options.getString('agent') ?? this.config.defaultAgent;
     let choices: { name: string; value: string }[] = [];
     if (focused.name === 'dir') {
-      choices = await this.completeDir(value, i.guildId, this.isOwner(i.user.id));
+      choices = await this.completeDir(value, i.guildId, i.user.id);
     } else if (focused.name === 'mode') {
       choices = (adapters[kind]?.modes ?? []).filter((m) => m.startsWith(value)).map((m) => ({ name: m, value: m }));
     } else if (focused.name === 'path') {
@@ -1371,13 +1415,17 @@ export class Relay {
   }
 
   /** Directory completion: recent agent dirs and roots, then path-prefix completion. */
-  private async completeDir(value: string, guildId: string | null, owner: boolean): Promise<{ name: string; value: string }[]> {
+  private async completeDir(value: string, guildId: string | null, userId: string): Promise<{ name: string; value: string }[]> {
+    const owner = this.isOwner(userId);
     const rootDirs = this.config.workspaceRoots.map((r) => resolve(expandHome(r)));
     const under = (p: string) => rootDirs.some((root) => p === root || p.startsWith(root.replace(/\/?$/, '/')));
     // Everyone but the owner browses only inside the workspace roots.
     if (!owner && value.includes('/') && !(await this.inWorkspace(dirname(expandHome(value).replace(/\/$/, '/x'))))) value = '';
     if (!value.includes('/')) {
-      const recent = this.roomsIn(guildId).map((r) => r.record.agent.cwd).filter((d) => owner || under(d));
+      const recent = this.roomsIn(guildId)
+        .filter((r) => this.canUserViewRoom(r, userId))
+        .map((r) => r.record.agent.cwd)
+        .filter((d) => owner || under(d));
       return [...new Set([...recent, ...this.config.workspaceRoots])]
         .filter((d) => !value || d.toLowerCase().includes(value.toLowerCase()))
         .map((d) => ({ name: d, value: d }));
