@@ -818,20 +818,22 @@ export class Relay {
     if (running >= this.config.maxAgentsPerServer) {
       throw new UserError(`This server already runs ${running} agents (limit ${this.config.maxAgentsPerServer}). Ask the user to stop one first.`);
     }
-    const kind = from.record.agent.kind;
+    const kind = request.agent ?? from.record.agent.kind;
+    adapterFor(kind);
     const name = this.checkName(guildId, request.name, kind);
     const cwd = await this.resolveDir(request.dir, from.lastSpeaker);
     const thread = await this.client.channels.fetch(from.id);
     const parent = thread?.isThread() ? thread.parent : null;
     if (!parent || !parent.isTextBased()) throw new UserError("Could not find the channel of this agent's thread.");
+    const mode = (kind === from.record.agent.kind ? from.record.agent.mode : undefined) ?? this.config.agents[kind]?.mode;
     return this.createAgent({
       channel: parent as GuildTextBasedChannel,
       guildId,
       name,
       kind,
       cwd,
-      model: request.model ?? this.config.agents[kind]?.model,
-      mode: from.record.agent.mode ?? this.config.agents[kind]?.mode,
+      model: (await this.cleanModel(kind, request.model)) ?? this.config.agents[kind]?.model,
+      mode,
       prompt: request.task,
       member: from.lastSpeaker,
       spawnedBy: from,

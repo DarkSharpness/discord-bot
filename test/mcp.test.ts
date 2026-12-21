@@ -117,10 +117,10 @@ test('spawn_agent and stop_agent wait for the relay to answer', () =>
       }
     };
     const [spawned, request] = await Promise.all([
-      rpc('tools/call', { name: 'spawn_agent', arguments: { name: 'rev', dir: '/root/agent/x', task: 'review it' } }),
+      rpc('tools/call', { name: 'spawn_agent', arguments: { name: 'rev', dir: '/root/agent/x', task: 'review it', agent: 'agy' } }),
       answer({ ok: true, text: 'Started rev' }),
     ]);
-    assert.deepEqual([request.type, request.name, request.dir, request.task], ['spawn', 'rev', '/root/agent/x', 'review it']);
+    assert.deepEqual([request.type, request.name, request.dir, request.task, request.agent], ['spawn', 'rev', '/root/agent/x', 'review it', 'agy']);
     assert.equal(spawned.result.content[0].text, 'Started rev');
     assert.ok(!existsSync(join(replies, `${request.id}.json`)), 'the reply is consumed');
 

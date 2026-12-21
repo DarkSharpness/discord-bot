@@ -35,7 +35,7 @@ export interface OutboxEntry {
 
 /** spawn_agent / stop_agent: the relay acts, then answers in RELAY_REPLIES/<id>.json. */
 export type ControlEntry =
-  | { type: 'spawn'; id: string; name: string; dir: string; task: string; model?: string; at: number }
+  | { type: 'spawn'; id: string; name: string; dir: string; task: string; agent?: string; model?: string; at: number }
   | { type: 'stop'; id: string; target?: string; at: number };
 
 export interface ControlReply {
@@ -82,6 +82,7 @@ const TOOLS = [
         name: { type: 'string', description: 'Unique name: letters, digits, - and _ (max 32)' },
         dir: { type: 'string', description: 'Absolute working directory (created if under the workspace root)' },
         task: { type: 'string', description: 'Self-contained first message: what it should do' },
+        agent: { type: 'string', enum: ['claude', 'codex', 'agy'], description: 'Which CLI to run (optional; defaults to your own kind)' },
         model: { type: 'string', description: 'Model (optional)' },
       },
       required: ['name', 'dir', 'task'],
@@ -140,7 +141,16 @@ async function call(name: string, args: Record<string, unknown>): Promise<string
   if (name === 'spawn_agent') {
     const str = (k: string) => (typeof args[k] === 'string' ? (args[k] as string).trim() : '');
     if (!str('name') || !str('dir') || !str('task')) throw new Error('name, dir and task are required');
-    return control({ type: 'spawn', id: randomUUID(), name: str('name'), dir: str('dir'), task: str('task'), model: str('model') || undefined, at: Date.now() });
+    return control({
+      type: 'spawn',
+      id: randomUUID(),
+      name: str('name'),
+      dir: str('dir'),
+      task: str('task'),
+      agent: str('agent') || undefined,
+      model: str('model') || undefined,
+      at: Date.now(),
+    });
   }
   if (name === 'stop_agent') {
     const target = typeof args.name === 'string' && args.name.trim() ? args.name.replace(/^@/, '').trim() : undefined;
