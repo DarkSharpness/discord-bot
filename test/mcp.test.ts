@@ -63,16 +63,18 @@ test('MCP handshake and tool list', () =>
     assert.equal((await rpc('nope')).error.code, -32601);
   }));
 
-test('list_agents leaves out the caller', () =>
+test('list_agents shows caller identity and lists others with ids', () =>
   withServer(async (rpc) => {
     const { result } = await rpc('tools/call', { name: 'list_agents', arguments: {} });
     const text = result.content[0].text as string;
-    assert.match(text, /reviewer · claude · idle · \/b/);
-    assert.match(text, /codex · codex · working \(2 queued\)/);
-    assert.doesNotMatch(text, /^claude/m);
+    assert.match(text, /^You are: claude \[id: me\] \(claude · \/a\)/);
+    assert.match(text, /reviewer \[id: r1\] · claude · idle · \/b/);
+    assert.match(text, /codex \[id: c1\] · codex · working \(2 queued\)/);
+    assert.match(text, /NDA-dev\/maintain \[id: x1\] · agy · idle · \/d/);
+    assert.doesNotMatch(text, /^claude \[id:/m);
   }));
 
-test('send_message appends to the outbox; unknown names and self are errors', () =>
+test('send_message appends to the outbox by name or UUID; unknown targets and self are errors', () =>
   withServer(async (rpc, { outbox }) => {
     const ok = await rpc('tools/call', { name: 'send_message', arguments: { to: '@Reviewer', message: 'please review', summary: 'review' } });
     assert.equal(ok.result.isError, undefined);
@@ -81,9 +83,12 @@ test('send_message appends to the outbox; unknown names and self are errors', ()
     assert.match(busy.result.content[0].text, /queued/);
     const self = await rpc('tools/call', { name: 'send_message', arguments: { to: 'claude', message: 'me?' } });
     assert.equal(self.result.isError, true);
+    assert.match(self.result.content[0].text, /yourself/);
+    const selfId = await rpc('tools/call', { name: 'send_message', arguments: { to: 'me', message: 'me?' } });
+    assert.equal(selfId.result.isError, true);
     const unknown = await rpc('tools/call', { name: 'send_message', arguments: { to: 'ghost', message: 'x' } });
-    assert.match(unknown.result.content[0].text, /No agent named "ghost". Known: reviewer, codex, NDA-dev\/maintain/);
-    const remote = await rpc('tools/call', { name: 'send_message', arguments: { to: 'NDA-dev/maintain', message: 'cross-server hi' } });
+    assert.match(unknown.result.content[0].text, /No agent named or with id "ghost". Known: reviewer \[r1\], codex \[c1\], NDA-dev\/maintain \[x1\]/);
+    const remote = await rpc('tools/call', { name: 'send_message', arguments: { to: 'x1', message: 'cross-server hi by id' } });
     assert.equal(remote.result.isError, undefined);
     const lines = (await readFile(outbox, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
     assert.deepEqual(
@@ -91,7 +96,7 @@ test('send_message appends to the outbox; unknown names and self are errors', ()
       [
         ['reviewer', 'r1', 'please review', 'review'],
         ['codex', 'c1', 'hi', undefined],
-        ['NDA-dev/maintain', 'x1', 'cross-server hi', undefined],
+        ['NDA-dev/maintain', 'x1', 'cross-server hi by id', undefined],
       ],
     );
   }));

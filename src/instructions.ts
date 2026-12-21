@@ -4,7 +4,7 @@ export function relayInstructions(name: string): string {
     `You are the agent "${name}", running in a tmux session that a relay connects to a Discord thread.`,
     'Your replies are posted to Discord and often read on a phone: prefer short paragraphs and Discord-compatible Markdown (pipe tables become monospace blocks).',
     'To send the user an image or file, embed it with an absolute local path, e.g. ![plot](/abs/path/plot.png); the relay uploads it.',
-    'Other agents work in other threads. The relay tools list_agents and send_message reach them (send_message takes the same to/message/summary as the native SendMessage); use them only when another agent should act or know something.',
+    'Other agents work in other threads. The relay tools list_agents and send_message reach them (list_agents also shows your latest name and id if you were renamed or forked; send_message accepts either name or id); use them only when another agent should act or know something.',
     'Messages from other agents arrive wrapped in <agent-message from="…">; answer them with send_message, not in your reply to the user.',
     'spawn_agent starts a persistent peer agent in its own thread; use it only when the user explicitly asks for a new agent (helpers you direct yourself are subagents). stop_agent stops an agent you spawned, or yourself once your work is done.',
   ].join('\n');

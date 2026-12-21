@@ -49,7 +49,7 @@ const REPLY_TIMEOUT_MS = 120_000;
 const TOOLS = [
   {
     name: 'list_agents',
-    description: 'List the other agents you can message (same Discord server, plus any cross-server agents allowed by the owner): name, kind, status and working directory.',
+    description: 'Show your own current name & id, and list the other agents you can message (same Discord server, plus any cross-server agents allowed by the owner): name, id, kind, status and working directory.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
@@ -61,7 +61,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        to: { type: 'string', description: 'Agent name, as list_agents shows it' },
+        to: { type: 'string', description: 'Target agent name or UUID id, as list_agents shows it' },
         message: { type: 'string', description: 'The message' },
         summary: { type: 'string', description: 'A few words describing it (optional)' },
       },
@@ -101,14 +101,21 @@ const TOOLS = [
   },
 ];
 
-function others(): DirectoryEntry[] {
+function allEntries(): DirectoryEntry[] {
   try {
     const dir = JSON.parse(readFileSync(RELAY_DIRECTORY, 'utf8')) as { agents?: DirectoryEntry[]; remoteAgents?: DirectoryEntry[] };
-    const all = [...(dir.agents ?? []), ...(dir.remoteAgents ?? [])];
-    return all.filter((a) => a.id !== RELAY_AGENT_ID);
+    return [...(dir.agents ?? []), ...(dir.remoteAgents ?? [])];
   } catch {
     return [];
   }
+}
+
+function selfEntry(): DirectoryEntry | undefined {
+  return allEntries().find((a) => a.id === RELAY_AGENT_ID);
+}
+
+function others(): DirectoryEntry[] {
+  return allEntries().filter((a) => a.id !== RELAY_AGENT_ID);
 }
 
 /** Append a spawn/stop request and wait for the relay's answer. */
@@ -140,21 +147,29 @@ async function call(name: string, args: Record<string, unknown>): Promise<string
     return control({ type: 'stop', id: randomUUID(), target, at: Date.now() });
   }
   if (name === 'list_agents') {
+    const me = selfEntry();
+    const selfLine = me ? `You are: ${me.name} [id: ${me.id}] (${me.kind} · ${me.cwd})` : RELAY_AGENT_ID ? `You are: [id: ${RELAY_AGENT_ID}]` : '';
     const agents = others();
-    if (!agents.length) return 'No other agents in this server.';
-    return agents.map((a) => `${a.name} · ${a.kind} · ${a.status}${a.queued ? ` (${a.queued} queued)` : ''} · ${a.cwd}`).join('\n');
+    const body = agents.length
+      ? agents.map((a) => `${a.name} [id: ${a.id}] · ${a.kind} · ${a.status}${a.queued ? ` (${a.queued} queued)` : ''} · ${a.cwd}`).join('\n')
+      : 'No other agents in this server.';
+    return selfLine ? `${selfLine}\n\nOther agents:\n${body}` : body;
   }
   if (name === 'send_message') {
     const to = String(args.to ?? '').replace(/^@/, '').trim();
     const message = String(args.message ?? '').trim();
     if (!message) throw new Error('message is empty');
     const summary = typeof args.summary === 'string' && args.summary.trim() ? args.summary.trim() : undefined;
-    const target = others().find((a) => a.name.toLowerCase() === to.toLowerCase());
-    if (!target) throw new Error(`No agent named "${to}". Known: ${others().map((a) => a.name).join(', ') || '(none)'}`);
+    const me = selfEntry();
+    if (to.toLowerCase() === RELAY_AGENT_ID.toLowerCase() || (me && to.toLowerCase() === me.name.toLowerCase())) {
+      throw new Error(`Cannot send_message to yourself (${me ? `"${me.name}", id ${me.id}` : RELAY_AGENT_ID}).`);
+    }
+    const target = others().find((a) => a.id.toLowerCase() === to.toLowerCase() || a.name.toLowerCase() === to.toLowerCase());
+    if (!target) throw new Error(`No agent named or with id "${to}". Known: ${others().map((a) => `${a.name} [${a.id}]`).join(', ') || '(none)'}`);
     const entry: OutboxEntry = { id: randomUUID(), to: target.name, toId: target.id, message, summary, at: Date.now() };
     appendFileSync(RELAY_OUTBOX, JSON.stringify(entry) + '\n', { mode: 0o600 });
     const when = target.status === 'idle' ? 'it will be delivered right away' : `${target.name} is ${target.status}; it is queued until they are free`;
-    return `Sent to ${target.name}: ${when}. Any reply arrives later as a new message.`;
+    return `Sent to ${target.name} [${target.id}]: ${when}. Any reply arrives later as a new message.`;
   }
   throw new Error(`Unknown tool ${name}`);
 }
