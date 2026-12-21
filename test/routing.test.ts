@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { blockedCommand, stripBotMention, uniqueName } from '../src/discord/routing.ts';
-import { findMenu } from '../src/screen.ts';
+import { findMenu, findMenuCursor } from '../src/screen.ts';
 
 test('strips bot user and role mentions', () => {
   assert.deepEqual(stripBotMention('<@123> hi <@&9>', '123', ['9']), { mentioned: true, text: 'hi' });
@@ -37,6 +37,7 @@ test('finds a numbered menu with a cursor', () => {
     { key: '2', label: 'Yes, and always allow access to /tmp from this project' },
     { key: '3', label: 'No' },
   ]);
+  assert.equal(findMenuCursor(screen), '1');
 });
 
 test('a numbered list without a cursor is not a menu', () => {

@@ -11,24 +11,33 @@ const OPTION = /^\s*([❯›>▶]\s*)?(\d{1,2})[.)]\s+(\S.*?)\s*$/;
 
 /** Find a numbered menu with a cursor in the bottom part of the screen. */
 export function findMenu(screen: string, scan = 30): MenuOption[] | null {
+  return scanMenu(screen, scan)?.options ?? null;
+}
+
+/** Return the option key currently highlighted by the cursor in an open menu, if any. */
+export function findMenuCursor(screen: string, scan = 30): string | null {
+  return scanMenu(screen, scan)?.cursorKey ?? null;
+}
+
+function scanMenu(screen: string, scan: number): { options: MenuOption[]; cursorKey: string } | null {
   const lines = screen.split('\n').slice(-scan);
   const options = new Map<string, string>();
-  let cursor = false;
+  let cursorKey: string | null = null;
   for (const line of lines) {
     const m = line.match(OPTION);
     if (!m) continue;
     const key = m[2]!;
     if (key === '1') {
       options.clear(); // a new list starts; keep the last one on screen
-      cursor = false;
+      cursorKey = null;
     }
     if (!options.has(key) && key === String(options.size + 1)) {
       options.set(key, m[3]!.replace(/\s{2,}.*$/, ''));
-      if (m[1]) cursor = true;
+      if (m[1]) cursorKey = key;
     }
   }
-  if (options.size < 2 || !cursor) return null;
-  return [...options].map(([key, label]) => ({ key, label }));
+  if (options.size < 2 || !cursorKey) return null;
+  return { options: [...options].map(([key, label]) => ({ key, label })), cursorKey };
 }
 
 /** Last `rows` lines of a screen, safe to put inside a Discord code block. */

@@ -31,7 +31,7 @@ import type { ControlEntry, DirectoryEntry, OutboxEntry } from '../mcp/server.ts
 import { agentMessage } from '../instructions.ts';
 import { localSessions } from '../claude-registry.ts';
 import { hasAgySession, localAgySessions } from '../agy-registry.ts';
-import { findMenu } from '../screen.ts';
+import { findMenu, findMenuCursor } from '../screen.ts';
 import { Store, type RoomAvatar } from '../store.ts';
 import * as tmux from '../tmux.ts';
 import { commandDefinitions, FORK_HERE, REWIND_HERE } from './commands.ts';
@@ -1255,11 +1255,28 @@ export class Relay {
       const named = CONTROL_KEYS[parsed.arg];
       if (!named) {
         // A menu option: only press it if that menu is still open.
-        const menu = findMenu(await session.screen());
+        const beforeScreen = await session.screen();
+        const menu = findMenu(beforeScreen);
         if (!menu?.some((o) => o.key === parsed.arg)) {
           await i.followUp({ content: 'That menu is no longer open; the view below is current.', flags: EPHEMERAL });
         } else {
           await session.keys(parsed.arg);
+          // Some CLIs (e.g. Claude) submit immediately on digit; others (e.g. Codex trust dialog)
+          // only move the cursor or ignore digit keys and require Up/Down + Enter.
+          await sleep(250);
+          const midScreen = await session.screen();
+          const stillOpen = findMenu(midScreen);
+          if (stillOpen && JSON.stringify(stillOpen) === JSON.stringify(menu)) {
+            const cur = findMenuCursor(midScreen);
+            const curIdx = stillOpen.findIndex((o) => o.key === cur);
+            const targetIdx = stillOpen.findIndex((o) => o.key === parsed.arg);
+            if (curIdx >= 0 && targetIdx >= 0 && curIdx !== targetIdx) {
+              const stepKey = targetIdx > curIdx ? 'Down' : 'Up';
+              for (let n = 0; n < Math.abs(targetIdx - curIdx); n++) await session.keys(stepKey);
+              await sleep(120);
+            }
+            await session.keys('Enter');
+          }
         }
       } else {
         if (!this.isOwner(i.user.id)) {
