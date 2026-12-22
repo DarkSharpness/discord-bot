@@ -40,7 +40,7 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
   - 选 \`channel\` 可 fork 到本服其他文字频道（仅 owner 可跨服 fork 到其他服务器的频道），新旧子区自动互链方便回看历史。
 • 右键（手机长按）agent 某一轮回复 → 应用（Claude / Codex 支持）：
   - **🔀 Fork from here**：从那一轮结束处分出新子区，原子区不变。
-  - **⏪ Rewind to here**：原地回退对话（不改文件），仅在该 agent 从未被 fork 过时可用。`,
+  - **⏪ Rewind to here**（仅 Codex）：原地回退对话（不改文件），仅在该 agent 从未被 fork 过时可用。`,
 
   files: () => `**看文件**
 • \`/file path\`：在 Discord 里看本机文件或目录。

@@ -195,34 +195,23 @@ export class AgentSession {
     });
   }
 
-  /**
-   * Rewind this session in place to point `at`, conversation only. Claude
-   * drives its own /rewind; Codex is stopped, reverted through app-server and
-   * resumed. 'latest' when there is nothing after `at`; 'failed' when nothing
-   * was changed.
-   */
+  /** Native conversation revert requires an idle session and exclusive access to its rollout. */
   async rewindTo(at: string): Promise<'done' | 'latest' | 'failed'> {
     const r = this.record;
-    if (!this.idle) return 'failed';
-    if (this.adapter.revert) {
-      if (!r.sessionId) return 'failed';
-      const binary = await resolveCommand(this.ctx.launch.command);
-      // Stop quietly (this is not the agent stopping), then revert with the writer free.
-      await this.pollTranscript(Infinity);
-      this.stopWatching();
-      await tmux.killSession(r.tmux);
-      r.status = 'exited';
-      let result: { transcript: string } | null = null;
-      try {
-        result = await this.adapter.revert({ binary, cwd: r.cwd, sessionId: r.sessionId, at, timeoutMs: 120_000 });
-      } finally {
-        await this.start(r.sessionId, false, result?.transcript);
-      }
-      return result ? 'done' : 'latest';
+    if (!this.adapter.revert || !this.idle || !r.sessionId) return 'failed';
+    const binary = await resolveCommand(this.ctx.launch.command);
+    // Stop quietly (this is not the agent stopping), then revert with the writer free.
+    await this.pollTranscript(Infinity);
+    this.stopWatching();
+    await tmux.killSession(r.tmux);
+    r.status = 'exited';
+    let result: { transcript: string } | null = null;
+    try {
+      result = await this.adapter.revert({ binary, cwd: r.cwd, sessionId: r.sessionId, at, timeoutMs: 120_000 });
+    } finally {
+      await this.start(r.sessionId, false, result?.transcript);
     }
-    const next = await this.promptAfter(at);
-    if (!next) return 'latest';
-    return (await this.rewind(next.text, next.laterTwins)) ? 'done' : 'failed';
+    return result ? 'done' : 'latest';
   }
 
   /** A new session continuing this one only up to transcript message `at`. */
@@ -230,77 +219,6 @@ export class AgentSession {
     const r = this.record;
     if (!this.adapter.forkAt || !r.sessionId) throw new UserError(`${r.kind} agents cannot fork from an earlier point.`);
     return this.adapter.forkAt({ binary: await resolveCommand(this.ctx.launch.command), cwd: r.cwd, sessionId: r.sessionId, at, model: r.model, timeoutMs: 180_000 });
-  }
-
-  /**
-   * The first prompt typed after transcript message `uuid` (what a rewind to
-   * `uuid` takes back), and how many later prompts start the same way (the
-   * rewind menu lists newest first, so those must be skipped).
-   */
-  async promptAfter(uuid: string): Promise<{ text: string; laterTwins: number } | null> {
-    const t = this.record.transcript;
-    if (!t) return null;
-    const { records } = await readJsonl(t, 0);
-    const at = records.findIndex((o) => (o as { uuid?: string }).uuid === uuid);
-    if (at < 0) return null;
-    const prompts = records
-      .slice(at + 1)
-      .flatMap((record) => this.adapter.parseTranscript(record))
-      .flatMap((i) => (i.type === 'prompt' ? [i.text] : []));
-    if (!prompts.length) return null;
-    const key = (s: string) => normalize(s).slice(0, 40);
-    return { text: prompts[0]!, laterTwins: prompts.slice(1).filter((p) => key(p) === key(prompts[0]!)).length };
-  }
-
-  /**
-   * Claude's own /rewind, conversation only: back to before `prompt` was sent.
-   * The menu row is found by its text and the confirmation is checked against
-   * it; anything unexpected cancels. False if it could not be done.
-   */
-  rewind(prompt: string, laterTwins = 0): Promise<boolean> {
-    return this.exclusive(async () => {
-      if (!this.idle) return false;
-      const name = this.record.tmux;
-      const screen = () => tmux.capture(name);
-      const key = normalize(prompt).slice(0, 60);
-      const cancel = async () => {
-        for (let i = 0; i < 3 && /Rewind/.test(await screen()); i++) {
-          await tmux.sendKeys(name, 'Escape');
-          await sleep(400);
-        }
-        return false;
-      };
-      await tmux.paste(name, '/rewind');
-      await sleep(1500);
-      if (!/Restore the code and\/or conversation/.test(await screen())) return cancel();
-      let found = false;
-      let skip = laterTwins;
-      for (let i = 0; i < 300 && !found; i++) {
-        await tmux.sendKeys(name, 'Up');
-        await sleep(120);
-        // Only rows of the panel: past prompts above it are drawn with ❯ too.
-        const lines = (await screen()).split('\n');
-        const top = lines.findLastIndex((l) => /Restore the code and\/or conversation/.test(l));
-        const row = (top < 0 ? [] : lines.slice(top + 1)).find((l) => /^\s*❯ /.test(l)) ?? '';
-        const text = normalize(row.replace(/^\s*❯\s*/, '').replace(/…$/, ''));
-        const match = text.length > 0 && key.startsWith(text.slice(0, Math.min(text.length, 60)));
-        if (match && skip > 0) skip--;
-        else found = match;
-        if (/^\s*❯\s*$/.test(row)) break;
-      }
-      if (!found) return cancel();
-      await tmux.sendKeys(name, 'Enter');
-      await sleep(800);
-      const confirm = await screen();
-      if (!/Restore to the point before/.test(confirm) || !normalize(confirm).includes(key.slice(0, 40)) || !/1\. Restore conversation/.test(confirm)) return cancel();
-      await tmux.sendKeys(name, '1');
-      await sleep(300);
-      if (/1\. Restore conversation/.test(await screen())) await tmux.sendKeys(name, 'Enter');
-      await sleep(800);
-      // The message comes back into the input box: clear it.
-      await tmux.sendKeys(name, '-N', String(prompt.length + 20), 'BSpace');
-      return true;
-    });
   }
 
   /**

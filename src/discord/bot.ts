@@ -43,7 +43,7 @@ import { parseContext, renderContext } from '../format/context.ts';
 import { helpCard, isHelpTopic, type HelpTopic } from './help.ts';
 import { Poster } from './poster.ts';
 import { Room, type RelayContext } from './room.ts';
-import { blockedCommand, canAgentSeeInGuild, forAgent, NAME, stripBotMention, uniqueName, type ChannelScope } from './routing.ts';
+import { promptDenial, canAgentSeeInGuild, forAgent, NAME, stripBotMention, uniqueName, type ChannelScope } from './routing.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const EPHEMERAL = MessageFlags.Ephemeral;
@@ -319,12 +319,9 @@ export class Relay {
     const text = stripped.text;
     if (!forAgent({ addressed: mentioned || repliedToRelay, listening: !!room.record.listen, requireMention: this.config.requireMention, text })) return;
 
-    const blocked = blockedCommand(text);
-    if (blocked) {
-      await m.reply({
-        content: `\`/${blocked}\` would swap this thread's conversation for another one, so it is not sent from Discord. Use /fork or 🔀 Fork from here to branch this agent.`,
-        allowedMentions: { repliedUser: false },
-      });
+    const denial = promptDenial(text, room.record.agent.kind);
+    if (denial) {
+      await m.reply({ content: denial, allowedMentions: { repliedUser: false } });
       return;
     }
     const files = await this.download(m, room);
@@ -566,6 +563,8 @@ export class Relay {
     const channel = i.channel;
     if (!channel || !i.inGuild()) throw new UserError('Use /new in a server channel.');
     const kind = opt('agent') ?? this.config.defaultAgent;
+    const denial = promptDenial(opt('prompt') ?? '', kind);
+    if (denial) throw new UserError(denial);
     const adapter = adapterFor(kind);
     const mode = opt('mode') ?? this.config.agents[kind]?.mode;
     if (mode && !adapter.modes.includes(mode)) throw new UserError(`Unknown mode for ${kind}. Choose one of: ${adapter.modes.join(', ')}`);
@@ -740,12 +739,13 @@ export class Relay {
     const agent = room.record.agent;
     if (i.commandName === FORK_HERE) {
       await i.deferReply();
-      const latest = room.record.checkpoints?.at(-1) === cp && cp.sessionId === agent.sessionId && room.session.idle;
-      const sessionId = latest ? cp.sessionId : await room.session.forkAt(cp.uuid);
-      const fork = await this.forkAgent(room, sessionId, { member: i.user.id, fork: latest });
+      // Even the last saved checkpoint can differ from the live conversation after a terminal rewind.
+      const sessionId = await room.session.forkAt(cp.uuid);
+      const fork = await this.forkAgent(room, sessionId, { member: i.user.id, fork: false });
       return void (await i.editReply(`🔀 Forked **${room.name}** from [this point](${i.targetMessage.url}) → <#${fork.id}>`));
     }
     if (i.commandName === REWIND_HERE) {
+      if (!room.session.adapter.revert) throw new UserError('Rewind to here is only available for Codex. Use 🔀 Fork from here instead.');
       const forks = this.roomsIn(room.record.guildId).filter((r) => r.record.forkedFrom?.id === agent.id);
       if (room.record.everForked || forks.length) {
         const where = forks.length ? ` (${forks.map((r) => `<#${r.id}>`).join(', ')})` : '';
@@ -763,6 +763,8 @@ export class Relay {
     o: { name?: string; prompt?: string; member?: string; fork?: boolean; channelId?: string },
   ): Promise<Room> {
     const sourceGuildId = source.record.guildId;
+    const denial = promptDenial(o.prompt ?? '', source.record.agent.kind);
+    if (denial) throw new UserError(denial);
     const agent = source.record.agent;
     if (adapterFor(agent.kind).noFork) throw new UserError(`${agent.kind} agents cannot be forked yet.`);
     let parent: GuildTextBasedChannel;

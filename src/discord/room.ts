@@ -591,7 +591,7 @@ export class Room {
   }
 
   /**
-   * Rewind in place to checkpoint `cp` (Claude's /rewind, conversation only),
+   * Rewind in place to checkpoint `cp` (conversation only),
    * then fold what the relay posted after it. The caller checked it is allowed.
    */
   async rewindTo(cp: Checkpoint): Promise<string> {
@@ -602,7 +602,7 @@ export class Room {
     if (outcome === 'failed') {
       throw new UserError('That point could not be reached (it may be before a compaction), so nothing was changed. Use Fork from here instead.');
     }
-    if (this.session.adapter.revert) void this.afterStart();
+    void this.afterStart();
     const last = BigInt(cp.messageIds.at(-1)!);
     const later = this.record.relayMessages.filter((id) => BigInt(id) > last);
     const folded = await this.fold(later);

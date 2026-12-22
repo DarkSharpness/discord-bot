@@ -34,6 +34,19 @@ export function blockedCommand(text: string): string | null {
   return m ? m[1]!.toLowerCase() : null;
 }
 
+export function rewindDenial(text: string, kind: string): string | undefined {
+  if (kind === 'claude' && /^\/rewind\b/i.test(text.trimStart())) {
+    return 'Claude rewind is paused on Discord. Use 🔀 Fork from here or run /rewind in the terminal.';
+  }
+}
+
+/** Applied to both chat messages and the first prompt of a new agent. */
+export function promptDenial(text: string, kind: string): string | undefined {
+  const denial = rewindDenial(text, kind);
+  if (denial) return denial;
+  if (blockedCommand(text)) return 'Use /fork to branch this conversation. Discord cannot resume an unrelated session.';
+}
+
 /**
  * Sliding-window limit on agent messages delivered to one agent: at most
  * `limit` within `windowMs`. With windowMs 0 the window never slides (only a

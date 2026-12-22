@@ -66,7 +66,7 @@ Claude、Codex 和 agy agent 均支持 `/ask` 和 `/fork`。
 右键（手机上长按）agent 某一轮结束时的回复，选「应用」：
 
 - **🔀 Fork from here**：从那一轮结束的地方分出一个新 agent（新子区）。原子区和原会话都不变。
-- **⏪ Rewind to here**：在原子区里回退到那一轮，之后的对话它不再记得。只回退对话，**磁盘上的文件不变**。之后 relay 发的消息会折叠成一行（原文保存在本机），并画一条带跳转链接的分隔线。
+- **⏪ Rewind to here**（仅 Codex）：在原子区里回退到那一轮，之后的对话它不再记得。只回退对话，**磁盘上的文件不变**。之后 relay 发的消息会折叠成一行（原文保存在本机），并画一条带跳转链接的分隔线。
   - 只有这个 agent **从没被 fork 过**时才能原地回退（`/fork`、`/ask` 后点了 Continue、Fork from here 都算；fork 出去的子区关掉了也算）。否则请用 Fork from here，保证一个子区的操作不会影响其他子区。
   - Codex agent 回退时会自动停下再接着原会话启动（几秒钟），会话不变。
   - agent 正在干活时不能回退，先等它做完或 `/interrupt`。`/clear` 之前的点、以及压缩（compact）之前回不去的点，只能用 Fork from here。
