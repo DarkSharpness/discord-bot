@@ -107,7 +107,6 @@ export class Room {
   /** Recently seen Discord messages, so reactions need no fetch. */
   private readonly messages = new Map<string, Message>();
   private draining = false;
-  /** The conversation is being cut: nothing is typed in until what it forgets is dropped. */
   private pauseNoticed = false;
   /** The one confirmed Discord author of this turn: spawn_agent runs with their access. */
   private requester?: string;
