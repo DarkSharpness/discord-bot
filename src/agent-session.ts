@@ -251,25 +251,6 @@ export class AgentSession {
     });
   }
 
-  /** Native conversation revert requires an idle session and exclusive access to its rollout. */
-  async rewindTo(at: string): Promise<'done' | 'latest' | 'failed'> {
-    const r = this.record;
-    if (!this.adapter.revert || !this.idle || !r.sessionId) return 'failed';
-    const binary = await resolveCommand(this.ctx.launch.command);
-    // Stop quietly (this is not the agent stopping), then revert with the writer free.
-    await this.pollTranscript(Infinity);
-    this.stopWatching();
-    await tmux.killSession(r.tmux);
-    r.status = 'exited';
-    let result: { transcript: string } | null = null;
-    try {
-      result = await this.adapter.revert({ binary, cwd: r.cwd, sessionId: r.sessionId, at, timeoutMs: 120_000 });
-    } finally {
-      await this.start(r.sessionId, false, result?.transcript);
-    }
-    return result ? 'done' : 'latest';
-  }
-
   /** A new session continuing this one only up to transcript message `at`. */
   async forkAt(at: string): Promise<string> {
     const r = this.record;
@@ -1096,11 +1077,9 @@ export class AgentSession {
         // Hooks can trail the transcript. A new prompt is a hard boundary
         // when an end is pending, even inside the one-second flush window.
         if (this.progress.turnEndAt) this.finishTurn(true);
-        if (this.adapter.inputQueue && this.progress.lastPoint) {
-          // Claude supplied a second prompt without a matching Stop.
-          this.sink.discardTurn?.();
-          this.progress.lastPoint = undefined;
-        }
+        // A Claude tool call is an intermediate assistant record, not a turn boundary.
+        // Preserve the requester and replies until a native end or Stop hook arrives.
+        if (this.adapter.inputQueue) this.progress.lastPoint = undefined;
         this.setBusy(true);
         const matched = matchInputs(item.text, this.sent, s => s);
         if (matched.length) {

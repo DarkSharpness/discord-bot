@@ -30,8 +30,8 @@ export interface RelayContext {
   routeAgentMessage(from: Room, entry: OutboxEntry, sourceUrl: string): Promise<void>;
   /** Whether `name` is a relay agent of the server (rather than a subagent or a local session). */
   isAgent(guildId: string, name: string): boolean;
-  maySubmit(room: Room, member: string, text: string): boolean;
   spawnAgent(from: Room, request: Extract<ControlEntry, { type: 'spawn' }>, member: string): Promise<Room>;
+  maySubmit(room: Room, member: string, text: string, queued?: boolean): boolean | Promise<boolean>;
   /** An agent of the same server spawned by `from`. */
   spawnedAgent(from: Room, name: string): Room | undefined;
 }
@@ -240,7 +240,7 @@ export class Room {
     });
   }
 
-  async restart(force = false): Promise<void> {
+  async restart(force = false, changes: { mode?: string; model?: string } = {}): Promise<void> {
     if (this.startingProcess) throw new UserError('Already starting.');
     const alive = await this.session.alive();
     if (alive && !force) throw new UserError(`${this.name} is already running.`);
@@ -248,7 +248,14 @@ export class Room {
     this.beginStartup();
     try {
       if (alive) await this.session.stopQuietly();
+      const agent = this.record.agent;
       await this.settle(false);
+      if (changes.mode) agent.mode = changes.mode;
+      if (changes.model) {
+        agent.model = changes.model;
+        delete agent.detectedModel;
+      }
+      if (changes.mode || changes.model) await this.ctx.store.save();
       await this.session.start(this.record.agent.sessionId);
     } finally {
       this.startingProcess = false;
@@ -367,7 +374,7 @@ export class Room {
     const a = this.record.agent;
     if (a.inputBlocked) throw new UserError('Previous input uncertain. Inspect /screen and restart the CLI before sending more.');
     if (message) this.messages.set(message.id, message);
-    if (userId && !this.ctx.maySubmit(this, userId, text)) throw new UserError('This input is no longer permitted.');
+    if (userId && !(await this.ctx.maySubmit(this, userId, text))) throw new UserError('This input is no longer permitted.');
     if (a.starting) {
       if (!this.startingProcess && a.status !== 'running') throw new UserError('Agent stopped. Restart it first.');
       const id = message?.id ?? randomUUID();
@@ -385,11 +392,13 @@ export class Room {
   private async submit(text: string, id?: string, userId?: string, command = false, queued?: InboxMessage): Promise<void> {
     const tracked: TrackedMessage = { id: id ?? randomUUID(), silent: !id, userId, text, submitting: true,
       agent: !!queued && !queued.origin, state: 'waiting', read: false, sentAt: Date.now() };
+    if (queued && (this.startingProcess || this.record.agent.inbox[0] !== queued)) throw new UserError('Queued delivery was cancelled.');
     if (queued) queued.attempting = true;
     this.inFlight.push(tracked);
     try {
       await this.ctx.store.save();
       if (id && !command && !tracked.read) void this.react(id, QUEUED, this.canRecall && !tracked.agent);
+      if (queued && (this.startingProcess || this.record.agent.inbox[0] !== queued)) throw new UserError('Queued delivery was cancelled.');
       await this.session.send(text);
     } catch (error) {
       const uncertain = error instanceof UncertainPaste || tracked.read;
@@ -397,7 +406,7 @@ export class Room {
       if (queued && !uncertain) delete queued.attempting;
       if (uncertain) {
         this.record.agent.inputBlocked = true;
-        if (queued) this.record.agent.inbox.shift();
+        if (queued && this.record.agent.inbox[0] === queued) this.record.agent.inbox.shift();
         this.ambiguous = true;
         await this.session.deliveryIssue({ stream: 'input', at: Date.now(), offset: tracked.sentAt! });
       }
@@ -515,7 +524,7 @@ export class Room {
     const item = this.inFlight.find((t) => t.id === messageId);
     const queued = this.record.agent.inbox;
     const at = queued.findIndex(m => m.origin === 'human' && m.noticeId === messageId);
-    if (at >= 0 && !(at === 0 && this.draining)) {
+    if (at >= 0 && !queued[at]?.attempting) {
       queued.splice(at, 1);
       await this.ctx.store.save();
       if (!deleted) await this.react(messageId, RECALLED);
@@ -553,7 +562,7 @@ export class Room {
   async recallAgentMessage(noticeId: string, by: string): Promise<boolean> {
     const inbox = this.record.agent.inbox;
     const at = inbox.findIndex((m) => m.noticeId === noticeId);
-    if (at < 0 || inbox[at]?.origin || (at === 0 && this.draining)) return false;
+    if (at < 0 || inbox[at]?.origin || inbox[at]?.attempting) return false;
     const [item] = inbox.splice(at, 1);
     await this.ctx.store.save();
     await this.react(noticeId, RECALLED);
@@ -593,9 +602,9 @@ export class Room {
       if (agent.status === 'running') void this.afterStart();
       return;
     }
-    this.draining = true; // one loop at a time; also keeps the head of the inbox from being recalled mid-typing
+    this.draining = true; // one loop at a time; attempting protects a message once submission begins
     try {
-      while (agent.inbox.length && this.session.canType && !agent.inputBlocked && (await this.deliverNext()));
+      while (!this.startingProcess && agent.inbox.length && this.session.canType && !agent.inputBlocked && (await this.deliverNext()));
       if (agent.starting && !agent.inbox.some(m => m.origin) && this.startupReady) {
         agent.starting = false;
         await this.ctx.store.save();
@@ -614,9 +623,10 @@ export class Room {
     const malformed = !item || typeof item.text !== 'string' || typeof item.from !== 'string' ||
       typeof item.id !== 'string' || !Number.isFinite(item.at);
     const denied = !malformed && (item.origin === 'initial' || item.origin === 'human') &&
-      (!item.userId || !this.ctx.maySubmit(this, item.userId, item.text));
+      (!item.userId || !(await this.ctx.maySubmit(this, item.userId, item.text, true)));
+    if (agent.inbox[0] !== item) return true;
     if (malformed || denied || hasTerminalControls(item.from) || hasTerminalControls(item.text)) {
-      agent.inbox.shift();
+      if (agent.inbox[0] === item) agent.inbox.shift();
       await this.ctx.store.save();
       if (item?.noticeId) void this.react(item.noticeId, '❌');
       const reason = malformed ? 'invalid message format' : denied ? 'permission denied' : 'terminal control characters';
@@ -633,7 +643,7 @@ export class Room {
         this.startupReady = false;
         return false;
       }
-      agent.inbox.shift();
+      if (agent.inbox[0] === item) agent.inbox.shift();
       await this.ctx.store.save();
       return true;
     }
@@ -675,7 +685,7 @@ export class Room {
       if (!(error instanceof UserError)) this.ctx.log(`${this.name}: inbox delivery failed: ${(error as Error).message}`);
       return false; // e.g. a dialog is open: retry on a later drain
     }
-    agent.inbox.shift();
+    if (agent.inbox[0] === item) agent.inbox.shift();
     this.record.agentDeliveries = [...(this.record.agentDeliveries ?? []), Date.now()];
     await this.ctx.store.save();
     return true;
@@ -758,7 +768,10 @@ export class Room {
         if (!blocked) return this.nativeMessage('sent', targetName(to), text);
         await this.notice(`-# 🚫 ${this.name} → ${targetName(to)}: native SendMessage refused — ${blocked.slice(0, 300)}`);
       },
-      nativeReceived: (from, text) => this.nativeMessage('received', from, text),
+      nativeReceived: (from, text) => {
+        this.ambiguous = true;
+        return this.nativeMessage('received', from, text);
+      },
       inputState: (text, state) => void this.inputState(text, state),
       subagentStarted: (sub) => this.onSubagentStarted(sub),
       subagentEnded: (sub) => this.onSubagentEnded(sub),
@@ -802,7 +815,7 @@ export class Room {
     }
   }
 
-  /** A turn ended: its replies become a point to fork or rewind to. */
+  /** A turn ended: its replies become a point to fork from. */
   private checkpoint(): void {
     const { sessionId } = this.record.agent;
     const uuid = this.session.lastPoint;
@@ -817,47 +830,6 @@ export class Room {
 
   checkpointFor(messageId: string): Checkpoint | undefined {
     return this.record.checkpoints?.find((c) => c.messageIds.includes(messageId));
-  }
-
-  /**
-   * Rewind in place to checkpoint `cp` (conversation only),
-   * then fold what the relay posted after it. The caller checked it is allowed.
-   */
-  async rewindTo(cp: Checkpoint): Promise<string> {
-    if (cp.sessionId !== this.record.agent.sessionId) throw new UserError('That point belongs to an earlier session of this agent (before a /clear). Use Fork from here.');
-    if (this.state === 'syncing' || this.state === 'unknown') throw new UserError('Cannot verify the active turn. Check /status before rewinding.');
-    if (!this.session.idle) throw new UserError(`${this.name} is working. Wait for it to finish or /interrupt it, then rewind.`);
-    const outcome = await this.session.rewindTo(cp.uuid);
-    if (outcome === 'latest') throw new UserError(`${this.name} is already at that point.`);
-    if (outcome === 'failed') {
-      throw new UserError('That point could not be reached (it may be before a compaction), so nothing was changed. Use Fork from here instead.');
-    }
-    void this.afterStart();
-    const last = BigInt(cp.messageIds.at(-1)!);
-    const later = this.record.relayMessages.filter((id) => BigInt(id) > last);
-    const folded = await this.fold(later);
-    this.record.checkpoints = this.record.checkpoints!.filter((c) => BigInt(c.messageIds.at(-1)!) <= last);
-    await this.ctx.store.save();
-    const link = `https://discord.com/channels/${this.record.guildId}/${this.id}/${cp.messageIds.at(-1)}`;
-    await this.notice(`⏪ ───── **${this.name}** rewound to [this point](${link}) ─────\n-# It no longer remembers anything after it${folded ? `; ${folded} message(s) of the relay's below that point were folded` : ''}. Files on disk were not changed.`);
-    return link;
-  }
-
-  /** Replace the relay's own messages with a one-line stub; the originals are kept on disk. */
-  private async fold(ids: string[]): Promise<number> {
-    const channel = await this.channel();
-    const dir = join(this.ctx.config.dataDir, 'rewound', this.record.agent.id);
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    let n = 0;
-    for (const id of ids.slice(-60)) {
-      const message = await channel.messages.fetch(id).catch(() => null);
-      if (!message?.content || message.content.startsWith('-# ⏪')) continue;
-      await writeFile(join(dir, `${id}.md`), message.content, { mode: 0o600 });
-      const preview = message.content.replace(/\s+/g, ' ').replace(/[`*_~|]/g, '').slice(0, 80);
-      await this.ctx.poster.edit(channel, message, `-# ⏪ rewound · ${preview}${message.content.length > 80 ? '…' : ''}`).catch(() => {});
-      n++;
-    }
-    return n;
   }
 
   /** A spawn_agent / stop_agent request from the agent's MCP server: act, then answer it. */

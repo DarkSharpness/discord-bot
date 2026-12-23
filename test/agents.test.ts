@@ -142,6 +142,9 @@ test('codex rollout records', () => {
   const forked = codex.launch({ record, resume: 'id1', fork: true, hookCommand: '', hookArgv: [], events: '', guardCommand: '', stateDir: '', instructions: '', mcp });
   assert.deepEqual(forked.argv.slice(0, 2), ['fork', 'id1']);
   assert.equal(forked.sessionId, undefined, 'the fork id is discovered, never the source id');
+  const plan = codex.launch({ record: { ...record, mode: 'read-only' }, resume: 'id1', hookCommand: '', hookArgv: [], events: '', guardCommand: '', stateDir: '', instructions: '', mcp });
+  assert.deepEqual(plan.argv.slice(-4), ['-s', 'read-only', '-a', 'never']);
+  assert.ok(!plan.argv.includes('--dangerously-bypass-approvals-and-sandbox'));
   const defaultBypass = codex.launch({ record: { ...record, mode: undefined }, hookCommand: '', hookArgv: [], events: '', guardCommand: '', stateDir: '', instructions: '', mcp });
   assert.ok(defaultBypass.argv.includes('--dangerously-bypass-approvals-and-sandbox'));
 });

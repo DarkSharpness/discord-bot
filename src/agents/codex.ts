@@ -34,7 +34,7 @@ export function ignoredCodexRecord(prefix: string): boolean {
 
 export const codex: AgentAdapter = {
   kind: 'codex',
-  modes: ['untrusted', 'on-request', 'never', 'bypass'],
+  modes: ['untrusted', 'on-request', 'never', 'read-only', 'bypass'],
   // The relay's instructions go in as developer_instructions.
   systemPrompt: true,
   attentionHook: false,
@@ -125,7 +125,7 @@ export const codex: AgentAdapter = {
     return lines.join('\n');
   },
 
-  /** A finished (or interrupted) turn, by its turn id: what app-server's fork and revert address. */
+  /** A finished (or interrupted) turn, by its turn id: used by thread/fork. */
   checkpoint(record) {
     const o = record as Json;
     const p = o?.payload;
@@ -138,42 +138,6 @@ export const codex: AgentAdapter = {
     const id = out?.thread?.id;
     if (typeof id !== 'string') throw new Error('codex app-server returned no thread id');
     return id;
-  },
-
-  /**
-   * thread/revert takes out the turn after `at` and everything later. It needs
-   * the session's single writer, so the TUI must have exited. The session
-   * keeps its id and continues in a new rollout file (the old one stays as is:
-   * it is the history base of the new one, and of any forks).
-   */
-  async revert({ binary, cwd, sessionId, at, timeoutMs }) {
-    return withAppServer(binary, cwd, timeoutMs, async (s) => {
-      const turns: string[] = [];
-      for (let cursor: string | null = null, i = 0; i < 100; i++) {
-        const page: Json = await s.request('thread/turns/list', { threadId: sessionId, sortDirection: 'asc', ...(cursor ? { cursor } : {}) });
-        turns.push(...((page?.data ?? []) as Json[]).map((t) => String(t.id)));
-        cursor = page?.nextCursor ?? null;
-        if (!cursor) break;
-      }
-      const index = turns.indexOf(at);
-      if (index < 0) throw new Error('That point is no longer in the conversation.');
-      const next = turns[index + 1];
-      if (!next) return null;
-      // The writer may still be letting go after the TUI exited: retry briefly.
-      for (let attempt = 0; ; attempt++) {
-        try {
-          await s.request('thread/resume', { threadId: sessionId, excludeTurns: true });
-          break;
-        } catch (error) {
-          if (attempt >= 10 || !/active writer/i.test((error as Error).message)) throw error;
-          await new Promise((r) => setTimeout(r, 500));
-        }
-      }
-      const out = await s.request('thread/revert', { threadId: sessionId, beforeTurnId: next });
-      const transcript = out?.thread?.path;
-      if (typeof transcript !== 'string') throw new Error('codex app-server returned no rollout path');
-      return { transcript };
-    });
   },
 
   launch({ record, resume, fork, mcp, instructions }: LaunchRequest): LaunchSpec {
@@ -195,6 +159,7 @@ export const codex: AgentAdapter = {
     argv.push('-C', record.cwd);
     argv.push(...modelArgs(record.model));
     if (!record.mode || record.mode === 'bypass') argv.push('--dangerously-bypass-approvals-and-sandbox');
+    else if (record.mode === 'read-only') argv.push('-s', 'read-only', '-a', 'never');
     else argv.push('-a', record.mode);
     return { argv, rolloutMarker };
   },
@@ -264,7 +229,7 @@ export const codex: AgentAdapter = {
       return { sessionId: String(m.id), transcript: file };
     };
     if (record.sessionId && record.transcript) {
-      const known = await match(record.transcript);
+      const known = await match(record.transcript).catch(() => null);
       if (known) return known;
     }
     // A resume may leave the original file untouched for days. Only open files
@@ -290,7 +255,8 @@ export const codex: AgentAdapter = {
     }
     let found = null;
     for (const file of files) {
-      const candidate = await match(file);
+      // A concurrent rotation or malformed sibling rollout must not stall this launch.
+      const candidate = await match(file).catch(() => null);
       if (!candidate) continue;
       if (found) return null;
       found = candidate;
@@ -309,7 +275,7 @@ export const codex: AgentAdapter = {
         const transcript = join(dir, name);
         const st = await stat(transcript).catch(() => null);
         if (!st || st.mtimeMs < record.launchedAt - 2000) continue;
-        const meta = await firstRecord(transcript);
+        const meta = await firstRecord(transcript).catch(() => undefined);
         const p = meta?.payload;
         const spawn = p?.source?.subagent?.thread_spawn;
         if (meta?.type !== 'session_meta' || spawn?.parent_thread_id !== record.sessionId || typeof p?.id !== 'string') continue;
@@ -377,7 +343,7 @@ async function hasMarker(file: string, marker: string): Promise<boolean> {
     if (batch.offset <= at) break;
     for (const item of batch.records as Json[]) {
       if (item?.type === 'response_item' && item.payload?.role === 'developer' &&
-          item.payload.content?.some((part: Json) => part.text?.includes(marker))) return true;
+          Array.isArray(item.payload.content) && item.payload.content.some((part: Json) => typeof part?.text === 'string' && part.text.includes(marker))) return true;
     }
     at = batch.offset;
   }

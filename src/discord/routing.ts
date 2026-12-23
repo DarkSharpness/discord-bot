@@ -24,28 +24,14 @@ export function forAgent(o: { addressed: boolean; listening: boolean; requireMen
   return !o.text.trimStart().startsWith('/');
 }
 
-/**
- * Agent slash commands refused from Discord: /resume would swap the thread's
- * conversation for an unrelated one (no local session is reachable from Discord). /clear is
- * allowed; the thread marks where the context was cleared.
- */
+/** Discord /new creates another room. Native reset commands would replace this room's conversation. */
 export function blockedCommand(text: string): string | null {
-  const m = text.trimStart().match(/^\/(resume)\b/i);
-  return m ? m[1]!.toLowerCase() : null;
+  return text.trimStart().match(/^\/(resume|clear|reset|new|rewind)\b/i)?.[1]?.toLowerCase() ?? null;
 }
 
-export function rewindDenial(text: string, kind: string): string | undefined {
-  if (kind === 'claude' && /^\/rewind\b/i.test(text.trimStart())) {
-    return 'Claude rewind is paused on Discord. Use 🔀 Fork from here or run /rewind in the terminal.';
-  }
-}
-
-/** Applied to both chat messages and the first prompt of a new agent. */
-export function promptDenial(text: string, canManage: boolean, kind: string): string | undefined {
-  const denial = rewindDenial(text, kind);
-  if (denial) return denial;
-  if (blockedCommand(text)) return 'Use /fork to branch this conversation. Discord cannot resume an unrelated session.';
-  if (!canManage && /^\/(?:rename|rewind|restart|clear|reset|new|exit|quit)\b/i.test(text.trimStart())) {
+export function promptDenial(text: string, canManage: boolean, _kind: string): string | undefined {
+  if (blockedCommand(text)) return 'Use Discord /new in the parent channel for a fresh conversation, or Fork from here to branch.';
+  if (!canManage && /^\/(?:rename|restart|exit|quit)\b/i.test(text.trimStart())) {
     return 'Only the session manager or relay owner can send session management commands.';
   }
 }

@@ -135,16 +135,10 @@ export interface AgentAdapter {
    */
   forkAt?(o: { binary: string; cwd: string; sessionId: string; at: string; model?: string; timeoutMs: number }): Promise<string>;
   /**
-   * The point a transcript record marks the end of (fork / rewind target), if
+   * The point a transcript record marks the end of (fork target), if
    * any: the latest one seen when a turn ends is that turn's checkpoint.
    */
   checkpoint?(record: unknown): string | undefined;
-  /**
-   * Rewind `sessionId` in place to just after point `at`, with the CLI not
-   * running. Returns the transcript to follow from now on, or null when `at`
-   * is already the latest point.
-   */
-  revert?(o: { binary: string; cwd: string; sessionId: string; at: string; timeoutMs: number }): Promise<{ transcript: string } | null>;
   /** The CLI's context-usage report (Markdown) for `sessionId`, without touching the session. */
   context?(o: ContextRequest): Promise<string>;
 }

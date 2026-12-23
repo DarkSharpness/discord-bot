@@ -97,15 +97,9 @@ export interface RoomRecord {
   avatar?: RoomAvatar;
   /** Agent messages delivered since a human last spoke here (loop guard). */
   agentTurns: number;
-  /**
-   * Something was ever forked from this agent (/fork, an /ask continued in a
-   * thread, Fork from here). Sticky: closing the fork does not clear it. From
-   * then on the agent is never rewound in place.
-   */
-  everForked?: boolean;
   /** /listen on: every message of an allowed user goes to the agent, no @mention needed. */
   listen?: boolean;
-  /** Where each finished turn can be forked or rewound to (newest last). */
+  /** Where each finished turn can be forked (newest last). */
   checkpoints?: Checkpoint[];
   /** Messages typed into the agent whose status reaction is not final yet (kept across restarts). */
   inFlight?: TrackedMessage[];

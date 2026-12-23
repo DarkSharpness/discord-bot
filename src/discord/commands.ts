@@ -1,8 +1,8 @@
+import { profiles } from '../profiles.ts';
 import { ApplicationCommandType, ContextMenuCommandBuilder, SlashCommandBuilder } from 'discord.js';
 
 /** Message context-menu commands (right click / long press → Apps). */
 export const FORK_HERE = '🔀 Fork from here';
-export const REWIND_HERE = '⏪ Rewind to here';
 
 export function commandDefinitions(kinds: string[]) {
   return [
@@ -16,7 +16,7 @@ export function commandDefinitions(kinds: string[]) {
       .addStringOption((o) => o.setName('name').setDescription('Agent name, unique in this server (default: the CLI name)'))
       .addStringOption((o) => o.setName('prompt').setDescription('First message to send'))
       .addStringOption((o) => o.setName('model').setDescription('Model (alias or full name)').setAutocomplete(true))
-      .addStringOption((o) => o.setName('mode').setDescription('Permission / approval mode').setAutocomplete(true)),
+      .addStringOption((o) => o.setName('mode').setDescription('Permission profile').addChoices(...profiles.map(value => ({ name: value, value })))),
     new SlashCommandBuilder().setName('status').setDescription("This thread's agent, or every agent in the server"),
     new SlashCommandBuilder().setName('subagents').setDescription("View running and recent subagents for this thread's agent (only you see it)"),
     new SlashCommandBuilder().setName('screen').setDescription("Show the agent's terminal with control buttons"),
@@ -28,7 +28,7 @@ export function commandDefinitions(kinds: string[]) {
     new SlashCommandBuilder()
       .setName('restart')
       .setDescription('Resume a stopped agent, or restart it with a new mode/model')
-      .addStringOption((o) => o.setName('mode').setDescription('New permission / approval mode').setAutocomplete(true))
+      .addStringOption((o) => o.setName('mode').setDescription('New permission profile').addChoices(...profiles.map(value => ({ name: value, value }))))
       .addStringOption((o) => o.setName('model').setDescription('New model (alias or full name)').setAutocomplete(true)),
     new SlashCommandBuilder().setName('kill').setDescription("Stop the agent's process (the conversation is kept)"),
     new SlashCommandBuilder()
@@ -92,6 +92,5 @@ export function commandDefinitions(kinds: string[]) {
       )
       .addBooleanOption((o) => o.setName('private').setDescription('Only you can see the result')),
     new ContextMenuCommandBuilder().setName(FORK_HERE).setType(ApplicationCommandType.Message),
-    new ContextMenuCommandBuilder().setName(REWIND_HERE).setType(ApplicationCommandType.Message),
   ].map((c) => c.toJSON());
 }

@@ -12,7 +12,9 @@
 
 - 会新开一个子区，子区名就是 agent 名（默认 `claude`、`claude-2`…，也可以用 `name:` 指定，同一个服务器里不能重名）。
 - 目录不存在会自动创建，但只限 `/root/agent` 下。
-- 可选参数：`model`（自动补全会列出可用模型）、`mode`（默认 auto）、`prompt`（第一条消息）。
+- 可选参数有 `model`、`mode` 和 `prompt`。默认档位 `trusted` 对应 Claude 的 `auto` 和 Codex、agy 的 `bypass`。后两者会绕过审批。
+- `plan` 对应 Claude、agy 的原生计划模式和 Codex 的只读沙箱。外部工具、其他 agent 仍可能有写权限。
+- `/status` 显示档位和原生启动模式。`/restart` 不指定档位时保持原样。标有 `legacy` 的旧会话需要先用 `/restart mode:plan` 或 `/restart mode:trusted` 选档，才能跨 CLI 派生。
 - 🚀 消息里有本机 tmux 会话名，想在本机看现场就 `tmux attach -t <会话名>`。
 
 ## 2. 和它说话
@@ -33,11 +35,11 @@
 | ❌ | 输入被拒绝 |
 | ❓ | 投递或完成情况不确定，包括 15 分钟后仍无法确认读取 |
 
-Relay 重启时，`/status` 会先显示 `syncing`，核对日志和终端后恢复当前回合。无法确定状态时显示 `unknown`，暂停原地回退。重启 CLI 会清理旧回合和旧菜单。`/kill` 后仍可能收到已经写入日志但尚未转发的完整回复。
+Relay 重启时，`/status` 会先显示 `syncing`，核对日志和终端后恢复当前回合。无法确定状态时显示 `unknown`。重启 CLI 会清理旧回合和旧菜单。`/kill` 后仍可能收到已经写入日志但尚未转发的完整回复。
 
 单条日志超过 32 MiB 时会提示并跳过该条。
 
-启动时先处理初始任务，遇到菜单会暂停，终端就绪后按顺序继续。投递结果不明时查 `/status` 和 `/screen`，确认对方是否收到再决定是否重发。粘贴结果不明时会暂停自动输入，检查终端并重启该 CLI 后才能继续。无法可靠定位回合时，该条回复可能没有分叉或回退入口。
+启动时先处理初始任务，遇到菜单会暂停，终端就绪后按顺序继续。投递结果不明时查 `/status` 和 `/screen`，确认对方是否收到再决定是否重发。粘贴结果不明时会暂停自动输入，检查终端并重启该 CLI 后才能继续。无法可靠定位回合时，该条回复可能没有分叉入口。
 
 它忙的时候你发的消息不会打断它，和在 Claude Code 里边看边打字一样：它会在下一个步骤间隙读到。
 
@@ -54,7 +56,7 @@ Relay 重启时，`/status` 会先显示 `syncing`，核对日志和终端后恢
 
 Discord 的指令是直接输 `/` 选；发给 Claude 的斜杠指令写在 @bot 之后，例如 `@bot /compact`。
 
-- `@bot /clear` 清空它的上下文。子区里会画一条 🧹 分隔线：线以上的内容它已经不记得了。旧对话仍保存在本机。
+- Discord 拦截原生 `/clear`、`/reset`、`/new`、`/rewind`。需要空白会话时，在父频道用 Discord 的 `/new`。
 - `/resume` 会被拦截：它会把子区换成另一段不相关的对话。为了不让一个服务器看到或接管本机的其他会话，Discord 里没有接旧会话的入口；想分支请用 `/fork` 或右键 Fork from here。
 
 ### 权限确认
@@ -70,31 +72,27 @@ Discord 的指令是直接输 `/` 选；发给 Claude 的斜杠指令写在 @bot
 
 Claude、Codex 和 agy agent 均支持 `/ask` 和 `/fork`。
 
-### 从某一轮分叉或回退（Claude 和 Codex）
+### 从某一轮分叉（Claude 和 Codex）
 
 右键（手机上长按）agent 某一轮结束时的回复，选「应用」：
 
 - **🔀 Fork from here**：从那一轮结束的地方分出一个新 agent（新子区）。原子区和原会话都不变。
-- **⏪ Rewind to here**（仅 Codex）：会话管理者或 owner 可以在原子区里回退到那一轮，之后的对话它不再记得。只回退对话，**磁盘上的文件不变**。之后 relay 发的消息会折叠成一行（原文保存在本机），并画一条带跳转链接的分隔线。
-  - 只有这个 agent **从没被 fork 过**时才能原地回退（`/fork`、`/ask` 后点了 Continue、Fork from here 都算；fork 出去的子区关掉了也算）。否则请用 Fork from here，保证一个子区的操作不会影响其他子区。
-  - Codex agent 回退时会自动停下再接着原会话启动（几秒钟），会话不变。
-  - agent 正在干活时不能回退，先等它做完或 `/interrupt`。`/clear` 之前的点、以及压缩（compact）之前回不去的点，只能用 Fork from here。
-- Claude 暂停 Discord 原地回退，包括通过 @bot 发送 `/rewind`。建议使用 Fork from here，即使选中最新回复也会按消息 ID 分叉。若在终端手动 `/rewind`，请先发一条新提示让回退落盘，再退出或使用 `/fork`。Discord 历史和回退点不会自动同步。
+- 终端手动回退不会同步 Discord 历史和分叉点。
 - 只有这个功能上线之后的回复才是可选的点。
 
 ### Codex agent
 
-- 新建：`/new dir:… agent:codex`。先选 `agent:codex`，`model` 的自动补全就会列出 Codex 的“模型 · 推理强度”组合（例如 `gpt-6.3-astra · high`，和 Codex 自己的 /model 一样），输入几个字可以筛选；只写模型名就用配置里的默认强度。默认带 `--dangerously-bypass-approvals-and-sandbox`（`mode:bypass`），也可以显式指定其他审批模式。
+- 新建：`/new dir:… agent:codex`。先选 `agent:codex`，`model` 的自动补全就会列出 Codex 的“模型 · 推理强度”组合（例如 `gpt-6.3-astra · high`，和 Codex 自己的 /model 一样），输入几个字可以筛选；只写模型名就用配置里的默认强度。
 - 它忙的时候你发的消息，会在当前这次工具调用结束后并入这一轮（Codex 的 steer），显示 ⏳ → 👀 → ✅。Codex 没法收回已经发出的消息，所以没有 ↩️，删掉消息也不会撤回。
 - `/context` 只有总量（Codex 不提供分类明细），另外附上 Codex 账号 5 小时和 7 天的用量额度。
 
 ### Antigravity（agy）agent
 
-- 新建：`/new dir:… agent:agy`。`model` 的自动补全列出 agy 的模型（例如 `gemini-4-neon-high`）。默认带 `--dangerously-skip-permissions` 运行（`mode:bypass`），因为 relay 不转发 agy 的权限确认；也可以选 agy 自己的 `auto`、`accept-edits`、`plan`。
+- 新建：`/new dir:… agent:agy`。`model` 的自动补全列出 agy 的模型（例如 `gemini-4-neon-high`）。
 - 它忙的时候你发的消息会排队，等这一轮做完再处理（agy 的另一种模式会直接打断它，所以不用）。不能撤回。
 - 第一次开 agy agent 时，relay 会在 agy 的全局配置里登记一个名为 `discord-relay` 的 hook（含 `PreInvocation` 系统消息注入与 `PreToolUse` 原生 `send_message` 护栏）和 MCP 服务器；你自己开的 agy 不受影响（hook 立刻退出，MCP 不提供工具）。
 - `/context` 和 Claude 一样有进度条：已用量来自 agy 自己的 `/usage`（失败时退回 transcript 最新步数），分母是该模型的自动压缩阈值（如 Gemini 4 为 512k），各分类占比按字数估算。
-- 支持 `/ask`（`plan` 模式 fork）和 `/fork`（通过 `agy acp` `session/fork`，原会话运行中也可安全 fork）；暂不支持右键的 Fork from here / Rewind to here。
+- 支持 `/ask`（`plan` 模式 fork）和 `/fork`（通过 `agy acp` `session/fork`，原会话运行中也可安全 fork）；暂不支持右键的 Fork from here。
 
 ## 4. 多 agent 协作
 
@@ -142,7 +140,7 @@ Claude、Codex 和 agy agent 均支持 `/ask` 和 `/fork`。
 先检查用户或服务器是否在允许列表中，再判断全局 owner 和会话管理权。未获准的用户不能操作 relay。
 
 - **会话管理者**默认为启动人。新 fork（包括历史分叉和继续旁问）继承源会话管理者。已有记录保留原归属，缺少管理者时仅全局 owner 可管理。
-- 管理操作包括改名、回退、重启、停止、关闭、监听、头像和转发 `/clear` 等原生命令。普通用户仍可对话、打断当前轮和回答菜单。
+- 管理操作包括改名、重启、停止、关闭、监听、头像和转发 `/exit` 等原生命令。普通用户仍可对话、打断当前轮和回答菜单。
 - 非 owner 只能在工作区内 fork，目标频道须可见且允许在子区发言。私有会话只能在原频道内分叉。私有子区的 fork 和 spawn 保持私有，自动加入的用户只有发起人。
 - **owner**（配置里的 `owners`）：全部权限，包括 `/peers`、在任意目录开 agent、`/keys` 和终端按键按钮，以及停掉、关闭任何 agent。
 - **其他允许的人**（`allowedUsers`，以及 `allowedGuilds` 里服务器的所有成员）：日常使用。开 agent 只能在工作区（workspaceRoots）下面，`dir` 补全也只列那里；只能管理归自己负责的会话。已有 agent 不论在哪个目录，都可以和它对话。

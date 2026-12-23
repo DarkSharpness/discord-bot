@@ -174,3 +174,19 @@ test('a current menu can still move the cursor and confirm the selected option',
   assert.ok(await session.pressPanel(session.panelToken(screen), '2'));
   assert.deepEqual(keys, ['2', 'Down', 'Enter']);
 });
+
+test('broken sibling rollouts do not prevent discovering the correct marker', async t => {
+  const { record, session, rollout } = await fixture(t);
+  await session.start();
+  session.stopWatching();
+  const broken = await rollout('broken');
+  await appendFile(broken, '{"type":"response_item","payload":{"role":"developer","content":{}}}\n');
+  const dir = await rollout('directory');
+  await rm(dir);
+  await mkdir(dir);
+  const valid = await rollout('valid');
+  await appendFile(valid, message(record.rolloutMarker!, new Date(), 'developer'));
+  assert.equal((await codex.discover!(record, new Set()))?.sessionId, 'valid');
+  record.sessionId = 'valid';
+  assert.deepEqual(await codex.discoverSubagents!(record), []);
+});

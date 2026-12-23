@@ -7,7 +7,7 @@ import { ChannelType } from 'discord.js';
 import { Relay } from '../src/discord/bot.ts';
 import { Room } from '../src/discord/room.ts';
 import { accessLevel, promptDenial } from '../src/discord/routing.ts';
-import { FORK_HERE, REWIND_HERE } from '../src/discord/commands.ts';
+import { FORK_HERE } from '../src/discord/commands.ts';
 import { agy } from '../src/agents/agy.ts';
 import type { Config } from '../src/config.ts';
 
@@ -22,12 +22,12 @@ test('session management does not bypass admission or grant global privileges', 
 });
 
 test('native session controls respect the manager boundary on chat and initial prompts', () => {
-  for (const command of ['/rename test', '/clear', '/rewind', '/restart', '/exit']) {
+  for (const command of ['/rename test', '/restart', '/exit']) {
     assert.ok(promptDenial(command, false, 'codex'));
     assert.equal(promptDenial(command, true, 'codex'), undefined);
   }
   for (const manager of [false, true]) {
-    assert.match(promptDenial('  /Rewind', manager, 'claude')!, /paused/);
+    assert.match(promptDenial('  /Rewind', manager, 'claude')!, /Discord/);
     assert.equal(promptDenial('Discuss /rewind', manager, 'claude'), undefined);
   }
   assert.ok(promptDenial('  /resume', true, 'codex'));
@@ -40,7 +40,7 @@ async function fixture(t: TestContext) {
   const relay = new Relay({ ...acl, agents: {}, guilds: [], dataDir: dir, workspaceRoots: [dir] } as unknown as Config);
   t.after(async () => { await relay.client.destroy(); await rm(dir, { recursive: true, force: true }); });
   const parent = (id: string, visible = true, publicChannel = true) => ({
-    id, guildId: 'g', type: ChannelType.GuildText, guild: { roles: { everyone: 'everyone' } },
+    id, guildId: 'g', type: ChannelType.GuildText, guild: { roles: { everyone: 'everyone' }, members: { fetch: async ({ user }: { user: string }) => ({ id: user }) } },
     isDMBased: () => false, isThread: () => false, isTextBased: () => true,
     permissionsFor: (who: string) => ({ has: (key: string) => who === 'everyone' ? publicChannel : visible && key !== 'ManageThreads' }),
   });
@@ -68,7 +68,6 @@ test('management entry points deny before mutating the session or updating butto
     await assert.rejects(relay['command']({ ...i, commandName } as never), /Only the manager/);
   }
   room.record.checkpoints = [{ messageIds: ['1'], sessionId: 'session', uuid: 'point', at: 0 }];
-  await assert.rejects(relay['fromHere']({ ...i, commandName: REWIND_HERE, targetId: '1' } as never), /Only the manager/);
   const button = { ...i, customId: 'relay:restart:r:r:' };
   await assert.rejects(relay['button'](button as never), /Only the manager/);
   await assert.rejects(relay['button']({ ...button, channelId: 'other' } as never), /no longer/);
@@ -77,7 +76,7 @@ test('management entry points deny before mutating the session or updating butto
   assert.equal(relay['canManage'](room, 'manager'), true);
 });
 
-test('only Codex can rewind and Fork from here pins even the latest idle checkpoint', async t => {
+test('Fork from here pins even the latest idle checkpoint', async t => {
   const { relay, add } = await fixture(t);
   for (const kind of ['claude', 'codex']) {
     const room = add(kind, undefined, false, kind);
@@ -89,13 +88,7 @@ test('only Codex can rewind and Fork from here pins even the latest idle checkpo
       guildId: 'g', channelId: kind, user: { id: 'manager' }, targetId: '1', targetMessage: { url: 'link' },
       deferReply: async () => {}, editReply: async () => {},
     };
-    const rewound: string[] = [];
-    room.rewindTo = async point => { rewound.push(point.uuid); return 'link'; };
-    const action = relay['fromHere']({ ...i, commandName: REWIND_HERE } as never);
-    if (kind === 'claude') await assert.rejects(action, /only available for Codex/);
-    else await action;
-    assert.deepEqual(rewound, kind === 'claude' ? [] : ['point']);
-
+    await assert.rejects(relay['fromHere']({ ...i, commandName: '⏪ Rewind to here' } as never), /no longer available/);
     const forks: unknown[] = [];
     relay['forkAgent'] = async (_, id, opts) => { forks.push([id, opts.checkpoint]); return room; };
     await relay['fromHere']({ ...i, commandName: FORK_HERE } as never);
@@ -103,11 +96,11 @@ test('only Codex can rewind and Fork from here pins even the latest idle checkpo
   }
 });
 
-test('fork checks destination and workspace before copying a checkpoint or locking rewind', async t => {
+test('fork checks destination and workspace before copying a checkpoint', async t => {
   const { relay, add, parent } = await fixture(t);
   const room = add('r');
   const opts = { member: 'member', channelId: 'dest', checkpoint: 'point' };
-  await assert.rejects(relay['forkAgent'](room, 's', { ...opts, prompt: '/clear' }), /session manager/);
+  await assert.rejects(relay['forkAgent'](room, 's', { ...opts, prompt: '/clear' }), /Discord/);
   relay.client.channels.cache.set('dest', parent('dest', false) as never);
   await assert.rejects(relay['forkAgent'](room, 's', opts), /visible destination/);
   relay.client.channels.cache.set('dest', parent('dest') as never);
@@ -115,8 +108,6 @@ test('fork checks destination and workspace before copying a checkpoint or locki
   await assert.rejects(relay['forkAgent'](secret, 's', opts), /private conversations/);
   room.record.agent.cwd = '/';
   await assert.rejects(relay['forkAgent'](room, 's', opts), /outside the workspace/);
-  assert.equal(room.record.everForked, undefined);
-  assert.equal(secret.record.everForked, undefined);
 });
 
 test('fork retains source management even through a second fork and preserves private thread type', async t => {
@@ -224,3 +215,33 @@ for (const remote of [false, true]) {
     assert.deepEqual(delivered, ['original', 'replacement']);
   });
 }
+
+test('queued input requires current membership and thread send permission', async t => {
+  const { relay, add, parent } = await fixture(t);
+  const submit = relay['ctx'].maySubmit;
+  assert.equal(await submit(add('private', parent('p'), true), 'member', 'message', true), false);
+  const r = add('thread');
+  assert.equal(await submit(r, 'member', 'message', true), true);
+  Object.assign(relay.client.channels.cache.get('thread')!, { permissionsFor: () => ({ has: (s: string) => s === 'ViewChannel' }) });
+  assert.equal(await submit(r, 'member', 'message', true), false);
+});
+
+test('restart validates the profile and stops the previous CLI before changing its mode', async t => {
+  const { relay, add } = await fixture(t);
+  const room = add('r');
+  room.record.agent.mode = 'bypass';
+  const calls: string[] = [];
+  room.session.alive = async () => true;
+  room.session.stopQuietly = async () => { calls.push('stop ' + room.record.agent.mode); };
+  room.session.start = async () => { calls.push('start ' + room.record.agent.mode); };
+  room.afterStart = async () => {};
+  room.notice = async () => ({}) as never;
+  const restart = (mode: string) => relay['command']({
+    guildId: 'g', channelId: 'r', user: { id: 'manager' }, commandName: 'restart',
+    options: { getString: (k: string) => k === 'mode' ? mode : null },
+    deferReply: async () => {}, editReply: async () => {},
+  } as never);
+  await assert.rejects(restart('bypass'), /plan or trusted/);
+  await restart('plan');
+  assert.deepEqual(calls, ['stop bypass', 'start read-only']);
+});

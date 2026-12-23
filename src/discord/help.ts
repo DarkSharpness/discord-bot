@@ -21,7 +21,7 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
 4. **撤回**：Claude 排队中的消息旁边会有 ⏳ 和 ↩️，点 ↩️（或删消息）即可撤回；已经 👀 就当作已发送。被限流挡在收件箱里的 📨 也可点 ↩️ 撤回。
 5. **工具调用**：连续工具调用折叠成一行；点 **Show N steps** 打开单条私密卡片（一级 Summary 简览 → 二级 Details 完整参数，支持翻页与 \`↩ Back to message\`）。
 6. 附件（图片、文件）会存到本地交给它；它回复里的图片和长文会自动上传、分段。
-7. 发给 agent 本身的指令写在 @bot 之后，例如 \`@bot /compact\`、\`@bot /clear\`（清空上下文并画分隔线）。\`/resume\` 会被拦截。
+7. 可用 \`@bot /compact\` 压缩上下文。原生 /clear、/reset、/new、/resume、/rewind 已禁用。新会话请在父频道执行 Discord 的 /new。
 8. 需要确认权限时，会贴出终端画面和选项按钮，点按钮即可。`,
 
   collab: () => `**多 agent 协作**
@@ -39,8 +39,7 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
   - 不选 \`channel\` 就在当前频道下开新子区；
   - 选 \`channel\` 可选本服可见且允许在子区发言的频道，非 owner 的私有会话限原频道（仅 owner 可跨服 fork 到其他服务器的频道），新旧子区自动互链方便回看历史。
 • 右键（手机长按）agent 某一轮回复 → 应用（Claude / Codex 支持）：
-  - **🔀 Fork from here**：从那一轮结束处分出新子区，原子区不变。
-  - **⏪ Rewind to here**（仅 Codex）：仅会话管理者或 owner 可原地回退对话（不改文件），仅在该 agent 从未被 fork 过时可用。`,
+  - **🔀 Fork from here**：从那一轮结束处分出新子区，原子区不变。`,
 
   files: () => `**看文件**
 • \`/file path\`：在 Discord 里看本机文件或目录。
@@ -56,7 +55,8 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
 • \`/prefs [listen]\`：查看或设置你的个人默认偏好（如新建 agent 时默认开启 \`/listen\`）。
 • \`/listen on:True/False\`：切换当前子区免 @ 监听（\`//\` 开头不发给 agent；裸 \`/xxx\` 不发送，请用 \`@bot /xxx\`）。仅会话管理者或 owner 可改。
 • \`/screen\`：看终端画面（私密）与按钮；\`/keys\` 与方向键等仅 owner；\`/interrupt\` 打断当前一轮。
-• \`/kill\`（停进程保对话）、\`/restart\`（恢复会话）、\`/close\`（停并归档）：仅会话管理者或 owner 可用。
+• /kill 停进程保对话，/restart 恢复会话，/close 停止并归档。仅会话管理者或 owner 可用。
+• /new 和 /restart 的 mode 可选 trusted（Claude auto，Codex 和 agy bypass）或 plan（Claude 和 agy 计划模式，Codex 只读）。跨 CLI 派生也继承档位，/status 可查看启动模式。
 • \`/rename name\`：仅会话管理者或 owner 可改名（子区标题同步改，Discord 限每 10 分钟 2 次）。
 • 本机看现场：\`tmux attach -t <🚀 消息里的会话名>\`。`,
 

@@ -406,3 +406,31 @@ test('an unexpected payload shape does not pin the transcript cursor', async t =
   assert.deepEqual(seen, ['next']);
   assert.equal(record.agent.deliveryIssues?.[0]?.failed, true);
 });
+
+test('Claude absorbing another author after tool use preserves the active turn and its ambiguity', async t => {
+  const { room, record, session } = await fixture(t, 'claude');
+  await room.fromHuman('first', undefined, 'a');
+  session['sink'].inputState('first', 'started');
+  session.progress.replyIds.push('earlier');
+  session.progress.lastPoint = 'tool-use';
+  await room.fromHuman('second', undefined, 'b');
+  await session['onItem']({ type: 'prompt', text: 'second' });
+  assert.equal(room['ambiguous'], true);
+  assert.equal(record.inFlight?.filter(m => m.read).length, 2);
+  assert.deepEqual(session.progress.replyIds, ['earlier']);
+  assert.equal(session.lastPoint, undefined);
+});
+
+test('a withdrawn long message cannot displace the next queued item during file I/O', async t => {
+  const { room, enqueue, record, sent } = await fixture(t);
+  enqueue('a'.repeat(4000));
+  enqueue('survivor');
+  record.agent.inbox[0]!.noticeId = 'withdraw';
+  const pending = room.drain();
+  assert.equal(await room.recallAgentMessage('withdraw', 'manager'), true);
+  await pending;
+  assert.deepEqual(record.agent.inbox.map(m => m.text), ['survivor']);
+  await room.drain();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!, /survivor/);
+});

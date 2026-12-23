@@ -24,6 +24,7 @@ import {
   type ThreadChannel,
 } from 'discord.js';
 import { UserError } from '../agent-session.ts';
+import { childMode, modeLabel, nativeMode, profiles } from '../profiles.ts';
 import { adapterFor, adapters } from '../agents/index.ts';
 import { HOT_SETTINGS, loadConfig, type Config } from '../config.ts';
 import { unwatchFile, watchFile } from 'node:fs';
@@ -34,7 +35,7 @@ import { hasAgySession, localAgySessions } from '../agy-registry.ts';
 import { findMenu } from '../screen.ts';
 import { Store, type RoomAvatar } from '../store.ts';
 import * as tmux from '../tmux.ts';
-import { commandDefinitions, FORK_HERE, REWIND_HERE } from './commands.ts';
+import { commandDefinitions, FORK_HERE } from './commands.ts';
 import { completePath, viewPath, withinRoots } from './files.ts';
 import { buttonId, CONTROL_KEYS, parseButtonId, terminalPanel } from './panels.ts';
 import { renderReply } from '../format/render.ts';
@@ -88,9 +89,12 @@ export class Relay {
       directoryFile: (guildId, channelId) => join(config.dataDir, 'directory', channelId ? `room-${guildId}-${channelId}.json` : `${guildId}.json`),
       routeAgentMessage: (from, entry, sourceUrl) => this.routeAgentMessage(from, entry, sourceUrl),
       isAgent: (guildId, name) => this.roomsIn(guildId).some((r) => r.name.toLowerCase() === name.toLowerCase()),
-      maySubmit: (room, member, text) => this.allowed(member, room.record.guildId) &&
-        !promptDenial(text, this.canManage(room, member), room.record.agent.kind),
       spawnAgent: (from, request, member) => this.spawnAgent(from, request, member),
+      maySubmit: (room, member, text, queued) => {
+        if (!this.allowed(member, room.record.guildId) || promptDenial(text, this.canManage(room, member), room.record.agent.kind)) return false;
+        if (!queued || this.isOwner(member)) return true;
+        return this.canPostToRoom(room, member);
+      },
       spawnedAgent: (from, name) =>
         this.roomsIn(from.record.guildId).find((r) => r.record.spawnedBy?.id === from.record.agent.id && r.name.toLowerCase() === name.toLowerCase()),
     };
@@ -108,9 +112,6 @@ export class Relay {
       const guild = name.match(/^(\d+)(?:-\d+)?\.json$/)?.[1];
       if (guild) this.legacyDirectories.set(guild, [...(this.legacyDirectories.get(guild) ?? []), join(dir, name)]);
     }
-    // Forks made before everForked existed still count.
-    const rooms = Object.values(this.store.data.rooms);
-    for (const r of rooms) if (rooms.some((f) => f.forkedFrom?.id === r.agent.id)) r.everForked = true;
     await this.store.save(); // persist migrations
     for (const record of Object.values(this.store.data.rooms)) {
       const room = new Room(record, this.ctx);
@@ -215,6 +216,16 @@ export class Relay {
     if (view === undefined) return unknown;
     if (ch.type === ChannelType.PrivateThread) return { parentId: parent.id, isPrivate: true, privateThreadId: ch.id };
     return { parentId: parent.id, isPrivate: !view };
+  }
+
+  /** A queued prompt may outlive its author's thread membership or send permission. */
+  private async canPostToRoom(room: Room, member: string): Promise<boolean> {
+    const channel = this.client.channels.cache.get(room.id);
+    if (!channel || channel.isDMBased() || channel.guildId !== room.record.guildId) return false;
+    // The gateway member cache can be empty after a restart or stale after a role change.
+    const current = await channel.guild.members.fetch({ user: member, force: true }).catch(() => null);
+    if (!current || !(await this.canUserViewRoom(room, current.id))) return false;
+    return channel.permissionsFor(member)?.has(channel.isThread() ? 'SendMessagesInThreads' : 'SendMessages') ?? false;
   }
 
   /** Cross-room listings need more than parent permissions for private threads. */
@@ -483,28 +494,13 @@ export class Relay {
         const newMode = opt('mode');
         const rawModel = opt('model');
         const changing = Boolean(newMode || rawModel);
-        if (changing) {
-          const adapter = adapterFor(room.record.agent.kind);
-          if (newMode && !adapter.modes.includes(newMode)) {
-            throw new UserError(`Unknown mode for ${room.record.agent.kind}. Choose one of: ${adapter.modes.join(', ')}`);
-          }
-        }
+        const mode = newMode ? nativeMode(room.record.agent.kind, newMode) : undefined;
         await i.deferReply({ flags: EPHEMERAL });
+        const model = rawModel ? await this.cleanModel(room.record.agent.kind, rawModel) : undefined;
         const changes: string[] = [];
-        if (newMode) {
-          room.record.agent.mode = newMode;
-          changes.push(`mode: \`${newMode}\``);
-        }
-        if (rawModel) {
-          const cleaned = await this.cleanModel(room.record.agent.kind, rawModel);
-          if (cleaned) {
-            room.record.agent.model = cleaned;
-            delete room.record.agent.detectedModel;
-            changes.push(`model: \`${cleaned}\``);
-          }
-        }
-        if (changes.length) await this.store.save();
-        await room.restart(changing);
+        if (mode) changes.push(`mode: \`${modeLabel({ kind: room.record.agent.kind, mode })}\``);
+        if (model) changes.push(`model: \`${model}\``);
+        await room.restart(changing, { mode, model });
         if (changes.length) await room.notice(`-# 🔄 Restarted **${room.name}** (${changes.join(' · ')})`);
         return void (await i.editReply(changes.length ? `Restarted ${room.name} (${changes.join(', ')}).` : `Restarting ${room.name}…`));
       }
@@ -616,7 +612,10 @@ export class Relay {
     if (!channel || !i.inGuild()) throw new UserError('Use /new in a server channel.');
     const kind = opt('agent') ?? this.config.defaultAgent;
     const adapter = adapterFor(kind);
-    const mode = opt('mode') ?? this.config.agents[kind]?.mode;
+    const selectedMode = opt('mode');
+    const configured = this.config.agents[kind]?.mode ?? 'trusted';
+    const mode = selectedMode ? nativeMode(kind, selectedMode)
+      : profiles.some(p => p === configured) ? nativeMode(kind, configured) : configured;
     if (mode && !adapter.modes.includes(mode)) throw new UserError(`Unknown mode for ${kind}. Choose one of: ${adapter.modes.join(', ')}`);
     const denial = promptDenial(opt('prompt') ?? '', true, kind);
     if (denial) throw new UserError(denial);
@@ -663,7 +662,7 @@ export class Relay {
   /** Posted in the thread, for everyone there: a directory outside the workspace is not named. */
   private async startedLine(room: Room): Promise<string> {
     const { kind, model, mode, cwd } = room.record.agent;
-    const details = [kind, model, mode].filter(Boolean).join(' · ');
+    const details = [kind, model, modeLabel({ kind, mode })].filter(Boolean).join(' · ');
     return `🚀 **${room.name}** (${details}) in ${await this.shownDir(cwd, undefined)}\n-# The owner can watch it locally: see /status.`;
   }
 
@@ -820,34 +819,16 @@ export class Relay {
     }
   }
 
-  /**
-   * Right click → Fork from here / Rewind to here, on an agent reply that ended
-   * a turn. Rewind is in place and only while nothing was forked from this
-   * agent; otherwise forking from that point leaves every thread as it is.
-   */
+  /** Fork at exactly the selected reply, even if it is the last saved checkpoint. */
   private async fromHere(i: MessageContextMenuCommandInteraction): Promise<void> {
+    if (i.commandName !== FORK_HERE) throw new UserError('This action is no longer available. Use Fork from here.');
     const room = this.roomFor(i);
     const cp = room.checkpointFor(i.targetId);
-    if (!cp) throw new UserError("That message is not a point to go back to: use the agent's last reply of a turn (only turns since this feature exists).");
-    const agent = room.record.agent;
-    if (i.commandName === FORK_HERE) {
-      await i.deferReply();
-      // Even the last saved checkpoint can differ from the live conversation after a terminal rewind.
-      const fork = await this.forkAgent(room, cp.sessionId, { member: i.user.id, checkpoint: cp.uuid });
-      return void (await i.editReply(`🔀 Forked **${room.name}** from [this point](${i.targetMessage.url}) → <#${fork.id}>`));
-    }
-    if (i.commandName === REWIND_HERE) {
-      this.mayManage(room, i.user.id, 'rewind');
-      if (!room.session.adapter.revert) throw new UserError('Rewind to here is only available for Codex. Use 🔀 Fork from here instead.');
-      const forks = this.roomsIn(room.record.guildId).filter((r) => r.record.forkedFrom?.id === agent.id);
-      if (room.record.everForked || forks.length) {
-        const where = forks.length ? ` (${forks.map((r) => `<#${r.id}>`).join(', ')})` : '';
-        throw new UserError(`${room.name} has been forked${where}, so it is not rewound in place. Use 🔀 Fork from here instead.`);
-      }
-      await i.deferReply({ flags: EPHEMERAL });
-      await room.rewindTo(cp);
-      return void (await i.editReply('Rewound.'));
-    }
+    if (!cp) throw new UserError("Select the agent's last reply of a completed turn.");
+    if (cp.sessionId !== room.record.agent.sessionId) throw new UserError('That reply belongs to a previous conversation.');
+    await i.deferReply();
+    const fork = await this.forkAgent(room, cp.sessionId, { member: i.user.id, checkpoint: cp.uuid });
+    await i.editReply(`🔀 Forked **${room.name}** from [this point](${i.targetMessage.url}) → <#${fork.id}>`);
   }
 
   private async forkAgent(
@@ -889,9 +870,6 @@ export class Relay {
     }
     if (scope.privateThreadId && parent.type !== ChannelType.GuildText) throw new UserError('A private thread needs a text channel.');
     const name = this.checkName(targetGuildId, o.name ?? uniqueName(`${agent.handle}-fork`.slice(0, 32), this.takenNames(targetGuildId)), agent.kind);
-    // Reserve the source before creating any native fork.
-    source.record.everForked = true;
-    await this.store.save();
     if (o.checkpoint) sessionId = await source.session.forkAt(o.checkpoint);
     const room = await this.createAgent({
       channel: parent,
@@ -936,11 +914,11 @@ export class Relay {
     if (!this.channelScope(from.id).parentId || !(await this.canUserViewRoom(from, member))) throw new UserError('Cannot verify access to this thread.');
     const cwd = await this.resolveDir(request.dir, member);
     const sameKind = kind === from.record.agent.kind;
-    const mode = (sameKind ? from.record.agent.mode : undefined) ?? this.config.agents[kind]?.mode;
     const model =
       (await this.cleanModel(kind, request.model)) ??
       (sameKind ? from.record.agent.model : undefined) ??
       this.config.agents[kind]?.model;
+    const mode = childMode(from.record.agent, kind);
     return this.createAgent({
       channel: parent as GuildTextBasedChannel,
       guildId,
@@ -1288,7 +1266,7 @@ export class Relay {
     const a = room.record.agent;
     const model = a.model ?? a.detectedModel;
     return [
-      `**${a.handle}** · ${a.kind}${model ? ` · ${model}` : ''}${a.mode ? ` · ${a.mode}` : ''} · ${icon[room.state]}${room.record.listen ? ' · 👂 listening' : ''}`,
+      `**${a.handle}** · ${a.kind}${model ? ` · ${model}` : ''} · ${modeLabel(a)} · ${icon[room.state]}${room.record.listen ? ' · 👂 listening' : ''}`,
       // tmux and session ids are local handles: the owner's business.
       this.isOwner(userId)
         ? `-# \`${a.cwd}\` · \`tmux attach -t ${a.tmux}\`${a.sessionId ? ` · session \`${a.sessionId}\`` : ''}`
@@ -1405,8 +1383,6 @@ export class Relay {
     let choices: { name: string; value: string }[] = [];
     if (focused.name === 'dir') {
       choices = await this.completeDir(value, i.guildId, i.user.id);
-    } else if (focused.name === 'mode') {
-      choices = (adapters[kind]?.modes ?? []).filter((m) => m.startsWith(value)).map((m) => ({ name: m, value: m }));
     } else if (focused.name === 'path') {
       const base = this.fileBase(i.channelId);
       const { roots, denied } = await this.fileRoots(i.guildId, i.user.id);

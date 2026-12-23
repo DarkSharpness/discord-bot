@@ -1,11 +1,4 @@
-// A short-lived `codex app-server` (JSON-RPC, one JSON object per line on
-// stdio) for the operations the CLI does not offer: forking at a given turn
-// (thread/fork lastTurnId) and rewinding in place (thread/revert). Tested with
-// codex-cli 0.178.
-//
-// Forking only reads the source session, so it works while the agent's TUI
-// is running. A revert needs the session's single writer: the TUI must have
-// exited first, and this server must exit before the TUI resumes.
+// Short-lived Codex app-server for thread/fork at a specific turn.
 
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -69,7 +62,7 @@ export async function withAppServer<T>(binary: string, cwd: string, timeoutMs: n
   } finally {
     clearTimeout(timer);
     child.stdin.end();
-    // Let it release the session (a revert's writer lock) before anything resumes it.
+    // Wait for the server to exit before resuming the fork.
     const killer = setTimeout(() => child.kill('SIGTERM'), 5000);
     await exited;
     clearTimeout(killer);
