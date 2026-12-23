@@ -270,23 +270,26 @@ test('failed human input leaves speaker, quota and spawn authority unchanged', a
   assert.equal(room['requester'], undefined);
 });
 
-test('spawn is bound to confirmed input, denied on mixed or missing identity', async t => {
-  const { room, session } = await fixture(t);
+test('spawn uses the confirmed author, and the manager on mixed or missing identity', async t => {
+  const { room, record, session } = await fixture(t);
+  record.createdBy = 'manager';
   const request = () => ({ id: 'x', type: 'spawn' as const, at: Date.now(), name: 'new', dir: '.', task: 'test' });
   const users: string[] = [];
-  room['ctx'].spawnAgent = async (_, __, user) => { users.push(user); return room; };
+  room['ctx'].spawnAgent = async (_, __, user, attended) => { users.push(`${user}:${attended}`); return room; };
   room.beginStartup('initial', 'creator');
   session.waitUntilReady = async () => 'ready';
   await room.afterStart();
-  await assert.rejects(room['spawn'](request()), /human/);
+  await room['spawn'](request());
   session['sink'].inputState('initial', 'started');
   await room.fromHuman('next', undefined, 'other');
   await room['spawn'](request());
   session['sink'].inputState('next', 'absorbed');
-  await assert.rejects(room['spawn'](request()), /human/);
+  await room['spawn'](request());
   session['sink'].turnEnded();
-  await assert.rejects(room['spawn'](request()), /human/);
-  assert.deepEqual(users, ['creator']);
+  await room['spawn'](request());
+  assert.deepEqual(users, ['manager:false', 'creator:true', 'manager:false', 'manager:false']);
+  record.createdBy = undefined;
+  await assert.rejects(room['spawn'](request()), /no recorded manager/);
 });
 
 test('Claude native ends separate replies even if both Stop hooks are late', async t => {
@@ -348,12 +351,12 @@ test('startup interrupted before typing resumes from the saved queue in order', 
   assert.deepEqual(saved.agent.inbox, []);
 });
 
-test('identical pending text from different users cannot authorize a spawn', async t => {
+test('identical pending text from different users lends nobody\'s access to a spawn', async t => {
   const { room, session } = await fixture(t);
   await room.fromHuman('start', undefined, 'a');
   await room.fromHuman('start', undefined, 'b');
   session['sink'].inputState('start', 'started');
-  await assert.rejects(room['spawn']({ type: 'spawn', id: '1', name: 'new', dir: '.', task: 't', at: Date.now() }), /human/);
+  await assert.rejects(room['spawn']({ type: 'spawn', id: '1', name: 'new', dir: '.', task: 't', at: Date.now() }), /no recorded manager/);
 });
 
 test('a storage failure before the outbox reservation prevents execution', async t => {

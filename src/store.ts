@@ -41,6 +41,22 @@ export interface SessionProgress {
   lastPromptAt: number;
   freshTurn: boolean;
   replyIds: string[];
+  /** Background commands and scheduled wake-ups at the last turn end, for CLIs that report them. */
+  background?: number;
+  timers?: number;
+}
+
+/** watch_agent: one notice to this agent about an agent it spawned. */
+export interface Watch {
+  agentId: string;
+  /** Its name when the watch began (it may be renamed or closed since). */
+  name: string;
+  at: number;
+  idleMs: number;
+  until: number;
+  /** What it was last seen doing, and since when. */
+  what?: 'stopped' | 'asking' | 'quiet' | 'active';
+  since: number;
 }
 
 /** Persistent record of one agent process living in a tmux session. */
@@ -109,6 +125,14 @@ export interface RoomRecord {
   relayMessages: string[];
   /** The agent that started this one with spawn_agent, if any. */
   spawnedBy?: { id: string; name: string };
+  /** Spawned agents this one is watching with watch_agent. */
+  watches?: Watch[];
+  /** Number of the last subagent started with spawn_subagent. Never reused, and copied to forks. */
+  subagentCount?: number;
+  /** Subagent answers put in the inbox lately, so that none is delivered twice. */
+  recentAnswers?: string[];
+  /** In a fork: up to this number, subagents belong to the original agent. */
+  forkedSubagents?: number;
   /** Session manager. New forks inherit this field, independently of who requested the fork. */
   createdBy?: string;
   /** The agent whose conversation this one was forked from, if any. */

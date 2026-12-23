@@ -58,6 +58,9 @@ export interface AgentSink {
   nativeReceived(from: string, text: string): Promise<void>;
   subagentStarted(sub: SubagentState): Promise<void>;
   subagentEnded(sub: SubagentState): Promise<void>;
+  /** The running turn is paused while the agent summarizes its conversation. */
+  compacting?(): Promise<void>;
+  compacted?(info: { reason: 'manual' | 'full' | 'idle'; tokens?: number; ms?: number }): Promise<void>;
 }
 
 export interface SessionContext {
@@ -94,7 +97,8 @@ export const hasTerminalControls = (text: string) => /[\x00-\x08\x0b\x0c\x0e-\x1
 const HOOK_SCRIPT = fileURLToPath(new URL('./hooks/hook.ts', import.meta.url));
 const MCP_SCRIPT = fileURLToPath(new URL('./mcp/server.ts', import.meta.url));
 const GUARD_SCRIPT = fileURLToPath(new URL('./hooks/guard.ts', import.meta.url));
-export const MCP_TOOLS = ['list_agents', 'send_message', 'spawn_agent', 'stop_agent'];
+/** Relay tools that never prompt. Not spawn_subagent: it may use tools the caller would have to ask for. */
+export const MCP_TOOLS = ['list_agents', 'send_message', 'spawn_agent', 'stop_agent', 'watch_agent'];
 const POLL_MS = 700;
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 export const normalize = (s: string) => s.replace(/\s+/g, ' ').trim();
@@ -136,6 +140,8 @@ export class AgentSession {
   /** Persist these fields alongside log cursors, including before external effects. */
   get progress(): SessionProgress { return this.record.progress!; }
   get busy(): boolean { return this.progress.busy; }
+  /** Busy, and the turn has not reported its end. */
+  private get midTurn(): boolean { return this.busy && !this.progress.turnEndAt; }
   get lastPoint(): string | undefined { return this.progress.lastPoint; }
   syncing = false;
   private probing = false;
@@ -148,6 +154,8 @@ export class AgentSession {
   private lastDiscover = 0;
   private discoveryWarned = false;
   private lastSubagentScan = 0;
+  /** When the latest compaction seen in the transcript ended. */
+  private compactedAt = 0;
   private subagentsSeeded = false;
   private readonly retiredSubagents = new Set<string>();
   readonly subagents = new Map<string, SubagentState>();
@@ -468,6 +476,12 @@ export class AgentSession {
     });
   }
 
+  /** Press keys for a user, after any message that is being typed in. */
+  press(...keys: string[]): Promise<void> {
+    return this.exclusive(() => this.keys(...keys));
+  }
+
+  /** Not serialized: for code that already holds `exclusive`. */
   async keys(...keys: string[]): Promise<void> {
     if (!(await this.alive())) throw new UserError(`@${this.record.handle} is not running.`);
     await tmux.sendKeys(this.record.tmux, ...keys);
@@ -757,6 +771,8 @@ export class AgentSession {
         for (const signal of [signals].flat()) {
           // A hook can trail an entire subsequent prompt in the transcript.
           if (signal.type === 'turn-end' && receivedAt < this.progress.lastPromptAt) continue;
+          // The transcript is polled first, so this compaction may be over already.
+          if (signal.type === 'compacting' && receivedAt <= this.compactedAt) continue;
           await this.onSignal(signal, Date.now() - receivedAt);
         }
       });
@@ -806,6 +822,12 @@ export class AgentSession {
         return this.setBusy(true);
       case 'turn-end':
         this.progress.turnEndAt = Date.now() + 1000;
+        this.progress.background = signal.background;
+        this.progress.timers = signal.timers;
+        return;
+      case 'compacting':
+        // Idle and requested compactions hold nothing up: their result is enough.
+        if (age <= 120_000 && signal.auto && this.midTurn) await this.sink.compacting?.();
         return;
       case 'attention':
         if (age > 120_000) return; // stale, from before a relay restart
@@ -1032,6 +1054,7 @@ export class AgentSession {
           if (point || items.some(item => item.type === 'turn-end')) this.progress.lastPoint = point;
           for (const item of items) {
             if (item.type === 'prompt' && Number.isFinite(at)) this.progress.lastPromptAt = at;
+            if (item.type === 'compacted') this.compactedAt = Number.isFinite(at) ? at : Date.now();
             await this.onItem(item);
           }
         });
@@ -1073,6 +1096,8 @@ export class AgentSession {
         return this.sink.nativeReceived(item.from, item.text);
       case 'error':
         return this.sink.error(item.text);
+      case 'compacted':
+        return this.sink.compacted?.({ reason: !item.auto ? 'manual' : this.midTurn ? 'full' : 'idle', tokens: item.tokens, ms: item.ms });
       case 'prompt': {
         // Hooks can trail the transcript. A new prompt is a hard boundary
         // when an end is pending, even inside the one-second flush window.

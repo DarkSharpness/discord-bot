@@ -14,7 +14,7 @@
 - 目录不存在会自动创建，但只限 `/root/agent` 下。
 - 可选参数有 `model`、`mode` 和 `prompt`。默认档位 `trusted` 对应 Claude 的 `auto` 和 Codex、agy 的 `bypass`。后两者会绕过审批。
 - `plan` 对应 Claude、agy 的原生计划模式和 Codex 的只读沙箱。外部工具、其他 agent 仍可能有写权限。
-- `/status` 显示档位和原生启动模式。`/restart` 不指定档位时保持原样。标有 `legacy` 的旧会话需要先用 `/restart mode:plan` 或 `/restart mode:trusted` 选档，才能跨 CLI 派生。
+- `/status` 显示档位和原生启动模式。`/restart` 不指定档位时保持原样。标有 `legacy` 的旧会话需要先用 `/restart mode:plan` 或 `/restart mode:trusted` 选档，才能跨 CLI 派生或启动私有子任务。
 - 🚀 消息里有本机 tmux 会话名，想在本机看现场就 `tmux attach -t <会话名>`。
 
 ## 2. 和它说话
@@ -101,12 +101,19 @@ Claude、Codex 和 agy agent 均支持 `/ask` 和 `/fork`。
 - **发消息**：让它"用 send_message 告诉 reviewer …"。它用 `list_agents` 看有谁。
   - 📤 是它发出去的，📨 是别人发来的，两边子区都看得到，带原消息链接。
   - 发来的消息会等对方这一轮做完才送进去（⏳ → 👀 → ✅），不会打断对方。
-  - 限流：每个子区 30 分钟内最多送进 6 条 agent 消息（滑动窗口，可配置）。超出的在收件箱里排队，子区会提示几点恢复，到时自动继续；你在子区里说一句话会立刻放行。
+  - 限流：每个子区在一段时间内送进的 agent 消息有上限（滑动窗口，见配置 `maxAgentTurns` / `agentMessageWindowMinutes`）。超出的在收件箱里排队，子区会提示几点恢复，到时自动继续；你在子区里说一句话会立刻放行。
 - **开平级 agent**：对它说"开一个叫 reviewer 的 agent，目录 …，让它 …"。新 agent 有自己的子区，你可以直接进去和它聊；它做完会用 send_message 回报。
-  - 只有人在这一轮里明确要求时它才能这么做；由别的 agent 的消息触发的那一轮会被拒绝。
-  - relay 不会自动归档它，只有人 `/close` 才会。每个服务器同时最多 12 个运行中的 agent。
+  - 要先由人明确要求或允许。允许一次后，它在后面的轮次里也可以按需再开；别的 agent 的消息不算允许。这是写给 agent 的规则，relay 不拦截，只检查目录、频道权限和数量上限。
+  - 不是由人发起的轮次里，它只能在工作区（`workspaceRoots`）或自己的目录里开。
+  - relay 不会自动归档它，只有人 `/close` 才会。每个服务器同时运行的 agent 数有上限（`maxAgentsPerServer`）。
+- **跟进**：它可以用 `watch_agent` 盯住自己开的 agent。对方退出、等人回答弹窗、空闲满 5 分钟，或满 60 分钟还没停（时间可调），哪个先发生就通知它一次，子区里留一行 👁️。对方主动发来消息，这次盯梢就结束。还有 subagent 或后台命令在跑时不算空闲（后台命令目前只有 Claude 能看到）。默认不盯，由它自己决定。
 - **停止**：它可以停掉自己开的 agent，或在活干完后停掉自己。子区保留，`/restart` 可以恢复。
 - **subagent**：Claude、Codex 和 agy 派出的 subagent 启动与结束都会在子区留一行提示（结束行带 **Show N steps** 按钮）；随时执行 `/subagents` 可私密查看所有运行中与近期完成的 subagent 状态、耗时和步数并实时刷新。
+- **上下文压缩**：Claude 压缩上下文时，子区会留一行 🗜️ 提示，写明是空闲时自动压缩、任务中途自动压缩还是手动 `/compact`，以及压缩前的 token 数和耗时。任务中途的压缩会先显示 `Compacting the context…`，完成后更新同一行。它不算 subagent。目前只支持 Claude。
+- **指定模型的 subagent**：对 agent 说“用 codex 开个 subagent 审一遍这个改动”，它会用 `spawn_subagent` 开一个**私有** subagent（可选 claude / codex / agy，可指定模型和 effort）。子区里只有开始和结束各一行，步骤可以点开看；答案只交给它，不贴出来。它可以接着追问或停掉。没有特别要求时，它优先用自带的 subagent。
+  - 私有子任务和新开的独立 agent 都继承父会话档位，跨 CLI 时也一样。私有子任务默认每轮最长 30 分钟，全局同时最多 4 个。
+  - 分叉不会继承已有私有子任务。重启会停止正在执行的私有任务。降到 `plan` 后，旧 `trusted` 子任务不能继续执行排队消息或接受追问。已有的独立子区保持各自设置。
+  - 想自己看过程、直接和它聊，就让它用 `spawn_agent` 开平级 agent。
 
 ## 5. 看文件
 

@@ -1,17 +1,20 @@
+import { childMode } from '../profiles.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, type Client, type Message, type SendableChannels } from 'discord.js';
 import { AgentSession, hasTerminalControls, matchInputs, normalize, ReplyDeliveryError, UserError, type AgentSink, type SubagentState } from '../agent-session.ts';
 import { UncertainPaste } from '../tmux.ts';
 import { adapterFor } from '../agents/index.ts';
 import type { Config } from '../config.ts';
 import { activityLine, countSteps, type Step } from '../format/activity.ts';
+import { formatTokens } from '../format/context.ts';
 import { renderReply } from '../format/render.ts';
+import { roundId, subagentDuration, subagentLabel, subagentReport, type RunOutput, type Subagent, type SubagentManager } from '../subagents.ts';
 import { AGENT_MESSAGE_PREFIX, agentMessage, relayInstructions } from '../instructions.ts';
 import { localSessions, targetName } from '../claude-registry.ts';
-import type { ControlEntry, ControlReply, OutboxEntry } from '../mcp/server.ts';
-import type { Checkpoint, InboxMessage, RoomRecord, Store, TrackedMessage } from '../store.ts';
+import { SUBAGENT_ID, type ControlEntry, type ControlReply, type OutboxEntry } from '../mcp/server.ts';
+import type { Checkpoint, InboxMessage, RoomRecord, Store, TrackedMessage, Watch } from '../store.ts';
 import { withinRoots } from './files.ts';
 import { buttonId, restartButton, terminalPanel } from './panels.ts';
 import { agentWindow } from './routing.ts';
@@ -22,6 +25,8 @@ export interface RelayContext {
   config: Config;
   poster: Poster;
   store: Store;
+  /** Subagents started with spawn_subagent. */
+  subagents: SubagentManager;
   log(message: string): void;
   claimedTranscripts(except: string): Set<string>;
   /** Stable file for a room’s visible agents. */
@@ -30,10 +35,14 @@ export interface RelayContext {
   routeAgentMessage(from: Room, entry: OutboxEntry, sourceUrl: string): Promise<void>;
   /** Whether `name` is a relay agent of the server (rather than a subagent or a local session). */
   isAgent(guildId: string, name: string): boolean;
-  spawnAgent(from: Room, request: Extract<ControlEntry, { type: 'spawn' }>, member: string): Promise<Room>;
   maySubmit(room: Room, member: string, text: string, queued?: boolean): boolean | Promise<boolean>;
+  /** `attended`: `member` is confirmed to have started this turn (otherwise: the agent's manager). */
+  spawnAgent(from: Room, request: Extract<ControlEntry, { type: 'spawn' }>, member: string, attended: boolean): Promise<Room>;
   /** An agent of the same server spawned by `from`. */
   spawnedAgent(from: Room, name: string): Room | undefined;
+  agentRoom(id: string): Room | undefined;
+  /** Whether `from` may learn what `target` says (as for send_message). */
+  canReach(from: Room, target: Room): boolean;
 }
 
 /** Tool lines shown as one message that is edited as it grows. */
@@ -72,6 +81,12 @@ export function discordUrlExpiryMs(url: string): number | null {
   }
 }
 
+/** Prefix of an inbox item's `fromId` when it is the answer of a subagent (then its key). */
+const SUBAGENT_SENDER = 'subagent:';
+/** The same for a watch_agent notice. */
+const WATCH_SENDER = 'watch:';
+/** A person often answers a prompt right away; only then is it worth a watcher's turn. */
+const ASKING_GRACE_MS = 60_000;
 const INLINE_MESSAGE_LIMIT = 3000;
 const AVATAR_REFRESH_LEAD_MS = 60 * 60 * 1000;
 
@@ -92,8 +107,9 @@ export class Room {
   /** Recently seen Discord messages, so reactions need no fetch. */
   private readonly messages = new Map<string, Message>();
   private draining = false;
+  /** The conversation is being cut: nothing is typed in until what it forgets is dropped. */
   private pauseNoticed = false;
-  /** Only one confirmed Discord author may authorize spawn in a turn. */
+  /** The one confirmed Discord author of this turn: spawn_agent runs with their access. */
   private requester?: string;
   private requesterSince = 0;
   private ambiguous = false;
@@ -103,7 +119,13 @@ export class Room {
   private startingProcess = false;
   private startupWarning = false;
   /** The agent asked to stop itself once its turn ends. */
+  /** The "Compacting…" line of a compaction under way. */
+  private compactNotice?: Message;
   private stopAfterTurn = false;
+  /** For watch_agent: the latest reply, when a prompt last appeared, and agents messaged without an answer yet. */
+  private lastReply = '';
+  private askedAt = 0;
+  private readonly unanswered = new Map<string, { name: string; at: number }>();
 
   constructor(record: RoomRecord, ctx: RelayContext) {
     this.record = record;
@@ -243,12 +265,16 @@ export class Room {
   async restart(force = false, changes: { mode?: string; model?: string } = {}): Promise<void> {
     if (this.startingProcess) throw new UserError('Already starting.');
     const alive = await this.session.alive();
-    if (alive && !force) throw new UserError(`${this.name} is already running.`);
+    // Only a restart unblocks the input, so a running process must not prevent it then.
+    if (alive && !force && !this.record.agent.inputBlocked) throw new UserError(`${this.name} is already running.`);
     if (this.startingProcess) throw new UserError('Already starting.');
     this.beginStartup();
     try {
-      if (alive) await this.session.stopQuietly();
+      if (alive) {
+        await this.session.stopQuietly();
+      }
       const agent = this.record.agent;
+      if (alive || changes.mode) await this.ctx.subagents.stopAll(agent.id);
       await this.settle(false);
       if (changes.mode) agent.mode = changes.mode;
       if (changes.model) {
@@ -288,6 +314,7 @@ export class Room {
 
   async close(): Promise<void> {
     await this.session.kill();
+    await this.ctx.subagents.drop(this.record.agent.id).saved;
     this.stopTyping();
   }
 
@@ -350,13 +377,14 @@ export class Room {
     return this.record.relayMessages.includes(id);
   }
 
-  private async render(text: string): Promise<Post[]> {
+  /** `embeds` false: text from outside the agent's own permissions, whose local file links are not uploaded. */
+  private async render(text: string, embeds = true): Promise<Post[]> {
     const { config } = this.ctx;
     return renderReply(text, {
       cwd: this.record.agent.cwd,
       maxParts: config.maxReplyParts,
       maxUploadBytes: config.maxUploadBytes,
-      allowEmbed: async (path) => !(await withinRoots(path, [config.dataDir], [])), // the relay's token lives there
+      allowEmbed: async (path) => embeds && !(await withinRoots(path, [config.dataDir], [])), // the relay's token lives there
     });
   }
 
@@ -585,6 +613,8 @@ export class Room {
     await this.react(notice.id, QUEUED);
     const item: InboxMessage = { id: entry.id, from, fromId, text: entry.message, at: entry.at, sourceUrl, noticeId: notice.id };
     this.record.agent.inbox.push(item);
+    this.unanswered.delete(fromId);
+    this.endWatch(fromId); // it reported
     await this.ctx.store.save();
     if (this.record.agent.status !== 'running') {
       await this.notice(`-# ${this.name} is stopped; the message waits in its inbox. /restart delivers it.`);
@@ -680,7 +710,7 @@ export class Room {
       await writeFile(file, item.text, { mode: 0o600 });
     }
     try {
-      await this.submit(agentMessage(item.from, item.text, file), item.noticeId, undefined, false, item);
+      await this.submit(agentMessage(item.from, item.text, file, item.fromId.startsWith(SUBAGENT_SENDER) ? 'subagent' : item.fromId.startsWith(WATCH_SENDER) ? 'watch' : 'agent'), item.noticeId, undefined, false, item);
     } catch (error) {
       if (!(error instanceof UserError)) this.ctx.log(`${this.name}: inbox delivery failed: ${(error as Error).message}`);
       return false; // e.g. a dialog is open: retry on a later drain
@@ -725,6 +755,7 @@ export class Room {
         void this.settle(false, false);
       },
       turnEnded: (confirmed = true) => {
+        if (this.compactNotice) void this.endCompacting('-# 🗜️ Compaction did not finish.').catch(() => {});
         this.requester = undefined;
         this.ambiguous = false;
         if (confirmed) this.checkpoint();
@@ -737,6 +768,7 @@ export class Room {
         void this.settle(confirmed, false).then(() => this.drain());
       },
       attention: async (reason, menu, screen) => {
+        this.askedAt = Date.now();
         await this.closeActivity();
         const ping = this.lastSpeaker ?? this.ctx.config.allowedUsers[0];
         await this.post(terminalPanel({ token: this.session.panelToken(screen), channelId: this.id, handle: this.name, screen, menu, title: `🔐 **${this.name}** — ${reason}`, ping: ping ? [ping] : [] }));
@@ -744,6 +776,7 @@ export class Room {
       sessionChanged: async (source) => {
         this.requester = undefined;
         this.turnMessages = [];
+        await this.dropSubagents();
         await this.settle(false);
         if (source === 'clear') {
           await this.closeActivity();
@@ -756,9 +789,11 @@ export class Room {
         await this.notice(`-# ↪️ ${this.name} switched to a new session (${source}).`);
       },
       exited: async () => {
+        if (this.compactNotice) await this.endCompacting('-# 🗜️ Compaction did not finish.').catch(() => {});
         this.requester = undefined;
         this.turnMessages = [];
         await this.settle(false);
+        await this.ctx.subagents.stopAll(this.record.agent.id);
         await this.closeActivity();
         this.updateTyping();
         await this.notice(`⏹️ **${this.name}** stopped.`, { components: [restartButton(this.id, this.name)] });
@@ -770,12 +805,35 @@ export class Room {
       },
       nativeReceived: (from, text) => {
         this.ambiguous = true;
+        for (const w of this.record.watches ?? []) if ((this.ctx.agentRoom(w.agentId)?.name ?? w.name).toLowerCase() === from.toLowerCase()) this.endWatch(w.agentId);
         return this.nativeMessage('received', from, text);
       },
       inputState: (text, state) => void this.inputState(text, state),
       subagentStarted: (sub) => this.onSubagentStarted(sub),
       subagentEnded: (sub) => this.onSubagentEnded(sub),
+      compacting: async () => {
+        this.compactNotice = await this.notice('-# 🗜️ Compacting the context…');
+      },
+      compacted: ({ reason, tokens, ms }) => {
+        const what = { idle: 'Context auto-compacted while idle', full: 'Context auto-compacted mid-task', manual: 'Context compacted' }[reason];
+        const facts = [tokens && `was ${formatTokens(tokens)} tokens`, ms && `took ${Math.max(1, Math.round(ms / 1000))}s`].filter(Boolean).join(', ');
+        return this.endCompacting(`-# 🗜️ ${what}${facts ? ` (${facts})` : ''}. The conversation continues from a summary.`);
+      },
     };
+  }
+
+  /** Turn the "Compacting…" line into `text`, or post it when there is none. */
+  private async endCompacting(text: string): Promise<void> {
+    const line = this.compactNotice;
+    this.compactNotice = undefined;
+    if (line) {
+      try {
+        return await this.ctx.poster.edit(await this.channel(), line, text);
+      } catch {
+        this.ctx.log(`${this.name}: could not update the compaction line`);
+      }
+    }
+    await this.notice(text);
   }
 
   private async onSubagentStarted(sub: SubagentState): Promise<void> {
@@ -804,6 +862,7 @@ export class Room {
   }
 
   private async agentText(text: string): Promise<void> {
+    this.lastReply = text;
     await this.closeActivity();
     const parts = await this.render(text);
     for (const [index, part] of parts.entries()) {
@@ -832,11 +891,21 @@ export class Room {
     return this.record.checkpoints?.find((c) => c.messageIds.includes(messageId));
   }
 
-  /** A spawn_agent / stop_agent request from the agent's MCP server: act, then answer it. */
+  /** A control request from an MCP server: act, then answer it. */
   private async control(entry: ControlEntry): Promise<void> {
     let reply: ControlReply;
     try {
-      reply = { ok: true, text: entry.type === 'spawn' ? await this.spawn(entry) : await this.stop(entry.target) };
+      let text: string;
+      if (entry.type === 'spawn') text = await this.spawn(entry);
+      else if (entry.type === 'stop') text = await this.stop(entry.target);
+      else if (entry.type === 'watch') text = await this.watch(entry.target, entry.idleMinutes, entry.maxMinutes);
+      else if (entry.type === 'spawn-subagent') text = await this.spawnSubagent(entry);
+      else if (entry.type === 'message-subagent') text = await this.messageSubagent(entry.target, entry.message);
+      else {
+        // From an MCP server started before the relay was updated.
+        throw new Error('The relay no longer has this tool. A human can /restart you to get the current ones.');
+      }
+      reply = { ok: true, text };
     } catch (error) {
       reply = { ok: false, text: (error as Error).message };
     }
@@ -844,18 +913,129 @@ export class Room {
   }
 
   private async spawn(entry: Extract<ControlEntry, { type: 'spawn' }>): Promise<string> {
-    if (!this.requester || this.ambiguous || this.record.agent.inputBlocked || this.inFlight.some(t => t.submitting)
-      || !Number.isFinite(entry.at) || entry.at < this.requesterSince) {
-      throw new Error('spawn_agent only runs when a human asked for a new agent in this turn. Ask the user in your reply; call it again once they say so.');
-    }
-    const child = await this.ctx.spawnAgent(this, entry, this.requester);
+    // Whether the user allowed new agents is for the caller to judge (see the tool's description).
+    // The relay only decides whose access applies: this turn's author if certain, else the manager.
+    const attended = Boolean(this.requester) && !this.ambiguous && !this.record.agent.inputBlocked
+      && !this.inFlight.some(t => t.submitting) && Number.isFinite(entry.at) && entry.at >= this.requesterSince;
+    const member = attended ? this.requester : this.record.createdBy;
+    if (!member) throw new Error('This agent has no recorded manager, so it can only start agents in a turn a user started. Ask the user in your reply.');
+    const child = await this.ctx.spawnAgent(this, entry, member, attended);
     try {
       await this.closeActivity();
       await this.notice(`-# 🆕 **${this.name}** started **${child.name}** → <#${child.id}>`);
     } catch {
       this.ctx.log(`Started ${child.name}, but could not confirm notification to ${this.name}.`);
     }
-    return `Started ${child.name} in its own thread; your task is its first message. It answers with send_message; stop it with stop_agent when its work is done.`;
+    return `Started ${child.name} in its own thread; your task is its first message. It answers with send_message; watch_agent tells you if it stops or goes idle without doing so; stop it with stop_agent when its work is done.`;
+  }
+
+  // ---- subagents on a chosen CLI and model ------------------------------------------
+
+  /** Those this agent can still use, newest first. */
+  get subagents(): Subagent[] {
+    return this.ctx.subagents.of(this.record.agent.id);
+  }
+
+  private async spawnSubagent(entry: Extract<ControlEntry, { type: 'spawn-subagent' }>): Promise<string> {
+    const { record } = this;
+    const { id: owner, cwd, kind, model } = record.agent;
+    const same = entry.agent === kind;
+    const defaults = this.ctx.config.agents[entry.agent];
+    const itsModel = entry.model ?? (same ? model : undefined) ?? defaults?.model;
+    let id: string;
+    do {
+      record.subagentCount = (record.subagentCount ?? 0) + 1;
+      id = `${subagentLabel(entry.agent, itsModel)}-${record.subagentCount.toString(16).padStart(4, '0')}`;
+    } while (this.ctx.isAgent(record.guildId, id)); // send_message must not be ambiguous
+    await this.ctx.store.save();
+    const sub = await this.ctx.subagents.spawn({
+      owner,
+      id,
+      kind: entry.agent,
+      task: entry.task,
+      dir: resolve(cwd, entry.dir ?? '.'),
+      model: itsModel,
+      effort: entry.effort,
+      mode: childMode(record.agent, entry.agent, true),
+      directoryFile: this.ctx.directoryFile(record.guildId, record.channelId),
+    });
+    await this.subagentStarted(sub);
+    return `Started ${sub.id}. Its answer will arrive as a new message.`;
+  }
+
+  /** This agent's subagent of that id, or why there is none; undefined if the id is not one of a subagent at all. */
+  private ownSubagent(target: string): Subagent | undefined {
+    const sub = this.ctx.subagents.find(this.record.agent.id, target);
+    if (sub) return sub;
+    const number = SUBAGENT_ID.test(target) && !this.ctx.isAgent(this.record.guildId, target) ? Number.parseInt(target.split('-').at(-1)!, 16) : 0;
+    if (number && number <= (this.record.forkedSubagents ?? 0)) throw new Error(`${target} was started before this conversation was forked and belongs to the original agent.`);
+    if (number && number <= (this.record.subagentCount ?? 0)) throw new Error(`${target} no longer exists.`);
+    return undefined;
+  }
+
+  private async messageSubagent(target: string, message: string): Promise<string> {
+    const sub = this.ownSubagent(target);
+    if (!sub) throw new Error(`No agent or subagent named "${target}". list_agents shows them.`);
+    const started = await this.ctx.subagents.message(sub, message);
+    if (!started) return `Queued: ${sub.id} gets it once its current work is over and there is room. Its answer will arrive as a new message.`;
+    await this.subagentStarted(sub);
+    return `${sub.id} is working on it. Its answer will arrive as a new message.`;
+  }
+
+  /** Like the CLI's own subagents: one line when it starts, one when it is done. Trouble showing them changes nothing. */
+  async subagentStarted(sub: Subagent): Promise<void> {
+    await this.closeActivity();
+    await this.notice(`-# 🤖 subagent **${sub.id}** (${sub.title}) ${sub.round > 1 ? 'continues' : 'started'}`)
+      .catch(() => this.ctx.log(`${this.name}: could not show subagent ${sub.key}`));
+  }
+
+  private async subagentEnded(sub: Subagent, { steps }: RunOutput): Promise<void> {
+    const components = steps.length
+      ? [
+          new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder()
+              .setCustomId(buttonId('tools', this.id, this.name, roundId(sub)))
+              .setLabel(`Show ${steps.length === 1 ? 'step' : `${steps.length} steps`}`)
+              .setStyle(ButtonStyle.Secondary),
+          ),
+        ]
+      : undefined;
+    const what = { running: 'running', done: 'done', failed: '❌ failed', timeout: '⌛ timed out', stopped: 'stopped' }[sub.status];
+    await this.notice(`-# 🤖 subagent **${sub.id}** ${what}${steps.length ? ` · ${countSteps(steps)}` : ''} (${subagentDuration(sub)})`, components ? { components } : {})
+      .catch(() => this.ctx.log(`${this.name}: could not show subagent ${sub.key}`));
+  }
+
+  /** A round is over: its answer goes to the agent only. */
+  async subagentFinished(sub: Subagent, output: RunOutput): Promise<void> {
+    const { inbox } = this.record.agent;
+    const id = roundId(sub);
+    const recent = (this.record.recentAnswers ??= []);
+    // A previous save may have failed after the in-memory reservation. Do not
+    // acknowledge a retry to the manager until the queue snapshot is durable.
+    if (recent.includes(id)) return this.ctx.store.save();
+    recent.push(id); // saved together with the inbox
+    if (recent.length > 100) recent.splice(0, recent.length - 100);
+    inbox.push({
+      id,
+      from: sub.id,
+      fromId: `${SUBAGENT_SENDER}${sub.key}`,
+      // Its text is typed into a terminal: drop control characters rather than lose the answer.
+      text: subagentReport(sub, output).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ''),
+      at: Date.now(),
+    });
+    await this.ctx.store.save();
+    await this.subagentEnded(sub, output);
+    void this.drain();
+  }
+
+  /** Terminal-only session changes invalidate every private subagent and pending answer. */
+  private async dropSubagents(): Promise<void> {
+    const { agent } = this.record;
+    this.lastReply = '';
+    const saved = this.ctx.subagents.drop(agent.id).saved;
+    agent.inbox = agent.inbox.filter(m => !m.fromId?.startsWith(SUBAGENT_SENDER));
+    await saved;
+    await this.ctx.store.save();
   }
 
   private async stop(target?: string): Promise<string> {
@@ -863,24 +1043,116 @@ export class Room {
       this.stopAfterTurn = true;
       return 'You will be stopped when this turn ends. The thread stays; a human can /restart you.';
     }
+    const sub = this.ownSubagent(target);
+    if (sub) {
+      if (!(await this.ctx.subagents.stop(sub, true))) return `${sub.id} is not working (${sub.status}). If its latest answer has not arrived yet, it is on its way.`;
+      await this.subagentEnded(sub, await this.ctx.subagents.output(sub));
+      return `Stopped ${sub.id}.${sub.sessionId ? ' Its conversation is kept: send_message continues it.' : ''}`;
+    }
     const room = this.ctx.spawnedAgent(this, target);
     if (!room) throw new Error(`You can only stop agents you spawned; ${target} is not one of them.`);
+    this.endWatch(room.record.agent.id);
     await room.session.kill();
     await this.notice(`-# ⏹️ **${this.name}** stopped **${room.name}**.`).catch(() => {});
     return `Stopped ${room.name}. Its thread stays; a human can /restart it.`;
   }
 
+  // ---- watch_agent ---------------------------------------------------------------
+
+  private endWatch(agentId: string): void {
+    if (this.record.watches) this.record.watches = this.record.watches.filter((w) => w.agentId !== agentId);
+  }
+
+  private async watch(target: string, idleMinutes = 5, maxMinutes = 60): Promise<string> {
+    const room = this.ctx.spawnedAgent(this, target);
+    if (!room) throw new Error(`You can only watch agents you spawned; ${target} is not one of them.`);
+    const status = room.workStatus();
+    const now = `${room.name} is ${status.text}.${this.quote(room)}`;
+    if (status.what === 'stopped') return `${now}\nNot watching: a human can /restart it.`;
+    const { id: agentId } = room.record.agent;
+    this.endWatch(agentId);
+    const at = Date.now();
+    (this.record.watches ??= []).push({ agentId, name: room.name, at, since: at, idleMs: idleMinutes * 60_000, until: at + maxMinutes * 60_000 });
+    await this.ctx.store.save();
+    return `${now}\nWatching it: you get one message when it stops, asks for input, is idle for ${idleMinutes} min, or after ${maxMinutes} min.`;
+  }
+
+  /**
+   * What this agent is up to, as far as the relay can tell. 'quiet': idle, and
+   * nothing it started is known to be running. Prompts of CLIs without an
+   * attention hook count only if they appeared after `since`.
+   */
+  workStatus(since = Infinity): { what: NonNullable<Watch['what']>; text: string } {
+    const { agent } = this.record;
+    const { progress, adapter, busy, subagents } = this.session;
+    if (agent.status !== 'running' && !agent.starting) return { what: 'stopped', text: 'stopped' };
+    if (progress.awaitingAnswer || (!adapter.attentionHook && busy && this.askedAt > since)) {
+      return { what: 'asking', text: 'waiting for a person to answer a prompt in its thread' };
+    }
+    const { state } = this;
+    if (state !== 'idle') return { what: 'active', text: state === 'working' ? 'working' : 'in a state the relay cannot confirm (see its thread)' };
+    const pending = ([
+      [agent.inbox.length + this.inFlight.filter((t) => !t.uncertain).length, 'undelivered message'],
+      [[...subagents.values()].filter((s) => s.status !== 'done').length
+        + this.subagents.filter((s) => s.status === 'running' || s.queue.length).length, 'running subagent'],
+      [progress.background ?? 0, 'background command'],
+      [progress.timers ?? 0, 'scheduled wake-up'],
+    ] as const).filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}${n > 1 ? 's' : ''}`);
+    if (pending.length) return { what: 'active', text: `idle, but has ${pending.join(', ')}` };
+    return { what: 'quiet', text: 'idle' };
+  }
+
+  /** The last reply of an agent it started, unless that one's thread is closed to it. */
+  private quote(room: Room): string {
+    if (!this.ctx.canReach(this, room)) return '';
+    // Typed into a terminal: no control characters.
+    const text = room.lastReply.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').trim();
+    return text ? `\nIts last reply:\n${text.length > 1500 ? `${text.slice(0, 1500)}… (cut)` : text}` : '';
+  }
+
+  private mayName(agentId: string): boolean {
+    const room = this.ctx.agentRoom(agentId);
+    return room?.record.guildId === this.record.guildId && (room === this || this.ctx.canReach(this, room));
+  }
+
+  /** Called every few seconds. */
+  async checkWatches(now = Date.now()): Promise<void> {
+    if (this.record.agent.status !== 'running') return; // the watch goes on once this agent is back
+    for (const w of [...(this.record.watches ?? [])]) {
+      const room = this.ctx.agentRoom(w.agentId);
+      const { what, text } = room?.workStatus(w.at) ?? { what: 'stopped' as const, text: 'gone: its thread was closed' };
+      // A turn shorter than the check interval still restarts the clock.
+      if (w.what !== what || (room && room.session.progress.lastPromptAt > w.since)) Object.assign(w, { what, since: now });
+      const patience = { stopped: 0, asking: ASKING_GRACE_MS, quiet: w.idleMs, active: Infinity }[what];
+      if (now - w.since < patience && now < w.until) continue;
+      if (!this.record.watches?.includes(w)) continue; // ended while an earlier notice was sent
+      this.endWatch(w.agentId);
+      const name = room?.name ?? w.name;
+      const minutes = Math.floor((now - (what === 'active' ? w.at : w.since)) / 60_000);
+      const fact = what === 'active' ? `${name} is still ${text} after ${minutes} min` : `${name} is ${text}${what !== 'stopped' && minutes ? ` (for ${minutes} min)` : ''}`;
+      const waiting = room ? [...room.unanswered].filter(([id, m]) => id !== this.record.agent.id && m.at > w.at && this.mayName(id)).map(([, m]) => m.name) : [];
+      const notes = [
+        `${fact}. It has not messaged you since you started watching.`,
+        waiting.length && `It messaged ${waiting.join(', ')} and has had no message back.`,
+        what === 'quiet' && room?.session.progress.background === undefined && 'The relay cannot see whether it left a command running in the background.',
+        'This watch is over; call watch_agent again to keep watching.',
+      ].filter(Boolean).join(' ');
+      this.record.agent.inbox.push({ id: randomUUID(), from: `watch on ${name}`, fromId: `${WATCH_SENDER}${w.agentId}`, text: notes + (room ? this.quote(room) : ''), at: now });
+      await this.ctx.store.save();
+      await this.notice(`-# 👁️ ${fact.replace(name, () => `**${name}**`)}${room ? ` · <#${room.id}>` : ''}`).catch(() => {});
+    }
+  }
+
   /** The agent called send_message: show it here, then hand it to the recipient. */
   private async agentSent(entry: OutboxEntry | ControlEntry): Promise<void> {
-    if (entry.type === 'spawn' || entry.type === 'stop') {
-      return this.control(entry);
-    }
+    if (entry.type && entry.type !== 'message') return this.control(entry as ControlEntry);
     await this.closeActivity();
     const [first, ...rest] = await this.render(entry.message);
     const as = this.identity(`${this.name} → ${entry.to}`);
     const shown = await this.post({ ...first, content: `-# 📤 to **${entry.to}**\n${first?.content ?? ''}`.slice(0, 2000), files: first?.files }, as);
     for (const part of rest) await this.post(part, as);
     await this.ctx.routeAgentMessage(this, entry, shown.url);
+    this.unanswered.set(entry.toId, { name: entry.to, at: Date.now() });
   }
 
   /**
@@ -924,6 +1196,9 @@ export class Room {
   async activitySteps(id: string): Promise<Step[] | null> {
     if (!/^[a-z0-9]+$/.test(id)) return null;
     if (this.activity?.id === id) return this.activity.steps;
+    const [, key, round] = id.match(/^(s[0-9a-f]{8})r(\d+)$/) ?? [];
+    const sub = key ? this.ctx.subagents.all.get(key) : undefined;
+    if (sub?.owner === this.record.agent.id) return (await this.ctx.subagents.output(sub, Number(round))).steps;
     for (const sub of this.session.subagents.values()) {
       if (sub.activityId === id) return sub.steps;
     }

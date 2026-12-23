@@ -124,7 +124,7 @@ export const claude: AgentAdapter = {
   launch({ record, resume, fork, hookCommand, guardCommand, stateDir, instructions, mcp }: LaunchRequest): LaunchSpec {
     const hook = [{ hooks: [{ type: 'command', command: hookCommand, timeout: 10 }] }];
     const guard = [{ matcher: 'SendMessage', hooks: [{ type: 'command', command: guardCommand, timeout: 10 }] }];
-    const settings = { hooks: { SessionStart: hook, UserPromptSubmit: hook, Stop: hook, Notification: hook, SubagentStart: hook, SubagentStop: hook, PreToolUse: guard } };
+    const settings = { hooks: { SessionStart: hook, UserPromptSubmit: hook, Stop: hook, Notification: hook, SubagentStart: hook, SubagentStop: hook, PreCompact: hook, PreToolUse: guard } };
     const settingsFile = join(stateDir, 'claude-settings.json');
     const mcpFile = join(stateDir, 'claude-mcp.json');
     const mcpConfig = { mcpServers: { [mcp.name]: { type: 'stdio', command: mcp.command, args: mcp.args, env: mcp.env } } };
@@ -158,13 +158,22 @@ export const claude: AgentAdapter = {
       case 'UserPromptSubmit':
         return { type: 'turn-start' };
       case 'Stop':
-        return { type: 'turn-end' };
+        return {
+          type: 'turn-end',
+          ...(Array.isArray(p.background_tasks) && {
+            background: p.background_tasks.filter((t: any) => !/^(completed|failed|killed|stopped)$/.test(t?.status)).length,
+          }),
+          ...(Array.isArray(p.session_crons) && { timers: p.session_crons.length }),
+        };
       case 'SubagentStart':
         return typeof p.agent_id === 'string'
           ? { type: 'subagent-start', id: p.agent_id, label: typeof p.agent_type === 'string' ? p.agent_type : undefined, transcript: typeof p.agent_transcript_path === 'string' ? p.agent_transcript_path : undefined }
           : null;
+      case 'PreCompact':
+        return { type: 'compacting', auto: p.trigger === 'auto' };
       case 'SubagentStop':
-        return typeof p.agent_id === 'string'
+        // Claude Code's own helpers (compaction, prompt suggestions) stop with an empty type and never start.
+        return typeof p.agent_id === 'string' && p.agent_type !== ''
           ? { type: 'subagent-end', id: p.agent_id, label: typeof p.agent_type === 'string' ? p.agent_type : undefined, transcript: typeof p.agent_transcript_path === 'string' ? p.agent_transcript_path : undefined }
           : null;
       case 'Notification':
@@ -178,6 +187,15 @@ export const claude: AgentAdapter = {
     const o = record as Json;
     if (o?.type === 'queue-operation' && ['enqueue', 'dequeue', 'remove', 'popAll'].includes(o.operation)) {
       return [{ type: 'queue', op: o.operation, text: typeof o.content === 'string' ? unwrapPasted(o.content) : '' }];
+    }
+    if (o?.type === 'system' && o.subtype === 'compact_boundary' && !o.isSidechain) {
+      const { trigger, preTokens, durationMs } = o.compactMetadata ?? {};
+      return [{
+        type: 'compacted',
+        auto: trigger === 'auto',
+        ...(Number.isFinite(preTokens) && { tokens: preTokens }),
+        ...(Number.isFinite(durationMs) && { ms: durationMs }),
+      }];
     }
     if ((o?.type !== 'user' && o?.type !== 'assistant') || o.isSidechain || o.isCompactSummary) return [];
     // A native cross-session message from another Claude (SendMessage) is a meta record marked as from a peer.

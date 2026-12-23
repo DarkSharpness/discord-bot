@@ -32,7 +32,7 @@ test('Agy background wakeups are silent, including the first invocation after re
   const activity = sub().activityId;
   await hook('Stop', false);
   assert.equal(sub().status, 'waiting');
-  const room = { name: 'test', id: '123', session } as Room;
+  const room = { name: 'test', id: '123', session, subagents: [] as unknown[] } as Room;
   const panel = Relay.prototype['renderSubagentsView'](room);
   assert.match(panel.content, /1 waiting/);
   assert.match(panel.content, /e8e8b608.*waiting for background work/);

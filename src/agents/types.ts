@@ -16,6 +16,8 @@ export type TranscriptItem =
   /** A user prompt as recorded by the agent (may have been typed in the terminal). */
   | { type: 'prompt'; text: string }
   | { type: 'error'; text: string }
+  /** The conversation was summarized to free context. `tokens`: its size before. */
+  | { type: 'compacted'; auto: boolean; tokens?: number; ms?: number }
   /** The agent is asking a multiple-choice question in its TUI. */
   | { type: 'question' }
   /** Turn boundaries, for agents that record them in the transcript instead of hooks. */
@@ -26,7 +28,10 @@ export type TranscriptItem =
 export type HookSignal =
   | { type: 'session'; sessionId: string; transcript: string; source: string }
   | { type: 'turn-start' }
-  | { type: 'turn-end' }
+  /** `background` / `timers`: commands still running and wake-ups scheduled, if the CLI tells. */
+  | { type: 'turn-end'; background?: number; timers?: number }
+  /** The agent started summarizing its conversation (the transcript records the end). */
+  | { type: 'compacting'; auto: boolean }
   /** The agent is blocked on the user (permission dialog, question, ...). */
   | { type: 'attention'; message: string }
   | { type: 'subagent-start'; id: string; label?: string; transcript?: string }

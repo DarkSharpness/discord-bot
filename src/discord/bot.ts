@@ -24,11 +24,12 @@ import {
   type ThreadChannel,
 } from 'discord.js';
 import { UserError } from '../agent-session.ts';
-import { childMode, modeLabel, nativeMode, profiles } from '../profiles.ts';
+import { canContinue, childMode, modeLabel, nativeMode, profiles } from '../profiles.ts';
 import { adapterFor, adapters } from '../agents/index.ts';
 import { HOT_SETTINGS, loadConfig, type Config } from '../config.ts';
 import { unwatchFile, watchFile } from 'node:fs';
 import type { ControlEntry, DirectoryEntry, OutboxEntry } from '../mcp/server.ts';
+import { subagentDuration, SubagentManager } from '../subagents.ts';
 import { agentMessage } from '../instructions.ts';
 import { localSessions } from '../claude-registry.ts';
 import { hasAgySession, localAgySessions } from '../agy-registry.ts';
@@ -68,6 +69,7 @@ export class Relay {
   readonly rooms = new Map<string, Room>();
   private readonly config: Config;
   private readonly store: Store;
+  private readonly subagents: SubagentManager;
   private readonly ctx: RelayContext;
   private housekeeping: NodeJS.Timeout | undefined;
   private directoryRefresh = Promise.resolve();
@@ -78,30 +80,47 @@ export class Relay {
   constructor(config: Config) {
     this.config = config;
     this.store = new Store(join(config.dataDir, 'state.json'));
+    this.subagents = new SubagentManager({
+      dataDir: config.dataDir,
+      command: (kind) => config.agents[kind]?.command ?? kind,
+      args: (kind) => config.agents[kind]?.args ?? [],
+      canRun: (sub) => canContinue(this.ctx.agentRoom(sub.owner)?.record.agent, sub),
+      limits: () => ({ running: config.maxSubagents, minutes: config.subagentMinutes }),
+      resumed: (sub) => void this.ctx.agentRoom(sub.owner)?.subagentStarted(sub),
+      finished: async (sub, output) => {
+        // No room: its thread was closed meanwhile, so nobody is waiting.
+        await this.ctx.agentRoom(sub.owner)?.subagentFinished(sub, output);
+      },
+      log: (message) => this.ctx.log(message),
+    });
     this.ctx = {
       client: this.client,
       config,
       poster: new Poster(this.client, config.agentIdentities),
       store: this.store,
+      subagents: this.subagents,
       log: (message) => console.log(new Date().toISOString(), message),
       claimedTranscripts: (except) => new Set([...this.rooms.values()].filter(r => r.record.agent.id !== except).map((r) => r.record.agent.transcript).filter((t): t is string => !!t)),
       // Stable across startup cache misses and Discord permission changes.
       directoryFile: (guildId, channelId) => join(config.dataDir, 'directory', channelId ? `room-${guildId}-${channelId}.json` : `${guildId}.json`),
       routeAgentMessage: (from, entry, sourceUrl) => this.routeAgentMessage(from, entry, sourceUrl),
       isAgent: (guildId, name) => this.roomsIn(guildId).some((r) => r.name.toLowerCase() === name.toLowerCase()),
-      spawnAgent: (from, request, member) => this.spawnAgent(from, request, member),
       maySubmit: (room, member, text, queued) => {
         if (!this.allowed(member, room.record.guildId) || promptDenial(text, this.canManage(room, member), room.record.agent.kind)) return false;
         if (!queued || this.isOwner(member)) return true;
         return this.canPostToRoom(room, member);
       },
+      spawnAgent: (from, request, member, attended) => this.spawnAgent(from, request, member, attended),
       spawnedAgent: (from, name) =>
         this.roomsIn(from.record.guildId).find((r) => r.record.spawnedBy?.id === from.record.agent.id && r.name.toLowerCase() === name.toLowerCase()),
+      canReach: (from, target) => this.canAgentReach(from, target),
+      agentRoom: (id) => [...this.rooms.values()].find((r) => r.record.agent.id === id),
     };
   }
 
   async start(): Promise<void> {
     await this.store.load();
+    await this.subagents.load();
     // Already running CLIs retain their old shared directory until restarted.
     const dir = join(this.config.dataDir, 'directory');
     const files = await readdir(dir).catch((e) => {
@@ -121,6 +140,7 @@ export class Relay {
     await this.refreshDirectories();
     this.client.once(Events.ClientReady, async (client) => {
       for (const room of this.rooms.values()) room.restore();
+      this.subagents.watch();
       this.ctx.log(`Logged in as ${client.user.tag}; ${this.rooms.size} agent(s) restored`);
       for (const guild of client.guilds.cache.values()) await this.registerCommands(guild);
     });
@@ -163,6 +183,7 @@ export class Relay {
   /** Stop polling and disconnect. Agents keep running in tmux. */
   async stop(): Promise<void> {
     clearInterval(this.housekeeping);
+    this.subagents.stopWatching();
     unwatchFile(this.configFile);
     for (const room of this.rooms.values()) room.session.stopWatching();
     await this.directoryRefresh;
@@ -282,6 +303,7 @@ export class Relay {
     const refresh = this.directoryRefresh.then(() => this.refreshDirectories());
     this.directoryRefresh = refresh.catch(() => {});
     await refresh;
+    for (const room of this.rooms.values()) await room.checkWatches().catch((e) => this.ctx.log(`watch ${room.name}: ${e.message}`));
     for (const room of this.rooms.values()) await room.drain().catch((e) => this.ctx.log(`drain ${room.name}: ${e.message}`));
   }
 
@@ -324,7 +346,8 @@ export class Relay {
       for (const { room, scope } of scoped) {
         const agents = scoped.filter(x => canAgentSeeInGuild(scope, x.scope)).map(x => toEntry(x.room));
         const file = this.ctx.directoryFile(guildId, room.id);
-        const directory = scope.parentId ? { agents, remoteAgents, peers } : { agents: [], remoteAgents: [], peers: [] };
+        const subagents = room.subagents.map(({ id, status, title }) => ({ id, status, title }));
+        const directory = scope.parentId ? { agents, remoteAgents, peers, ...(subagents.length && { subagents }) } : { agents: [], remoteAgents: [], peers: [] };
         await this.writeDirectoryFile(file, JSON.stringify(directory, null, 1));
       }
     }
@@ -480,13 +503,15 @@ export class Relay {
         this.ownerOnly(i.user.id, 'Sending raw keys to the terminal');
         const room = this.roomFor(i);
         const keys = opt('keys')!.split(/\s+/);
-        await room.session.keys(...keys);
-        return void (await i.reply({ content: `Sent \`${keys.join(' ')}\` to ${room.name}.`, flags: EPHEMERAL }));
+        await i.deferReply({ flags: EPHEMERAL }); // may wait for a message that is being typed in
+        await room.session.press(...keys);
+        return void (await i.editReply(`Sent \`${keys.join(' ')}\` to ${room.name}.`));
       }
       case 'interrupt': {
         const room = this.roomFor(i);
-        await room.session.keys('Escape');
-        return void (await i.reply({ content: `Interrupted ${room.name}.`, flags: EPHEMERAL }));
+        await i.deferReply({ flags: EPHEMERAL });
+        await room.session.press('Escape');
+        return void (await i.editReply(`Interrupted ${room.name}.`));
       }
       case 'restart': {
         const room = this.roomFor(i);
@@ -507,8 +532,9 @@ export class Relay {
       case 'kill': {
         const room = this.roomFor(i);
         this.mayManage(room, i.user.id, 'stop');
+        await i.deferReply({ flags: EPHEMERAL }); // reading the last output can take longer than Discord waits
         await room.session.kill();
-        return void (await i.reply({ content: `Stopped ${room.name}. Its conversation is kept; /restart resumes it.`, flags: EPHEMERAL }));
+        return void (await i.editReply(`Stopped ${room.name}. Its conversation is kept; /restart resumes it.`));
       }
       case 'context': {
         const room = this.roomFor(i);
@@ -656,6 +682,10 @@ export class Relay {
     if (requested && taken.some((t) => t.toLowerCase() === requested.toLowerCase())) {
       throw new UserError(`An agent named ${requested} already exists in this server.`);
     }
+    // send_message would no longer reach that subagent.
+    if (requested && this.roomsIn(guildId).some((r) => this.subagents.find(r.record.agent.id, requested))) {
+      throw new UserError(`${requested} is the id of a subagent in this server.`);
+    }
     return requested ?? uniqueName(kind, taken);
   }
 
@@ -683,6 +713,8 @@ export class Relay {
     prompt?: string;
     member?: string;
     spawnedBy?: Room;
+    /** With `spawnedBy`: `member` asked for it in this very turn. */
+    attended?: boolean;
     privateThread?: boolean;
     fork?: boolean;
     forkedFrom?: Room;
@@ -741,6 +773,8 @@ export class Relay {
     // Membership, last speaker and management are independent. Unknown legacy
     // managers remain owner-only, including through repeated forks.
     record.createdBy = o.forkedFrom ? o.forkedFrom.record.createdBy : o.member;
+    // A fork remembers the ids of the original's subagents: number its own after them.
+    if (o.forkedFrom?.record.subagentCount) record.subagentCount = record.forkedSubagents = o.forkedFrom.record.subagentCount;
     if (o.forkedFrom) record.forkedFrom = { id: o.forkedFrom.record.agent.id, name: o.forkedFrom.name };
     const listen = o.listen !== undefined ? o.listen : Boolean(o.member && this.store.data.userPrefs?.[o.member]?.listen);
     if (listen) record.listen = true;
@@ -764,7 +798,7 @@ export class Relay {
     // announcement must not turn this into a failed spawn request.
     try {
       const by = o.spawnedBy
-        ? `\n-# Started by **${o.spawnedBy.name}** (<#${o.spawnedBy.id}>)${o.member ? ` at the request of <@${o.member}>` : ''}.`
+        ? `\n-# Started by **${o.spawnedBy.name}** (<#${o.spawnedBy.id}>)${o.member && o.attended ? ` at the request of <@${o.member}>` : ''}.`
         : o.forkedFrom
           ? `\n-# 🔀 Forked from **${o.forkedFrom.name}** (${
               o.forkedFrom.record.guildId === o.guildId
@@ -897,8 +931,12 @@ export class Relay {
     return room;
   }
 
-  /** spawn_agent from an agent (the Room checked that a human asked for it). */
-  private async spawnAgent(from: Room, request: Extract<ControlEntry, { type: 'spawn' }>, member: string): Promise<Room> {
+  /**
+   * spawn_agent from an agent, with the access of `member`. In a turn they did not start themselves
+   * (`attended` false), an owner's access to any directory does not carry over: someone else's
+   * message could be behind it. Only the workspace and the agent's own directory are open then.
+   */
+  private async spawnAgent(from: Room, request: Extract<ControlEntry, { type: 'spawn' }>, member: string, attended: boolean): Promise<Room> {
     const guildId = from.record.guildId;
     const running = this.roomsIn(guildId).filter((r) => r.record.agent.status === 'running').length;
     if (running >= this.config.maxAgentsPerServer) {
@@ -912,7 +950,8 @@ export class Relay {
     const parent = thread?.isThread() ? thread.parent : null;
     if (!parent || !parent.isTextBased()) throw new UserError("Could not find the channel of this agent's thread.");
     if (!this.channelScope(from.id).parentId || !(await this.canUserViewRoom(from, member))) throw new UserError('Cannot verify access to this thread.');
-    const cwd = await this.resolveDir(request.dir, member);
+    const own = await this.within(resolve(expandHome(request.dir)), [from.record.agent.cwd]);
+    const cwd = await this.resolveDir(request.dir, attended || own ? member : undefined);
     const sameKind = kind === from.record.agent.kind;
     const model =
       (await this.cleanModel(kind, request.model)) ??
@@ -931,11 +970,17 @@ export class Relay {
       member,
       privateThread: thread?.type === ChannelType.PrivateThread,
       spawnedBy: from,
+      attended,
     });
   }
 
-  /** Inside a workspace root (the root itself counts), symlinks resolved as far as they exist. */
-  private async inWorkspace(path: string): Promise<boolean> {
+  /** Inside a workspace root. */
+  private inWorkspace(path: string): Promise<boolean> {
+    return this.within(path, this.config.workspaceRoots);
+  }
+
+  /** Inside one of `dirs` (itself counts), symlinks resolved as far as they exist. */
+  private async within(path: string, dirs: readonly string[]): Promise<boolean> {
     let real = path;
     for (let p = path, rest = ''; ; rest = `/${basename(p)}${rest}`, p = dirname(p)) {
       const r = await realpath(p).catch(() => null);
@@ -945,7 +990,7 @@ export class Relay {
       }
       if (p === dirname(p)) break;
     }
-    const roots = await Promise.all(this.config.workspaceRoots.map((r) => realpath(resolve(expandHome(r))).catch(() => resolve(expandHome(r)))));
+    const roots = await Promise.all(dirs.map((r) => realpath(resolve(expandHome(r))).catch(() => resolve(expandHome(r)))));
     return roots.some((root) => real === root || real.startsWith(root.replace(/\/?$/, '/')));
   }
 
@@ -1304,6 +1349,13 @@ export class Relay {
       await i.update({ ...this.renderSubagentsView(room, page), allowedMentions: { parse: [] } });
       return;
     }
+    if (parsed.action === 'stopsub') {
+      const sub = room.subagents.find((x) => x.key === parsed.arg);
+      if (!sub || !(await this.subagents.stop(sub))) throw new UserError('That subagent is not working any more.');
+      this.ctx.log(`subagent ${sub.key} stopped by ${i.user.id}`);
+      await i.update({ ...this.renderSubagentsView(room), allowedMentions: { parse: [] } });
+      return;
+    }
     if (parsed.action === 'tools') {
       // Two-level paginated activity view: Level 1 summary -> Level 2 full details, all in one ephemeral message.
       const [activityId = '', rawMode, rawPage] = parsed.arg.split('.');
@@ -1507,7 +1559,7 @@ export class Relay {
     const pageInfo = totalPages > 1 ? ` · Page ${page + 1}/${totalPages}` : '';
     const header = all.length
       ? `**Subagents of ${room.name}** (🟠 ${runningCount} running${waitingCount ? ` · ⏳ ${waitingCount} waiting` : ''} · ✅ ${doneCount} done${pageInfo})`
-      : `**Subagents of ${room.name}**\nNo subagents recorded in this session yet.`;
+      : `**Subagents of ${room.name}**${room.subagents.length ? '' : '\nNo subagents recorded in this session yet.'}`;
 
     const sections: string[] = [];
     const pageRunning = slice.map((s, i) => ({ s, num: page * PER_PAGE + i + 1 })).filter(({ s }) => s.status === 'running');
@@ -1516,6 +1568,11 @@ export class Relay {
     if (pageRunning.length) sections.push(`**🟠 Running**\n${pageRunning.map(({ s, num }) => fmtItem(s, num)).join('\n')}`);
     if (pageWaiting.length) sections.push(`**⏳ Waiting**\n${pageWaiting.map(({ s, num }) => fmtItem(s, num)).join('\n')}`);
     if (pageDone.length) sections.push(`**✅ Done**\n${pageDone.map(({ s, num }) => fmtItem(s, num)).join('\n')}`);
+    // From spawn_subagent, apart from the CLI's own.
+    const spawned = room.subagents.slice(0, 5);
+    if (spawned.length) {
+      sections.unshift(`**🧩 On chosen models**\n${spawned.map((x) => `- ${x.status === 'running' ? '🟠' : '▫️'} **${x.id}** · ${x.title} · ${x.status} (${subagentDuration(x)})`).join('\n')}`);
+    }
     const content = sections.length ? `${header}\n\n${sections.join('\n\n')}`.slice(0, 1950) : header;
 
     const components: ActionRowBuilder<ButtonBuilder>[] = [];
@@ -1528,6 +1585,9 @@ export class Relay {
           .setLabel(`${num}. ${sub.label.slice(0, 18)} (${sub.steps.length})`)
           .setStyle(ButtonStyle.Primary),
       );
+    const stopButtons = spawned.filter((x) => x.status === 'running').map((x) =>
+      new ButtonBuilder().setCustomId(buttonId('stopsub', room.id, room.name, x.key)).setLabel(`Stop ${x.id}`).setStyle(ButtonStyle.Danger));
+    if (stopButtons.length) components.push(new ActionRowBuilder<ButtonBuilder>().addComponents(...stopButtons));
     if (stepButtons.length) components.push(new ActionRowBuilder<ButtonBuilder>().addComponents(...stepButtons));
 
     const nav = new ActionRowBuilder<ButtonBuilder>();

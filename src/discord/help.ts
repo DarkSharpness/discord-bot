@@ -30,7 +30,8 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
   - 📤 = 它发出去的消息，📨 = 别人发来的（两边子区可见）。
   - 发来的消息立即送进去，对方在忙就在下一步读到，不会打断（⏳ → 👀 → ✅）。触发滑动窗口限流时会排队等待，你说一句话立刻放行。
 • 让它**新开平级 agent**：说“开一个叫 reviewer 的 agent，目录 …，让它 …”。仅在人在这一轮明确要求时允许；它也能停掉自己开的 agent 或干完活停掉自己。
-• **subagent 进度**：Claude / Codex / agy 的 subagent 启动和结束都会在子区留一行提示（带 \`Show N steps\`）；随时执行 \`/subagents\` 可私密查看所有运行中/近期 subagent 的实时进度并刷新。`,
+• **subagent 进度**：Claude / Codex / agy 的 subagent 启动和结束都会在子区留一行提示（带 \`Show N steps\`）；随时执行 \`/subagents\` 可私密查看所有运行中/近期 subagent 的实时进度并刷新。
+• **指定模型的 subagent**：说“用 codex 开个 subagent 审一遍这个改动”，它会开一个私有 subagent（claude / codex / agy）。子区只显示开始和结束，答案只交给它。想自己看过程，就让它用 spawn_agent 开新 agent。`,
 
   side: () => `**临时提问 / fork**
 • \`/ask 问题\`：由 fork 回答（agy 使用 plan 模式，无法保证系统级只读），**不打断**主会话、也**不进主上下文**，干活时也能问。加 \`private:true\` 仅自己可见。Claude、Codex、agy 均支持。

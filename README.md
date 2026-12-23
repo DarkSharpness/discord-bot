@@ -36,6 +36,8 @@ For log records above 32 MiB, the relay reads a bounded header. Known Codex tool
 
 ### Configuration
 
+The defaults for every setting are in [`config.default.json`](config.default.json). Keep your own values in `config.json` in the data directory, which overrides them key by key; do not edit the shipped file.
+
 `config.json` keys (all optional, but at least one of `allowedUsers` / `allowedGuilds` is required). Access lists, limits, `workspaceRoots`, `showTools` and `requireMention` take effect when the file is saved; the other keys need a restart:
 
 | Key | Default | Meaning |
@@ -51,8 +53,10 @@ For log records above 32 MiB, the relay reads a bounded header. Known Codex tool
 | `showTools` | `"compact"` | Tool calls between two pieces of agent text: `"compact"` folds them into one line with a **Show N steps** button opening a single paginated ephemeral card (Level 1 compact summary with shortened paths → Level 2 full details + `↩ Back to message` link); `"full"` shows a line per call; `"off"` hides them. |
 | `agentIdentities` | `true` | Post replies through a webhook under each agent's name. |
 | `maxAgentsPerServer` | `12` | Running agents per server above which `spawn_agent` is refused. |
-| `maxAgentTurns` | `6` | Agent messages a thread accepts per window; more wait in its inbox (⏳) until the window has room. A human speaking there resets it. |
-| `agentMessageWindowMinutes` | `30` | That window, sliding, in minutes. `0`: hold until a human speaks. |
+| `maxSubagents` | `4` | Subagents from `spawn_subagent` working at the same time, over all servers. `0` turns the tool off. |
+| `subagentMinutes` | `30` | Time limit of one answer of such a subagent. |
+| `maxAgentTurns` | `100` | Agent messages a thread accepts per window; more wait in its inbox (⏳) until the window has room. A human speaking there resets it. |
+| `agentMessageWindowMinutes` | `10` | That window, sliding, in minutes. `0`: hold until a human speaks. |
 | `maxReplyParts` | `4` | Longer replies become a preview plus `reply.md`. |
 | `maxUploadBytes` | 10 MiB | Largest local file an agent can embed. |
 | `terminal` | `120×40` | tmux window size. Narrower renders better on phones. |
@@ -89,7 +93,7 @@ For log records above 32 MiB, the relay reads a bounded header. Known Codex tool
 
 **Permission profiles** are selected with `/new mode` or `/restart mode`. The shipped default is `trusted`. Claude uses auto and both Codex and agy bypass approvals and sandbox restrictions where applicable. For `plan`, Claude and agy use native plan mode and Codex uses the read-only sandbox with approvals set to never. These settings provide no relay-level isolation from MCP tools or other agents.
 
-Forks inherit the launch mode. New workers inherit the profile even across CLIs. Existing independent threads keep their own settings. `/status` shows the profile and native launch mode. Restarting without a mode preserves the original settings, including legacy modes. Select a profile explicitly before starting a cross-CLI worker from a legacy session.
+Forks inherit the launch mode. New workers and private subagents inherit the profile even across CLIs. Existing independent threads keep their own settings. `/status` shows the profile and native launch mode. Restarting without a mode preserves the original settings, including legacy modes. Select a profile explicitly before starting a cross-CLI worker or private subagent from a legacy session.
 
 **Talking.** In an agent thread, `@Bot fix the failing test`. The message shows ⏳ while it waits in the agent's input queue, 👀 once the agent reads it, and ✅ when that turn ends (see Message status). Mentioning the bot where there is no agent gets a short hint on how to start one. Replying to an agent's message also counts as addressing it. Text starting with `/` goes to the agent as a slash command (`@Bot /compact`). The relay blocks native `/clear`, `/reset`, `/new`, `/resume` and `/rewind`. Use Discord `/new` in a parent channel for a fresh conversation. Attachments are saved locally and their paths appended to the prompt, so agents can read images and files you send.
 
@@ -118,7 +122,7 @@ Delivery rules:
 
 - Messages from **humans** are typed in at once, like typing in the terminal: Claude folds them into a running turn.
 - Messages from **agents** are typed in right away, like Claude's own SendMessage: a busy recipient takes them in at its next step (Claude's input queue, Codex steering) and is never interrupted. They wait in the relay's inbox during startup, when input is uncertain, or while a dialog is open, the agent is stopped (`/restart` delivers them) or the window limit holds them; the inbox survives relay restarts.
-- At most `maxAgentTurns` (6) agent messages are delivered to a thread per `agentMessageWindowMinutes` (30, sliding). More wait in its inbox and go once the window has room; the thread says until when. A human speaking there releases them at once.
+- At most `maxAgentTurns` agent messages are delivered to a thread per `agentMessageWindowMinutes` (sliding). More wait in its inbox and go once the window has room; the thread says until when. A human speaking there releases them at once.
 - Agents see public agents in their server and agents in their private channel. Private threads have separate membership. Remote agents require explicit owner approval via `/peers`.
 
 ### Side questions and forks
@@ -132,7 +136,7 @@ Claude Code's own `/btw` only shows its answer in the terminal, so from Discord 
 
 While reattaching, the relay reports `syncing` until it reads the saved log positions and checks the terminal. It keeps the current turn and its Discord reply IDs across relay restarts. Without a reliable turn boundary the relay reports `unknown`. Starting a replacement CLI clears the previous process's turn and menu state. On `/kill`, complete unread replies in the attached transcript may still arrive.
 
-For Claude, use **Fork from here** or run `/rewind` in the terminal. Send a new prompt before exiting or forking the whole session to persist the rewind. Discord history and checkpoints do not follow manual rewinds. Context lookup scans backward by chunk. A single JSONL line can span multiple 4 MiB batches. Above 32 MiB the relay reports a skipped record and resumes at the next line. History operations that need the skipped data stop.
+For Claude, use **Fork from here** or run `/rewind` in the terminal. Send a new prompt before exiting or forking the whole session to persist the rewind. Discord history and checkpoints do not follow manual rewinds. Context lookup scans backward by chunk. A single JSONL line can span multiple 4 MiB batches. History operations that need the skipped data stop.
 
 ### Message status
 
@@ -147,9 +151,9 @@ Reactions on your message follow it through the agent's input:
 
 Startup holds the initial task and subsequent inputs in order across menus and relay restarts. Check `/screen` if the terminal is waiting. If a paste might have left a partial draft, automatic typing pauses until the CLI restarts. Inspect the terminal before deciding whether to resend.
 
-The relay saves progress before each actionable log record. It also remembers the last 128 MCP request IDs per agent to suppress duplicates. A crash or ambiguous failure leaves a delivery issue in `/status` instead of automatically repeating the operation. The client waits out Discord rate limits but does not retry network errors or HTTP 5xx responses. Check the destination before resending. For checkpoints, missing or conflicting turn boundaries can make a reply unavailable for forking.
+The relay saves progress before each actionable log record. It also remembers the last 128 MCP request IDs per agent to suppress duplicates. A crash or ambiguous failure leaves a delivery issue in `/status` instead of automatically repeating the operation. The client waits out Discord rate limits and never automatically repeats a message POST after a network error or HTTP 5xx response. Check the destination before resending. For checkpoints, missing or conflicting turn boundaries can make a reply unavailable for forking.
 
-Only a confirmed Discord prompt can authorize `spawn_agent`. The relay rejects ambiguous authors and checks the requester's permissions again.
+`spawn_agent` runs with the access of the user who started the turn, when the relay can confirm exactly one. Otherwise (a turn started by another agent, a timer or several people) it uses the agent's manager, limited to `workspaceRoots` and the agent's own directory. An agent without a recorded manager can spawn only in a turn a user started.
 
 **Recall:** a recallable queued message shows ⏳ with a ↩️ next to it (removed once read). Tap ↩️, or delete the message, and the relay takes it back out of the agent's queue (as ↑ does in the terminal). If recall cannot be confirmed, inspect the terminal before resending. A 📨 from another agent still showing ⏳ can be recalled with ↩️ too (by any allowed user): it leaves the inbox and is marked 🗑️. This uses the Guild Message Reactions intent, which needs no switch in the developer portal.
 
@@ -157,9 +161,20 @@ Only a confirmed Discord prompt can authorize `spawn_agent`. The relay rejects a
 
 `spawn_agent(name, dir, task, model?)` starts a **peer** agent: its own thread next to the caller's, the same as `/new`, with the task as its first message (from the caller, so it answers with `send_message`). It is for agents a person wants to follow and talk to; helpers an agent directs itself stay its own subagents and are not shown.
 
-- It runs only when **a human asked in the current turn** (a message in the thread, or typing in the terminal). In a turn started by another agent's message, the relay refuses it and the agent has to ask.
-- Spawned agents are persistent: the relay never archives them; a human does with `/close`. At most `maxAgentsPerServer` (12) agents run per server.
+- Agents are told to use it only once **a user has explicitly asked for or allowed new agents**; that permission holds for later turns, and another agent's message never grants it. This is an instruction, not a check: the relay does not refuse the call. It enforces directories, channel access and `maxAgentsPerServer`.
+- Spawned agents are persistent: the relay never archives them; a human does with `/close`. At most `maxAgentsPerServer` agents run per server.
+- `watch_agent(name, idle_minutes?, max_minutes?)` tells the caller **once** about an agent it spawned: when it stops, has waited a minute for a person to answer a prompt, has been idle for `idle_minutes` (5), or after `max_minutes` (60) even if busy. The call itself returns the agent's current state and last reply. A message from the watched agent ends the watch. Running subagents, undelivered messages and (Claude only) background commands and scheduled wake-ups do not count as idle. For other CLIs the notice says that background commands cannot be ruled out. Watches survive a relay restart, which restarts the idle clock.
 - `stop_agent()` stops the caller when its turn ends; `stop_agent(name)` stops an agent it spawned. Either way the thread stays and `/restart` resumes it.
+
+### Private subagents on a chosen CLI and model
+
+`spawn_subagent(agent, task, model?, effort?, dir?)` starts a **private** subagent on `claude`, `codex` or `agy`. It behaves like a native subagent: the call returns its id (`<model>-<number>`, e.g. `gpt-6.3-astra-0001`) at once, and its answer reaches the agent as a new message (counted by `maxAgentTurns`). Agents are told to prefer their native subagents and to use this only when the user asks for it.
+
+- The thread shows only that it started and finished, with a **Show N steps** button. `/subagents` lists them and can stop one.
+- `send_message` to its id continues the same conversation; while it works, messages wait for its current answer. `stop_agent` ends the current work and keeps the conversation. `list_agents` shows them to their own agent only.
+- **Permissions** follow the parent profile across CLIs. Nobody can answer permission prompts of a private subagent. It shares the host file system and has no relay tools. After a downgrade to plan, the relay blocks queued and new follow-ups to trusted subagents.
+- **Lifetime:** it belongs to one agent and its current conversation. A detected conversation change in the terminal drops them and their pending answers. A fork does not inherit them: it is told that an id is from before the fork, and numbers its own after them. If the agent stops or restarts, running work ends but can be continued. `/interrupt` does not affect them, and `/close` drops them.
+- Runs are detached and survive a relay restart. Records are kept for 14 days after the last answer in `subagents/` of the data directory; the conversations are ordinary sessions of the CLI.
 
 ### Claude's native SendMessage
 
@@ -177,7 +192,7 @@ Each agent is told its name and these tools in its system prompt (`--append-syst
 
 | Agent | Status | How the relay follows it |
 | --- | --- | --- |
-| Claude Code | tested (2.1.x) | `--settings` hooks: SessionStart / UserPromptSubmit / Stop / Notification; transcript `~/.claude/projects/…/<session>.jsonl` |
+| Claude Code | tested (2.1.x) | `--settings` hooks: SessionStart / UserPromptSubmit / Stop / Notification / SubagentStart / SubagentStop / PreCompact; context compactions get their own 🗜️ line (idle, mid-task or `/compact`); transcript `~/.claude/projects/…/<session>.jsonl` |
 | Antigravity CLI (`agy`) | tested with 1.5.32 | Registers global `discord-relay` hooks (`SessionStart` / `PreInvocation` / `Stop` / `PreToolUse` on `send_message`) and MCP server, guarded by `RELAY_HOOK_EVENTS` so foreign sessions exit immediately. Injects relay instructions via `PreInvocation` `injectSteps.systemMessage`; guards native `send_message` via `PreToolUse` (`agy-guard.ts`); filters subagent hooks into subagent lifecycle/step tracking. Supports `/fork` and `/ask` (`plan` mode) via `agy acp` `session/fork`, and `/context` via `/usage` + auto-compact threshold (with transcript fallback). Not yet: Fork from here / Rewind to here. |
 | Codex CLI | tested with 0.179 | Rollout discovered under `~/.codex/sessions` (plus `source.subagent` rollouts for `/subagents`); turns from `task_started` / `task_complete`; default `mode: bypass` (`--dangerously-bypass-approvals-and-sandbox`). Supports `/ask`, `/fork`, Fork from here, and `/context`. |
 

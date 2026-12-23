@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { HOT_SETTINGS, loadConfig, loadDefaults } from '../src/config.ts';
+
+async function load(t: TestContext, own: object) {
+  const dir = await mkdtemp(join(tmpdir(), 'relay-config-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, 'token'), 'test-token\n');
+  await writeFile(join(dir, 'config.json'), JSON.stringify(own));
+  return loadConfig(dir);
+}
+
+test('config.default.json covers every setting and holds nothing private', async () => {
+  const defaults = await loadDefaults();
+  for (const key of HOT_SETTINGS) if (key !== 'owners') assert.ok(key in defaults, key);
+  for (const key of ['agents', 'agentIdentities', 'defaultAgent', 'guilds', 'terminal']) assert.ok(key in defaults, key);
+  assert.deepEqual([defaults.allowedUsers, defaults.allowedGuilds, defaults.guilds], [[], [], []]);
+  assert.ok(!('token' in defaults));
+  assert.deepEqual([defaults.maxAgentTurns, defaults.agentMessageWindowMinutes], [100, 10]);
+});
+
+test('an installation overrides the defaults key by key', async (t) => {
+  const defaults = await loadDefaults();
+  const config = await load(t, { allowedUsers: [1], maxAgentTurns: 7, agents: { claude: { model: 'opus' } }, terminal: { width: 80 } });
+  assert.equal(config.maxAgentTurns, 7);
+  assert.equal(config.agentMessageWindowMinutes, defaults.agentMessageWindowMinutes);
+  assert.deepEqual(config.agents.claude, { ...defaults.agents.claude, model: 'opus' });
+  assert.deepEqual(config.agents.codex, defaults.agents.codex);
+  assert.deepEqual(config.terminal, { width: 80, height: defaults.terminal.height });
+  assert.deepEqual(config.owners, ['1']);
+});

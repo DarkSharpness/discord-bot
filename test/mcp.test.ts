@@ -59,7 +59,7 @@ test('MCP handshake and tool list', () =>
     assert.equal(init.result.protocolVersion, '2025-06-18');
     assert.deepEqual(init.result.capabilities, { tools: {} });
     const { result } = await rpc('tools/list');
-    assert.deepEqual(result.tools.map((t: { name: string }) => t.name), ['list_agents', 'send_message', 'spawn_agent', 'stop_agent']);
+    assert.deepEqual(result.tools.map((t: { name: string }) => t.name), ['list_agents', 'send_message', 'spawn_agent', 'stop_agent', 'watch_agent', 'spawn_subagent']);
     assert.equal((await rpc('nope')).error.code, -32601);
   }));
 
@@ -131,6 +131,28 @@ test('spawn_agent and stop_agent wait for the relay to answer', () =>
     assert.deepEqual([stop.type, stop.target], ['stop', 'other']);
     assert.equal(refused.result.isError, true);
     assert.equal(refused.result.content[0].text, 'not yours');
+
+    const [, watch] = await Promise.all([
+      rpc('tools/call', { name: 'watch_agent', arguments: { name: '@rev', idle_minutes: 10 } }),
+      answer({ ok: true, text: 'Watching' }),
+    ]);
+    assert.deepEqual([watch.type, watch.target, watch.idleMinutes, watch.maxMinutes], ['watch', 'rev', 10, undefined]);
+    for (const bad of [{}, { name: 'rev', idle_minutes: 0 }, { name: 'rev', max_minutes: '5' }]) {
+      assert.equal((await rpc('tools/call', { name: 'watch_agent', arguments: bad })).result.isError, true);
+    }
+
+    const [spawnedSub, subRequest] = await Promise.all([
+      rpc('tools/call', { name: 'spawn_subagent', arguments: { agent: 'codex', task: ' review ', effort: 'high' } }),
+      answer({ ok: true, text: 'Started codex-0001' }),
+    ]);
+    assert.deepEqual([subRequest.type, subRequest.agent, subRequest.task, subRequest.effort, subRequest.dir], ['spawn-subagent', 'codex', 'review', 'high', undefined]);
+    assert.equal(spawnedSub.result.content[0].text, 'Started codex-0001');
+    assert.equal((await rpc('tools/call', { name: 'spawn_subagent', arguments: { agent: 'codex' } })).result.isError, true);
+    const [, more] = await Promise.all([
+      rpc('tools/call', { name: 'send_message', arguments: { to: 'codex-0001', message: 'more' } }),
+      answer({ ok: true, text: 'ok' }),
+    ]);
+    assert.deepEqual([more.type, more.target, more.message], ['message-subagent', 'codex-0001', 'more']);
 
     const missing = await rpc('tools/call', { name: 'spawn_agent', arguments: { name: 'x' } });
     assert.equal(missing.result.isError, true);

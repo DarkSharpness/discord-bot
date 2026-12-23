@@ -28,7 +28,7 @@ async function fixture(t: TestContext, kind = 'codex') {
   function create() {
     const room = new Room(store.data.rooms.t!, {
       store, config: { dataDir: dir, agents: {}, maxReplyParts: 10, maxUploadBytes: 100 },
-      directoryFile: () => '', claimedTranscripts: () => new Set(), log: () => {},
+      subagents: { of: () => [], stopAll: async () => {} }, directoryFile: () => '', claimedTranscripts: () => new Set(), log: () => {},
     } as unknown as RelayContext);
     rooms.push(room);
     room.post = async p => { sent.push(p.content); return { id: p.content } as never; };

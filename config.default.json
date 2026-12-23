@@ -1,0 +1,38 @@
+{
+  "allowedUsers": [],
+  "allowedGuilds": [],
+  "guilds": [],
+  "requireMention": true,
+  "workspaceRoots": ["~"],
+  "defaultAgent": "claude",
+  "agents": {
+    "claude": {
+      "command": "claude",
+      "mode": "auto",
+      "args": [],
+      "avatarURL": "https://unpkg.com/@lobehub/icons-static-png@latest/dark/claude-color.png"
+    },
+    "codex": {
+      "command": "codex",
+      "args": [],
+      "mode": "bypass",
+      "avatarURL": "https://unpkg.com/@lobehub/icons-static-png@latest/dark/openai.png"
+    },
+    "agy": {
+      "command": "agy",
+      "args": [],
+      "mode": "bypass",
+      "avatarURL": "https://unpkg.com/@lobehub/icons-static-png@latest/dark/antigravity-color.png"
+    }
+  },
+  "showTools": "compact",
+  "agentIdentities": true,
+  "maxAgentTurns": 100,
+  "agentMessageWindowMinutes": 10,
+  "maxAgentsPerServer": 12,
+  "maxSubagents": 4,
+  "subagentMinutes": 30,
+  "maxReplyParts": 4,
+  "maxUploadBytes": 10485760,
+  "terminal": { "width": 120, "height": 40 }
+}

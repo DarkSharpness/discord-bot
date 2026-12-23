@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export interface AgentLaunchConfig {
   /** Executable name or absolute path. */
@@ -47,35 +48,25 @@ export interface Config {
   agentMessageWindowMinutes: number;
   /** Running agents per server above which spawn_agent is refused. */
   maxAgentsPerServer: number;
+  /** spawn_subagent: subagents working at the same time, over all servers. 0 turns the tool off. */
+  maxSubagents: number;
+  /** Time limit of one answer of such a subagent, in minutes. */
+  subagentMinutes: number;
   /** Replies longer than this many Discord messages are sent as a file. */
   maxReplyParts: number;
   maxUploadBytes: number;
   terminal: { width: number; height: number };
 }
 
-const DEFAULTS: Omit<Config, 'dataDir' | 'token'> = {
-  allowedUsers: [],
-  allowedGuilds: [],
-  owners: [],
-  guilds: [],
-  requireMention: true,
-  workspaceRoots: [homedir()],
-  defaultAgent: 'claude',
-  agents: {
-    claude: { command: 'claude', args: [], avatarURL: 'https://unpkg.com/@lobehub/icons-static-png@latest/dark/claude-color.png' },
-    codex: { command: 'codex', args: [], mode: 'bypass', avatarURL: 'https://unpkg.com/@lobehub/icons-static-png@latest/dark/openai.png' },
-    // agy's permission prompts are not relayed: by default it runs with --dangerously-skip-permissions.
-    agy: { command: 'agy', args: [], mode: 'bypass', avatarURL: 'https://unpkg.com/@lobehub/icons-static-png@latest/dark/antigravity-color.png' },
-  },
-  showTools: 'compact',
-  agentIdentities: true,
-  maxAgentTurns: 6,
-  agentMessageWindowMinutes: 30,
-  maxAgentsPerServer: 12,
-  maxReplyParts: 4,
-  maxUploadBytes: 10 * 1024 * 1024,
-  terminal: { width: 120, height: 40 },
-};
+/** Shipped defaults for every setting; each installation overrides them in its own config.json. */
+const DEFAULTS_FILE = fileURLToPath(new URL('../config.default.json', import.meta.url));
+
+/** `owners` has no fixed default: it falls back to `allowedUsers`. */
+export type Defaults = Omit<Config, 'dataDir' | 'token' | 'owners'>;
+
+export async function loadDefaults(): Promise<Defaults> {
+  return JSON.parse(await readFile(DEFAULTS_FILE, 'utf8')) as Defaults;
+}
 
 export function defaultDataDir(): string {
   return resolve(process.env.RELAY_HOME ?? join(homedir(), '.local/share/discord-agent-relay'));
@@ -92,11 +83,14 @@ export const HOT_SETTINGS = [
   'maxAgentTurns',
   'agentMessageWindowMinutes',
   'maxAgentsPerServer',
+  'maxSubagents',
+  'subagentMinutes',
   'maxReplyParts',
   'maxUploadBytes',
 ] as const satisfies readonly (keyof Config)[];
 
 export async function loadConfig(dataDir = defaultDataDir()): Promise<Config> {
+  const defaults = await loadDefaults();
   const file = join(dataDir, 'config.json');
   const raw = JSON.parse(await readFile(file, 'utf8')) as Partial<Config>;
   const token = (process.env.DISCORD_TOKEN ?? (await readFile(join(dataDir, 'token'), 'utf8'))).trim();
@@ -104,15 +98,15 @@ export async function loadConfig(dataDir = defaultDataDir()): Promise<Config> {
   if (!raw.allowedUsers?.length && !raw.allowedGuilds?.length) {
     throw new Error(`${file}: set "allowedUsers" (Discord user ids) and/or "allowedGuilds" (server ids)`);
   }
-  const agents = { ...DEFAULTS.agents };
+  const agents = { ...defaults.agents };
   for (const [name, agent] of Object.entries(raw.agents ?? {})) {
     agents[name] = { ...agents[name], ...agent } as AgentLaunchConfig;
   }
   return {
-    ...DEFAULTS,
+    ...defaults,
     ...raw,
     agents,
-    terminal: { ...DEFAULTS.terminal, ...raw.terminal },
+    terminal: { ...defaults.terminal, ...raw.terminal },
     dataDir,
     token,
     allowedUsers: (raw.allowedUsers ?? []).map(String),

@@ -216,6 +216,57 @@ for (const remote of [false, true]) {
   });
 }
 
+test('/kill answers Discord before it stops the session', async t => {
+  const { relay, add } = await fixture(t);
+  const room = add('r');
+  const calls: string[] = [];
+  room.session.kill = async () => { calls.push('kill'); };
+  await relay['command']({
+    guildId: 'g', channelId: 'r', user: { id: 'manager' }, commandName: 'kill', options: { getString: () => null },
+    deferReply: async () => { calls.push('defer'); }, editReply: async () => { calls.push('edit'); },
+  } as never);
+  assert.deepEqual(calls, ['defer', 'kill', 'edit']);
+});
+
+test('/interrupt and /keys wait for the message being typed in', async t => {
+  const { relay, add } = await fixture(t);
+  const room = add('r');
+  const calls: string[] = [];
+  let typed!: () => void;
+  room.session['type'] = async () => { calls.push('paste'); await new Promise<void>(r => (typed = r)); calls.push('enter'); };
+  room.session['keys'] = async (...keys: string[]) => { calls.push(...keys); };
+  const sending = room.session.send('hello');
+  const run = (commandName: string) => relay['command']({
+    guildId: 'g', channelId: 'r', user: { id: 'admin' }, commandName, options: { getString: () => 'C-c Down' },
+    deferReply: async () => {}, editReply: async () => {},
+  } as never);
+  const pressing = [run('interrupt'), run('keys')];
+  await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual(calls, ['paste']);
+  typed();
+  await Promise.all([sending, ...pressing]);
+  assert.deepEqual(calls, ['paste', 'enter', 'Escape', 'C-c', 'Down']);
+});
+
+test('/restart replaces a running process only when its input is blocked', async t => {
+  const { relay, add } = await fixture(t);
+  const room = add('r');
+  const calls: string[] = [];
+  room.session.alive = async () => true;
+  room.session.stopQuietly = async () => { calls.push('stop'); };
+  room.session.start = async () => { calls.push('start'); };
+  room.afterStart = async () => {};
+  const restart = () => relay['command']({
+    guildId: 'g', channelId: 'r', user: { id: 'manager' }, commandName: 'restart', options: { getString: () => null },
+    deferReply: async () => {}, editReply: async () => {},
+  } as never);
+  await assert.rejects(restart(), /already running/);
+  assert.deepEqual(calls, []);
+  room.record.agent.inputBlocked = true;
+  await restart();
+  assert.deepEqual(calls, ['stop', 'start']);
+});
+
 test('queued input requires current membership and thread send permission', async t => {
   const { relay, add, parent } = await fixture(t);
   const submit = relay['ctx'].maySubmit;

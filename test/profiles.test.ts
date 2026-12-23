@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { nativeMode, childMode, profileOf, modeLabel } from '../src/profiles.ts';
+import { runCommand } from '../src/subagents.ts';
 import { commandDefinitions } from '../src/discord/commands.ts';
 
 test('only plan and trusted are offered and round trip through all native modes', () => {
@@ -23,4 +24,12 @@ test('only plan and trusted are offered and round trip through all native modes'
   assert.equal(modeLabel({ kind: 'claude', mode: 'auto' }), 'trusted (auto)');
   assert.equal(modeLabel({ kind: 'agy', mode: 'auto' }), 'legacy (auto)');
   assert.equal(childMode({ kind: 'claude' }, 'claude'), undefined);
+});
+
+test('codex exec and resume use the explicit read-only sandbox for plan', () => {
+  for (const resume of [true, false]) {
+    const argv = runCommand({ kind: 'codex', mode: 'read-only', sessionId: 'id' }, 'codex', 'test', resume);
+    assert.deepEqual(argv.slice(0, 7), ['codex', '-a', 'never', 'exec', '--sandbox', 'read-only', resume ? 'resume' : '--json']);
+    assert.ok(!argv.includes('--dangerously-bypass-approvals-and-sandbox'));
+  }
 });
