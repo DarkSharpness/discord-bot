@@ -9,7 +9,7 @@
 //
 // - Hooks: PreInvocation with invocationNum 0 starts a turn, Stop ends it;
 //   both carry the conversation id and transcript path. Subagent hooks
-//   (conversationId !== rootConversationId) are ignored.
+//   (conversationId !== rootConversationId) track the child independently.
 // - Transcript: brain/<conversation>/.system_generated/logs/transcript_full.jsonl,
 //   one step per line (USER_INPUT, PLANNER_RESPONSE with text and tool calls,
 //   GENERIC tool results).
@@ -30,7 +30,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { AgentAdapter, AskRequest, ContextRequest, HookSignal, LaunchRequest, LaunchSpec, ModelChoice, TranscriptItem } from './types.ts';
-import { readTail } from './codex.ts';
+import { reverseLines } from '../jsonl.ts';
 import * as tmux from '../tmux.ts';
 import { parseTokens } from '../format/context.ts';
 
@@ -183,7 +183,10 @@ async function withAcp<T>(binary: string, cwd: string, timeoutMs: number, fn: (a
       return;
     }
     if (m.method === 'session/update' && m.params?.update?.sessionUpdate === 'agent_message_chunk') text += m.params.update.content?.text ?? '';
-    else if (typeof m.id === 'number' && !m.method) {
+    else if (m.method === 'session/request_permission' && m.id != null) {
+      // Side sessions are unattended. Never grant additional tool permissions.
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { outcome: { outcome: 'cancelled' } } }) + '\n');
+    } else if (typeof m.id === 'number' && !m.method) {
       const p = pending.get(m.id);
       if (!p) return;
       pending.delete(m.id);
@@ -260,8 +263,11 @@ export const agy: AgentAdapter = {
     // lifecycle as subagent signals so they never hijack the main conversation's state.
     if (typeof p?.rootConversationId === 'string' && p.rootConversationId && typeof p?.conversationId === 'string' && p.conversationId !== p.rootConversationId) {
       const transcript = typeof p.transcriptPath === 'string' ? p.transcriptPath : undefined;
-      if (p.hookEventName === 'Stop' && p.fullyIdle !== false) return [{ type: 'subagent-end', id: p.conversationId, transcript }];
-      if (p.hookEventName === 'SessionStart' || p.hookEventName === 'PreInvocation') return [{ type: 'subagent-start', id: p.conversationId, transcript }];
+      const child = { id: p.conversationId, transcript };
+      // PreInvocation also fires on background wakeups and every model call.
+      if (p.hookEventName === 'SessionStart') return [{ type: 'subagent-start', ...child }];
+      if (p.hookEventName === 'PreInvocation') return [{ type: 'subagent-active', ...child }];
+      if (p.hookEventName === 'Stop') return [{ type: p.fullyIdle === false ? 'subagent-waiting' : 'subagent-end', ...child }];
       return null;
     }
     const signals: HookSignal[] = [];
@@ -332,8 +338,9 @@ export const agy: AgentAdapter = {
       const res = await acp.request('session/fork', { sessionId, cwd, mcpServers: [] });
       const forkedId = typeof res?.sessionId === 'string' ? res.sessionId : '';
       if (!forkedId) throw new Error('agy acp session/fork did not return a sessionId.');
-      // Run side questions in read-only plan mode so /ask never edits files.
-      await acp.request('session/set_mode', { sessionId: forkedId, modeId: 'plan' }).catch(() => {});
+      // Plan mode is a CLI policy, not an OS sandbox. Never fall back to the
+      // inherited mode if the server rejects the switch.
+      await acp.request('session/set_mode', { sessionId: forkedId, modeId: 'plan' });
       await acp.request('session/prompt', { sessionId: forkedId, prompt: [{ type: 'text', text: question }] });
       const text = acp.takeText().trim();
       if (!text) throw new Error('agy returned an empty answer.');
@@ -358,7 +365,10 @@ export const agy: AgentAdapter = {
       used = Number(m[1]!.replaceAll(',', ''));
       window = Number(m[2]!.replaceAll(',', ''));
     }
-    for (const line of (await readTail(transcript, 4 << 20)).split('\n').reverse()) {
+    for await (const line of reverseLines(transcript, () => {
+      throw new Error('An oversized transcript record prevents verification of context usage.');
+    })) {
+      if (!line.includes('PLANNER_RESPONSE')) continue;
       try {
         const o = JSON.parse(line);
         if (o.type === 'PLANNER_RESPONSE' && (o.model || Number.isFinite(o.input_tokens))) {

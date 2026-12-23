@@ -9,6 +9,14 @@ export interface MenuOption {
 
 const OPTION = /^\s*([❯›>▶]\s*)?(\d{1,2})[.)]\s+(\S.*?)\s*$/;
 
+/** The question and surrounding context matter even when the options are identical. */
+export function menuSignature(screen: string): string {
+  return screen.split('\n').map(line => {
+    const m = line.match(OPTION);
+    return m ? m[2] + '. ' + m[3] : line.trimEnd();
+  }).join('\n');
+}
+
 /** Find a numbered menu with a cursor in the bottom part of the screen. */
 export function findMenu(screen: string, scan = 30): MenuOption[] | null {
   return scanMenu(screen, scan)?.options ?? null;

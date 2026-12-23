@@ -17,7 +17,7 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
   start: (root) => `**快速上手**
 1. 在频道里执行 \`/new dir:${root}/项目名\`：开一个子区，里面住着一个 agent（支持 \`claude\` / \`codex\` / \`agy\`，自带各自头像）。目录必须在 \`${root}\` 下（不存在会自动创建）；其他目录只有 owner 能用。可选 \`agent\`、\`name\`、\`model\`、\`mode\`、\`prompt\`。
 2. 在子区里 **@bot + 内容** 就是和它说话；回复 relay 发的消息也算。想省掉每次 @，可用 \`/listen on:True\` 或在 \`/prefs listen:True\` 设为个人默认。
-3. 你的消息上的表情：⏳ 排队中 · 👀 已读到处理中 · ✅ 本轮回复完成
+3. 你的消息上的表情：⏳ 排队中 · 👀 已读到处理中 · ✅ 本轮回复完成 · 📤 命令已发送 · ❌ 拒绝 · ❓ 未确认，先查 /status 和 /screen
 4. **撤回**：Claude 排队中的消息旁边会有 ⏳ 和 ↩️，点 ↩️（或删消息）即可撤回；已经 👀 就当作已发送。被限流挡在收件箱里的 📨 也可点 ↩️ 撤回。
 5. **工具调用**：连续工具调用折叠成一行；点 **Show N steps** 打开单条私密卡片（一级 Summary 简览 → 二级 Details 完整参数，支持翻页与 \`↩ Back to message\`）。
 6. 附件（图片、文件）会存到本地交给它；它回复里的图片和长文会自动上传、分段。
@@ -33,14 +33,14 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
 • **subagent 进度**：Claude / Codex / agy 的 subagent 启动和结束都会在子区留一行提示（带 \`Show N steps\`）；随时执行 \`/subagents\` 可私密查看所有运行中/近期 subagent 的实时进度并刷新。`,
 
   side: () => `**临时提问 / fork**
-• \`/ask 问题\`：由一个只读的 fork 回答，**不打断**主会话、也**不进主上下文**，干活时也能问。加 \`private:true\` 仅自己可见。Claude、Codex、agy 均支持。
+• \`/ask 问题\`：由 fork 回答（agy 使用 plan 模式，无法保证系统级只读），**不打断**主会话、也**不进主上下文**，干活时也能问。加 \`private:true\` 仅自己可见。Claude、Codex、agy 均支持。
 • 答案下面的 **🔀 Continue in a thread**：以这次问答为起点开一个新子区继续聊。
-• \`/fork [name] [prompt] [channel]\`：带着当前对话的全部上下文分出一个新 agent（继承 \`model\`、\`mode\`、\`listen\`）：
+• \`/fork [name] [prompt] [channel]\`：带着当前对话的全部上下文分出一个新 agent（继承会话管理者、\`model\`、\`mode\`、\`listen\`）：
   - 不选 \`channel\` 就在当前频道下开新子区；
-  - 选 \`channel\` 可 fork 到本服其他文字频道（仅 owner 可跨服 fork 到其他服务器的频道），新旧子区自动互链方便回看历史。
+  - 选 \`channel\` 可选本服可见且允许在子区发言的频道，非 owner 的私有会话限原频道（仅 owner 可跨服 fork 到其他服务器的频道），新旧子区自动互链方便回看历史。
 • 右键（手机长按）agent 某一轮回复 → 应用（Claude / Codex 支持）：
   - **🔀 Fork from here**：从那一轮结束处分出新子区，原子区不变。
-  - **⏪ Rewind to here**（仅 Codex）：原地回退对话（不改文件），仅在该 agent 从未被 fork 过时可用。`,
+  - **⏪ Rewind to here**（仅 Codex）：仅会话管理者或 owner 可原地回退对话（不改文件），仅在该 agent 从未被 fork 过时可用。`,
 
   files: () => `**看文件**
 • \`/file path\`：在 Discord 里看本机文件或目录。
@@ -54,10 +54,10 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
 • \`/subagents\`：私密查看当前 agent 运行中与近期的 subagent 进度（带刷新和步骤查看）。
 • \`/context\`：查看上下文占用进度条、分类明细与账号额度（Claude / Codex / agy 均支持）。
 • \`/prefs [listen]\`：查看或设置你的个人默认偏好（如新建 agent 时默认开启 \`/listen\`）。
-• \`/listen on:True/False\`：切换当前子区免 @ 监听（\`//\` 开头不发给 agent；裸 \`/xxx\` 不发送，请用 \`@bot /xxx\`）。仅创建者或 owner 可改。
+• \`/listen on:True/False\`：切换当前子区免 @ 监听（\`//\` 开头不发给 agent；裸 \`/xxx\` 不发送，请用 \`@bot /xxx\`）。仅会话管理者或 owner 可改。
 • \`/screen\`：看终端画面（私密）与按钮；\`/keys\` 与方向键等仅 owner；\`/interrupt\` 打断当前一轮。
-• \`/kill\`（停进程保对话）、\`/restart\`（恢复会话）、\`/close\`（停并归档）：仅创建者或 owner 可用。
-• \`/rename name\`：改名（子区标题同步改，Discord 限每 10 分钟 2 次）。
+• \`/kill\`（停进程保对话）、\`/restart\`（恢复会话）、\`/close\`（停并归档）：仅会话管理者或 owner 可用。
+• \`/rename name\`：仅会话管理者或 owner 可改名（子区标题同步改，Discord 限每 10 分钟 2 次）。
 • 本机看现场：\`tmux attach -t <🚀 消息里的会话名>\`。`,
 
   owner: () => `**owner 设置**（只有 owner 能用）

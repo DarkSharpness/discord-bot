@@ -30,7 +30,7 @@ export function forAgent(o: { addressed: boolean; listening: boolean; requireMen
  * allowed; the thread marks where the context was cleared.
  */
 export function blockedCommand(text: string): string | null {
-  const m = text.match(/^\/(resume)\b/i);
+  const m = text.trimStart().match(/^\/(resume)\b/i);
   return m ? m[1]!.toLowerCase() : null;
 }
 
@@ -41,10 +41,13 @@ export function rewindDenial(text: string, kind: string): string | undefined {
 }
 
 /** Applied to both chat messages and the first prompt of a new agent. */
-export function promptDenial(text: string, kind: string): string | undefined {
+export function promptDenial(text: string, canManage: boolean, kind: string): string | undefined {
   const denial = rewindDenial(text, kind);
   if (denial) return denial;
   if (blockedCommand(text)) return 'Use /fork to branch this conversation. Discord cannot resume an unrelated session.';
+  if (!canManage && /^\/(?:rename|rewind|restart|clear|reset|new|exit|quit)\b/i.test(text.trimStart())) {
+    return 'Only the session manager or relay owner can send session management commands.';
+  }
 }
 
 /**
@@ -70,6 +73,8 @@ export function uniqueName(base: string, taken: readonly string[]): string {
 export interface ChannelScope {
   parentId: string | null;
   isPrivate: boolean;
+  /** Private threads have independent membership even under the same parent. */
+  privateThreadId?: string;
 }
 
 /**
@@ -78,6 +83,18 @@ export interface ChannelScope {
  * - Private channel agents are visible only to agents in the same private channel.
  */
 export function canAgentSeeInGuild(from: ChannelScope, target: ChannelScope): boolean {
+  if (!from.parentId || !target.parentId) return false;
+  if (target.privateThreadId) return from.privateThreadId === target.privateThreadId;
   if (!target.isPrivate) return true;
-  return from.isPrivate && Boolean(from.parentId) && from.parentId === target.parentId;
+  return from.isPrivate && from.parentId === target.parentId;
+}
+
+/** Guild access comes first. A room manager never gains relay-wide privileges. */
+export function accessLevel(
+  config: { allowedUsers: string[]; allowedGuilds: string[]; owners: string[] },
+  guildId: string | null, userId: string, manager?: string,
+): 'denied' | 'member' | 'manager' | 'owner' {
+  if (!guildId || !(config.allowedUsers.includes(userId) || config.allowedGuilds.includes(guildId))) return 'denied';
+  if (config.owners.includes(userId)) return 'owner';
+  return manager === userId ? 'manager' : 'member';
 }

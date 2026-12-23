@@ -1,14 +1,15 @@
-import { access, constants, mkdir, rename, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { access, constants, mkdir, rename, stat, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AgentAdapter } from './agents/index.ts';
 import type { HookSignal, TranscriptItem } from './agents/types.ts';
 import type { AgentLaunchConfig } from './config.ts';
 import type { Step } from './format/activity.ts';
-import { fileSize, readJsonl } from './jsonl.ts';
-import { findMenu, type MenuOption } from './screen.ts';
+import { fileSize, readJsonl, reverseLines } from './jsonl.ts';
+import { findMenu, findMenuCursor, menuSignature, type MenuOption } from './screen.ts';
 import type { ControlEntry, ControlReply, OutboxEntry } from './mcp/server.ts';
-import type { AgentRecord } from './store.ts';
+import type { AgentRecord, DeliveryReceipt, SessionProgress } from './store.ts';
 import * as tmux from './tmux.ts';
 
 export interface SubagentState {
@@ -18,7 +19,11 @@ export interface SubagentState {
   label: string;
   transcript?: string;
   offset: number;
-  status: 'running' | 'done';
+  /** Fixed at discovery. Keep replay quiet across all JSONL batches. */
+  replay?: { until: number; mtime: number; endedAt?: number };
+  /** Agy can resume an existing transcript after the relay loses its cursor. */
+  resumeAfter?: number;
+  status: 'running' | 'waiting' | 'done';
   startedAt: number;
   endedAt?: number;
   steps: Step[];
@@ -33,7 +38,10 @@ export interface AgentSink {
   error(text: string): Promise<void>;
   busy(busy: boolean): void;
   /** The agent finished a turn and is waiting for input. */
-  turnEnded(): void;
+  turnEnded(confirmed?: boolean): void;
+  /** Discard unassignable reply IDs without declaring a successful turn. */
+  discardTurn?(): void;
+  processChanged?(): void;
   attention(reason: string, menu: MenuOption[] | null, screen: string): Promise<void>;
   sessionChanged(source: string): Promise<void>;
   exited(): Promise<void>;
@@ -81,6 +89,8 @@ export class ReplyDeliveryError extends Error {
   }
 }
 
+export const hasTerminalControls = (text: string) => /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text);
+
 const HOOK_SCRIPT = fileURLToPath(new URL('./hooks/hook.ts', import.meta.url));
 const MCP_SCRIPT = fileURLToPath(new URL('./mcp/server.ts', import.meta.url));
 const GUARD_SCRIPT = fileURLToPath(new URL('./hooks/guard.ts', import.meta.url));
@@ -88,6 +98,25 @@ export const MCP_TOOLS = ['list_agents', 'send_message', 'spawn_agent', 'stop_ag
 const POLL_MS = 700;
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 export const normalize = (s: string) => s.replace(/\s+/g, ' ').trim();
+/** One prompt consumes one exact match, or a contiguous batch of whole inputs.
+ * Never acknowledge a short substring merely quoted by another message. */
+export function matchInputs<T>(text: string, inputs: T[], body: (item: T) => string): T[] {
+  const prompt = normalize(text);
+  const exact = inputs.findIndex(item => normalize(body(item)) === prompt);
+  if (exact >= 0) return [inputs[exact]!];
+  for (let i = 0; i < inputs.length; i++) {
+    let rest = prompt;
+    for (let j = i; j < inputs.length; j++) {
+      const part = normalize(body(inputs[j]!));
+      if (!part || !rest.startsWith(part)) break;
+      rest = rest.slice(part.length);
+      if (!rest) return inputs.slice(i, j + 1);
+      if (!rest.startsWith(' ')) break;
+      rest = rest.trimStart();
+    }
+  }
+  return [];
+}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function resolveCommand(command: string): Promise<string> {
@@ -104,27 +133,29 @@ async function resolveCommand(command: string): Promise<string> {
  * hook events and transcript into calls on an AgentSink.
  */
 export class AgentSession {
-  busy = false;
+  /** Persist these fields alongside log cursors, including before external effects. */
+  get progress(): SessionProgress { return this.record.progress!; }
+  get busy(): boolean { return this.progress.busy; }
+  get lastPoint(): string | undefined { return this.progress.lastPoint; }
+  syncing = false;
+  private probing = false;
+  private stopping = false;
+  private activePoll?: Promise<void>;
   private readonly sent: string[] = [];
   private timer: NodeJS.Timeout | undefined;
   private ticking = false;
   private lastAliveCheck = 0;
   private lastDiscover = 0;
+  private discoveryWarned = false;
   private lastSubagentScan = 0;
   private subagentsSeeded = false;
+  private readonly retiredSubagents = new Set<string>();
   readonly subagents = new Map<string, SubagentState>();
   private lastMenuCheck = 0;
   private reportedMenu: string | null = null;
-  /** The latest fork / rewind point in the transcript: where a turn that just ended can be returned to. */
-  lastPoint: string | undefined;
-  /** A turn started in the transcript and its prompt has not shown up yet. */
-  private freshTurn = false;
   /** Native sends awaiting their tool result. */
   private readonly pendingSends = new Map<string, { to: string; text: string }>();
-  /** Reported a dialog and not yet seen the agent continue. */
-  private awaitingAnswer = false;
-  /** A turn-end is applied a moment late: agents may flush the final text after signalling it. */
-  private turnEndAt = 0;
+  private transcriptPoll: Promise<void> = Promise.resolve();
   private lastError = '';
   readonly record: AgentRecord;
   readonly adapter: AgentAdapter;
@@ -133,9 +164,21 @@ export class AgentSession {
 
   constructor(record: AgentRecord, adapter: AgentAdapter, sink: AgentSink, ctx: SessionContext) {
     this.record = record;
+    const saved = record.progress;
+    if (!saved || saved.launchedAt !== record.launchedAt || saved.sessionId !== record.sessionId) {
+      record.progress = this.newProgress(record.status !== 'running');
+    }
     this.adapter = adapter;
     this.sink = sink;
     this.ctx = ctx;
+  }
+
+  private newProgress(known: boolean): SessionProgress {
+    return {
+      launchedAt: this.record.launchedAt, sessionId: this.record.sessionId, known,
+      busy: false, awaitingAnswer: false, turnEndAt: 0, turnConfirmed: true,
+      lastPromptAt: 0, freshTurn: false, replyIds: [],
+    };
   }
 
   get stateDir(): string {
@@ -161,11 +204,11 @@ export class AgentSession {
   /** Running and waiting for input: not mid-turn, not on a dialog. */
   /** Text can be typed in now: running, with no menu or question open (a busy agent queues it). */
   get canType(): boolean {
-    return this.record.status === 'running' && !this.awaitingAnswer;
+    return this.record.status === 'running' && !this.stopping && !this.syncing && !this.record.inputBlocked && !this.progress.awaitingAnswer;
   }
 
   get idle(): boolean {
-    return this.record.status === 'running' && !this.busy && !this.awaitingAnswer && !this.turnEndAt;
+    return this.canType && !this.record.starting && this.progress.known && !this.busy && !this.progress.turnEndAt;
   }
 
   private get eventsFile(): string {
@@ -269,33 +312,121 @@ export class AgentSession {
     });
     for (const file of spec.files ?? []) await writeFile(file.path, file.content, { mode: 0o600 });
 
+    const sessionId = spec.sessionId ?? (launchFork ? undefined : target);
+    let path = transcript ?? spec.transcript;
+    if (sessionId && this.adapter.discover) {
+      const known = path ?? (sessionId === r.sessionId ? r.transcript : undefined);
+      const found = await this.adapter.discover({ ...r, sessionId, transcript: known }, this.ctx.claimedTranscripts());
+      path = found?.transcript;
+    }
+    // Snapshot before launching. Anything appended afterwards belongs to the
+    // new run, even if it arrives before the first poll.
+    const transcriptOffset = path ? await fileSize(path) : 0;
+    const eventsOffset = await fileSize(this.eventsFile);
+    const outboxOffset = await fileSize(this.outboxFile);
+    if (outboxOffset > r.outboxOffset) {
+      // Old control requests cannot be safely executed by a replacement CLI.
+      await this.deliveryIssue({ stream: 'outbox', offset: r.outboxOffset, at: Date.now() });
+    }
+    if (path && this.ctx.claimedTranscripts().has(path)) throw new UserError('Another agent owns this transcript.');
+    this.lastError = '';
+    this.lastDiscover = this.lastSubagentScan = this.lastAliveCheck = this.lastMenuCheck = 0;
+    this.stopping = this.syncing = this.probing = this.subagentsSeeded = false;
+    this.subagents.clear();
+    this.retiredSubagents.clear();
+    this.pendingSends.clear();
+    this.popped = [];
+    this.popWaiter = undefined;
+    this.sent.length = 0;
+    this.sink.processChanged?.();
+    this.discoveryWarned = false;
+    this.menuView = undefined;
+    this.reportedMenu = null;
     Object.assign(r, {
       status: 'running',
+      inputBlocked: false,
       launchedAt: Date.now(),
       resumed: Boolean(target),
-      // A fork's own id comes from the adapter or is discovered later, never the source's.
-      sessionId: spec.sessionId ?? (launchFork ? undefined : target),
-      transcript: transcript ?? spec.transcript,
-      transcriptOffset: (transcript ?? spec.transcript) ? await fileSize((transcript ?? spec.transcript)!) : 0,
-      eventsOffset: await fileSize(this.eventsFile),
-      outboxOffset: await fileSize(this.outboxFile),
+      sessionId,
+      rolloutMarker: spec.rolloutMarker,
+      transcript: path,
+      transcriptOffset,
+      eventsOffset,
+      outboxOffset,
     } satisfies Partial<AgentRecord>);
+    r.progress = this.newProgress(true);
     await this.ctx.save();
 
-    await tmux.newSession({
-      name: r.tmux,
-      cwd: r.cwd,
-      command: [binary, ...spec.argv, ...this.ctx.launch.args],
-      env: { PATH: process.env.PATH ?? '', RELAY_AGENT: r.handle, ...spec.env },
-      ...this.ctx.terminal,
-    });
+    try {
+      await tmux.newSession({
+        name: r.tmux,
+        cwd: r.cwd,
+        command: [binary, ...spec.argv, ...this.ctx.launch.args],
+        env: { PATH: process.env.PATH ?? '', RELAY_AGENT: r.handle, ...spec.env },
+        ...this.ctx.terminal,
+      });
+    } catch (error) {
+      r.status = 'exited';
+      await this.ctx.save();
+      throw error;
+    }
     this.watch();
+  }
+
+  /** Block automatic input and history operations while replaying saved cursors. */
+  prepareRestore(): void {
+    if (this.record.status !== 'running') return;
+    this.syncing = true;
+    this.probing = !this.progress.known;
+    if (this.record.pendingDeliveries?.some(d => d.stream === 'transcript' || d.stream === 'events')) {
+      // An interrupted callback may have delivered only part of a reply.
+      this.record.progress = this.newProgress(false);
+      this.probing = false;
+    }
+  }
+
+  /** Old state files have no progress. Inspect only already-consumed records
+   * for a native boundary, without forwarding messages or restoring authority. */
+  private async recoverBoundary(): Promise<void> {
+    const r = this.record;
+    const native = r.kind === 'codex';
+    const path = native ? r.transcript : this.eventsFile;
+    const until = native ? r.transcriptOffset : r.eventsOffset;
+    if (!path || !until || until > await fileSize(path)) return;
+    try {
+      for await (const line of reverseLines(path, prefix => {
+        if (!native || !this.adapter.ignoreOversizedTranscript?.(prefix)) throw new Error('oversized');
+      }, until)) {
+        const row = JSON.parse(line);
+        if (native && row?.type !== 'event_msg') continue;
+        if (!native) {
+          if (row?.relay_received_at < r.launchedAt) break;
+          const session = row?.session_id ?? row?.rootConversationId ?? row?.conversationId;
+          if (session && session !== r.sessionId) continue;
+        }
+        const events = native ? this.adapter.parseTranscript(row) : [this.adapter.parseHook(row)].flat();
+        const boundary = events.find(e => e?.type === 'turn-end' || e?.type === 'turn-start');
+        if (!boundary) continue;
+        this.progress.known = true;
+        this.progress.busy = boundary.type === 'turn-start';
+        if (boundary.type === 'turn-start' && 'id' in boundary) this.progress.turnId = boundary.id;
+        break;
+      }
+    } catch {
+      this.ctx.log(`@${r.handle}: no reliable previous turn boundary`);
+    }
   }
 
   /** Begin polling (also used to reattach after a relay restart). */
   watch(): void {
     this.stopWatching();
-    this.timer = setInterval(() => void this.tick(), POLL_MS);
+    const pending = this.record.pendingDeliveries?.splice(0) ?? [];
+    for (const receipt of pending) {
+      void this.deliveryIssue(receipt).catch(() => this.ctx.log('Could not save interrupted delivery.'));
+    }
+    this.timer = setInterval(() => {
+      if (!this.activePoll) this.activePoll = this.tick().finally(() => { this.activePoll = undefined; });
+    }, POLL_MS);
   }
 
   stopWatching(): void {
@@ -307,8 +438,53 @@ export class AgentSession {
     return this.record.status === 'running' && (await tmux.hasSession(this.record.tmux));
   }
 
+  private menuView?: { token: string; screen: string };
+
+  panelToken(screen: string): string {
+    if (this.menuView?.screen !== screen) this.menuView = { token: randomBytes(12).toString('base64url'), screen };
+    return this.menuView.token;
+  }
+
   async screen(): Promise<string> {
-    return tmux.capture(this.record.tmux);
+    const screen = await tmux.capture(this.record.tmux);
+    if (this.menuView?.screen !== screen) this.menuView = undefined;
+    return screen;
+  }
+
+  /** Consume a panel once, serialized with other clicks and typing. */
+  pressPanel(token: string, key: string, control?: string): Promise<boolean> {
+    return this.exclusive(async () => {
+      const view = this.menuView;
+      if (!view || token !== view.token || view.screen !== await this.screen() || view !== this.menuView) return false;
+      this.menuView = undefined;
+      if (control) {
+        await this.keys(control);
+        return true;
+      }
+      const menu = findMenu(view.screen);
+      if (!menu?.some(o => o.key === key)) return false;
+      const launch = this.record.launchedAt;
+      const sameQuestion = (screen: string) => launch === this.record.launchedAt &&
+        !!findMenu(screen) && menuSignature(screen) === menuSignature(view.screen);
+      await this.keys(key);
+      // Some TUIs submit on a digit. Others require moving the cursor and
+      // pressing Enter. Never send the remaining keys to a different question.
+      await sleep(250);
+      let screen = await this.screen();
+      if (!sameQuestion(screen)) return true;
+      const current = menu.findIndex(o => o.key === findMenuCursor(screen));
+      const target = menu.findIndex(o => o.key === key);
+      if (current < 0) return true;
+      const step = Math.sign(target - current);
+      for (let n = current; n !== target; n += step) {
+        await this.keys(step > 0 ? 'Down' : 'Up');
+        await sleep(120);
+        screen = await this.screen();
+        if (!sameQuestion(screen) || findMenuCursor(screen) !== menu[n + step]?.key) return true;
+      }
+      if (findMenuCursor(screen) === key) await this.keys('Enter');
+      return true;
+    });
   }
 
   async keys(...keys: string[]): Promise<void> {
@@ -364,7 +540,9 @@ export class AgentSession {
   }
 
   private async type(text: string): Promise<void> {
-    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) throw new UserError('Message contains terminal control characters.');
+    if (this.stopping || this.syncing) throw new UserError('Still synchronizing with the terminal. Wait for /status before sending.');
+    if (this.record.inputBlocked) throw new UserError('Check /screen and restart before sending more.');
+    if (hasTerminalControls(text)) throw new UserError('Message contains terminal control characters.');
     if (!(await this.alive())) throw new UserError(`@${this.record.handle} is not running. Use /restart to resume it.`);
     if (findMenu(await this.screen())) {
       throw new UserError(`@${this.record.handle} is waiting on a menu in its terminal. Answer it first (/screen), then resend.`);
@@ -375,9 +553,20 @@ export class AgentSession {
       this.record.introduced = true;
       await this.ctx.save();
     }
-    this.sent.push(normalize(prompt));
+    const key = normalize(prompt);
+    this.sent.push(key);
     if (this.sent.length > 50) this.sent.shift();
-    await tmux.paste(this.record.tmux, prompt);
+    try {
+      await tmux.paste(this.record.tmux, prompt);
+    } catch (error) {
+      if (error instanceof tmux.UncertainPaste) {
+        this.record.inputBlocked = true;
+      } else {
+        const idx = this.sent.lastIndexOf(key);
+        if (idx >= 0) this.sent.splice(idx, 1);
+      }
+      throw error;
+    }
   }
 
   /**
@@ -395,7 +584,11 @@ export class AgentSession {
         await this.reportAttention(`@${this.record.handle} needs an answer before it can start`);
         return 'menu';
       }
-      if (screen.trim() && screen === previous) return 'ready';
+      if (screen.trim() && screen === previous) {
+        this.progress.awaitingAnswer = false;
+        this.reportedMenu = null;
+        return 'ready';
+      }
       previous = screen;
       await sleep(700);
     }
@@ -403,16 +596,23 @@ export class AgentSession {
   }
 
   async kill(): Promise<void> {
-    this.stopWatching();
-    await tmux.killSession(this.record.tmux);
+    await this.stopProcess();
     await this.markExited();
   }
 
-  /** Stop the CLI without posting an exited notice (for an immediate in-place restart). */
-  async stopQuietly(): Promise<void> {
-    await this.pollTranscript(Infinity).catch(() => {});
+  private async stopProcess(): Promise<void> {
+    this.stopping = true;
     this.stopWatching();
     await tmux.killSession(this.record.tmux);
+    await this.activePoll;
+    // Read only complete, unconsumed transcript records. Never replay controls.
+    await this.pollTranscript(Infinity).catch(() => this.ctx.log(`@${this.record.handle}: final transcript read failed`));
+    if (this.progress.turnEndAt) this.finishTurn(true);
+  }
+
+  /** Stop without posting an exited notice (for an immediate restart). */
+  async stopQuietly(): Promise<void> {
+    await this.stopProcess();
     this.record.status = 'exited';
     this.setBusy(false);
     await this.ctx.save();
@@ -428,8 +628,9 @@ export class AgentSession {
   }
 
   private setBusy(busy: boolean): void {
+    this.progress.known = true;
     if (this.busy === busy) return;
-    this.busy = busy;
+    this.progress.busy = busy;
     this.sink.busy(busy);
   }
 
@@ -437,17 +638,39 @@ export class AgentSession {
     if (this.ticking || this.record.status !== 'running') return;
     this.ticking = true;
     try {
-      // Transcript first, so a turn's text is delivered before its turn-end event.
-      await this.pollTranscript();
+      if (this.probing) {
+        await this.recoverBoundary();
+        this.probing = false;
+      }
+      // Catch up to a bounded snapshot before applying any expired turn timer.
+      const rounds = this.syncing ? Infinity : 1;
+      await this.pollTranscript(rounds);
       const before = this.record.transcript;
-      await this.pollEvents();
-      await this.pollOutbox();
+      const eventSnapshot = this.syncing ? await fileSize(this.eventsFile) : 0;
+      do {
+        const previous = this.record.eventsOffset;
+        await this.pollEvents();
+        if (this.record.eventsOffset <= previous) break;
+      } while (this.record.eventsOffset < eventSnapshot);
       await this.discover();
       await this.pollSubagents();
-      if (this.record.transcript !== before) await this.pollTranscript();
+      if (this.record.transcript !== before) await this.pollTranscript(rounds);
+      if (this.stopping) return;
+      // Resolve prompt ownership before authorizing an outbox control.
+      await this.pollOutbox();
       this.finishTurn();
       await this.watchScreen();
       await this.checkAlive();
+      if (this.syncing && this.record.status === 'running') {
+        const screen = await this.screen();
+        if (findMenu(screen)) {
+          this.progress.awaitingAnswer = true;
+          this.progress.known = true;
+        }
+        this.syncing = false;
+        this.sink.busy(this.busy);
+        await this.ctx.save();
+      }
       this.lastError = '';
     } catch (error) {
       const message = (error as Error).message;
@@ -458,26 +681,106 @@ export class AgentSession {
     }
   }
 
-  /** Messages the agent sent with send_message (written by the MCP server). */
-  private async pollOutbox(): Promise<void> {
-    const { records, offset } = await readJsonl(this.outboxFile, this.record.outboxOffset);
-    if (offset === this.record.outboxOffset) return;
-    // Advance first: a message must never be sent twice, even if delivery fails.
-    this.record.outboxOffset = offset;
+  async deliveryIssue(issue: DeliveryReceipt, reason = ''): Promise<void> {
+    const issues = this.record.deliveryIssues ??= [];
+    issues.push(issue);
+    if (issues.length > 30) issues.shift();
     await this.ctx.save();
-    for (const entry of records) await this.sink.outgoing(entry as OutboxEntry | ControlEntry);
+    const status = issue.failed ? 'failed' : 'unconfirmed';
+    const message = `${reason}${issue.stream} delivery ${status} (ref ${issue.offset}). Check before resending. No automatic replay.`;
+    this.ctx.log(`@${this.record.handle}: ${message}`);
+    await this.sink.error(message).catch(() => {});
+  }
+
+  /** Persist a single record's intent before any external effects. A crash
+   * leaves that record uncertain, never an entire batch marked delivered. */
+  private async consume(stream: 'outbox' | 'transcript' | 'events', offset: number, apply: () => Promise<void>): Promise<void> {
+    const r = this.record;
+    const key = `${stream}Offset` as const;
+    const previous = r[key];
+    const receipt = { stream, offset, at: Date.now() };
+    r[key] = offset;
+    const pending = r.pendingDeliveries ??= [];
+    pending.push(receipt);
+    const clear = () => {
+      const index = pending.indexOf(receipt);
+      if (index >= 0) pending.splice(index, 1);
+    };
+    try {
+      await this.ctx.save();
+    } catch (error) {
+      r[key] = previous;
+      clear();
+      throw error;
+    }
+    try {
+      await apply();
+    } catch (error) {
+      clear();
+      const reply = error instanceof ReplyDeliveryError ? error : undefined;
+      await this.deliveryIssue({ ...receipt, failed: reply?.unsent ?? error instanceof UserError }, reply ? reply.message + ' ' : '');
+      return;
+    }
+    clear();
+    await this.ctx.save();
+  }
+
+  private async skipOversize(stream: 'outbox' | 'events' | 'transcript', offset: number): Promise<void> {
+    this.record[`${stream}Offset`] = offset;
+    if (stream !== 'outbox') {
+      this.progress.lastPoint = undefined;
+      this.progress.turnId = undefined;
+      this.sink.discardTurn?.();
+    }
+    await this.deliveryIssue({ stream, offset, at: Date.now(), failed: true }, 'Record exceeds 32 MiB. ');
+  }
+
+  private async pollOutbox(): Promise<void> {
+    const r = this.record;
+    const { records, ends, offset, oversized } = await readJsonl(this.outboxFile, r.outboxOffset);
+    if (oversized) return this.skipOversize('outbox', offset);
+    for (const [i, raw] of records.entries()) {
+      if (this.stopping) return;
+      const entry = raw as OutboxEntry | ControlEntry;
+      const recent = r.recentOutboxIds ?? [];
+      if (entry?.id && recent.includes(entry.id)) continue;
+      if (entry?.id) r.recentOutboxIds = [...recent.slice(-127), entry.id];
+      try {
+        await this.consume('outbox', ends[i]!, async () => {
+          if (!entry?.id) throw new UserError('Missing outbox request ID.');
+          await this.sink.outgoing(entry);
+        });
+      } catch (error) {
+        // Failure to save the reservation happens before the operation.
+        if (r.outboxOffset !== ends[i]) r.recentOutboxIds = recent;
+        throw error;
+      }
+    }
+    if (r.outboxOffset !== offset) {
+      r.outboxOffset = offset;
+      await this.ctx.save();
+    }
   }
 
   private async pollEvents(): Promise<void> {
-    const { records, offset } = await readJsonl(this.eventsFile, this.record.eventsOffset);
+    const { records, ends, offset, oversized } = await readJsonl(this.eventsFile, this.record.eventsOffset);
+    if (oversized) return this.skipOversize('events', offset);
     if (offset === this.record.eventsOffset) return;
-    for (const event of records) {
-      const detected = !this.record.model ? this.adapter.detectModel?.(event) : undefined;
-      if (detected && detected !== this.record.detectedModel) this.record.detectedModel = detected;
-      const signals = this.adapter.parseHook(event);
-      const receivedAt = (event as { relay_received_at?: number }).relay_received_at ?? Date.now();
-      for (const signal of signals ? [signals].flat() : []) await this.onSignal(signal, Date.now() - receivedAt);
+    for (const [i, event] of records.entries()) {
+      await this.consume('events', ends[i]!, async () => {
+        const detected = !this.record.model ? this.adapter.detectModel?.(event) : undefined;
+        if (detected && detected !== this.record.detectedModel) this.record.detectedModel = detected;
+        const signals = this.adapter.parseHook(event);
+        const receivedAt = (event as { relay_received_at?: number })?.relay_received_at ?? Date.now();
+        if (!signals) return;
+        for (const signal of [signals].flat()) {
+          // A hook can trail an entire subsequent prompt in the transcript.
+          if (signal.type === 'turn-end' && receivedAt < this.progress.lastPromptAt) continue;
+          await this.onSignal(signal, Date.now() - receivedAt);
+        }
+      });
     }
+    if (this.record.eventsOffset === offset) return;
     this.record.eventsOffset = offset;
     await this.ctx.save();
   }
@@ -489,22 +792,39 @@ export class AgentSession {
         if (signal.transcript === r.transcript) return; // e.g. compaction
         if (r.transcript) await this.pollTranscript(Infinity); // finish the old one first
         const skipHistory = signal.source === 'resume' || (signal.source === 'startup' && r.resumed);
+        const transcriptOffset = skipHistory ? await fileSize(signal.transcript) : 0;
+        if (this.ctx.claimedTranscripts().has(signal.transcript)) {
+          await this.sink.error('Another agent owns this transcript. Refusing to attach.');
+          return;
+        }
+        if (r.transcript) {
+          this.sink.discardTurn?.();
+          r.progress = this.newProgress(false);
+        }
         Object.assign(r, {
           sessionId: signal.sessionId,
           transcript: signal.transcript,
-          transcriptOffset: skipHistory ? await fileSize(signal.transcript) : 0,
+          transcriptOffset,
         });
+        this.progress.sessionId = r.sessionId;
         await this.ctx.save();
         // Resuming at launch (/restart, forks) is not a change of session.
         if (signal.source !== 'startup' && !(signal.source === 'resume' && skipHistory && Date.now() - r.launchedAt < 60_000)) await this.sink.sessionChanged(signal.source);
         return;
       }
       case 'turn-start':
-        this.turnEndAt = 0;
-        this.freshTurn = true;
+        // Claude transcript boundaries take precedence over delayed hooks.
+        if (this.adapter.inputQueue && this.progress.turnEndAt && this.progress.lastPoint) return;
+        if (this.progress.turnEndAt) {
+          // Hook streams can lag a full transcript batch. A Stop followed by
+          // a Start in one poll cannot certify what we have just displayed.
+          this.progress.turnConfirmed = false;
+          this.finishTurn(true);
+        }
+        this.progress.freshTurn = true;
         return this.setBusy(true);
       case 'turn-end':
-        this.turnEndAt = Date.now() + 1000;
+        this.progress.turnEndAt = Date.now() + 1000;
         return;
       case 'attention':
         if (age > 120_000) return; // stale, from before a relay restart
@@ -514,6 +834,24 @@ export class AgentSession {
         if (age > 120_000) return;
         await this.onSubagentStart(signal.id, signal.label, signal.transcript, true);
         return;
+      case 'subagent-active':
+      case 'subagent-waiting': {
+        if (age > 120_000) return;
+        const previous = this.subagents.get(signal.id);
+        if (previous?.status === 'done') {
+          if (signal.type === 'subagent-waiting') return;
+          // A new work period needs its own steps and button, but the same
+          // transcript cursor. The prior button still reads its saved file.
+          this.subagents.delete(signal.id);
+        }
+        const sub = await this.onSubagentStart(signal.id, undefined, signal.transcript ?? previous?.transcript, false, Date.now() - age);
+        if (previous?.status === 'done') sub.offset = previous.offset;
+        // Agy created_at has second precision. Do not count older work in a
+        // new activity card when the first observed event is a wakeup.
+        if (!previous) sub.resumeAfter = Math.floor(sub.startedAt / 1000) * 1000;
+        sub.status = signal.type === 'subagent-waiting' ? 'waiting' : 'running';
+        return;
+      }
       case 'subagent-end':
         if (age > 120_000) return;
         return this.onSubagentEnd(signal.id, signal.label, signal.transcript);
@@ -523,14 +861,14 @@ export class AgentSession {
   private async onSubagentStart(id: string, label: string | undefined, transcript: string | undefined, announce: boolean, startedAt = Date.now()): Promise<SubagentState> {
     let sub = this.subagents.get(id);
     if (sub) {
-      if (label && sub.label.startsWith('subagent ')) sub.label = label;
+      if (label && sub.label === id.slice(0, 8)) sub.label = label;
       if (transcript && !sub.transcript) sub.transcript = transcript;
       return sub;
     }
     sub = {
       id,
       activityId: `sub${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
-      label: label?.trim() || `subagent ${id.slice(0, 8)}`,
+      label: label?.trim() || id.slice(0, 8),
       transcript,
       offset: 0,
       status: 'running',
@@ -540,7 +878,10 @@ export class AgentSession {
     this.subagents.set(id, sub);
     if (this.subagents.size > 30) {
       const oldest = [...this.subagents.values()].find((s) => s.status === 'done');
-      if (oldest) this.subagents.delete(oldest.id);
+      if (oldest) {
+        this.retiredSubagents.add(oldest.id);
+        this.subagents.delete(oldest.id);
+      }
     }
     if (announce) await this.sink.subagentStarted(sub);
     return sub;
@@ -550,56 +891,79 @@ export class AgentSession {
     let sub = this.subagents.get(id);
     if (!sub) sub = await this.onSubagentStart(id, label, transcript, false);
     if (transcript && !sub.transcript) sub.transcript = transcript;
-    if (label && sub.label.startsWith('subagent ')) sub.label = label;
-    await this.readSubagentTranscript(sub);
+    if (label && sub.label === id.slice(0, 8)) sub.label = label;
     if (sub.status === 'done') return;
+    // A live Stop hook can arrive while we are still catching up.
+    delete sub.replay;
+    const until = sub.transcript ? await fileSize(sub.transcript) : 0;
+    while (sub.offset < until) {
+      const before = sub.offset;
+      await this.readSubagentTranscript(sub, until);
+      if (sub.offset <= before) break;
+    }
     sub.status = 'done';
     sub.endedAt = Date.now();
     await this.sink.subagentEnded(sub);
   }
 
-  private async readSubagentTranscript(sub: SubagentState): Promise<boolean> {
-    if (!sub.transcript) return false;
-    const { records, offset } = await readJsonl(sub.transcript, sub.offset, undefined, Infinity, this.adapter.ignoreOversizedTranscript);
-    if (offset === sub.offset) return false;
+  private async readSubagentTranscript(sub: SubagentState, until?: number): Promise<number | undefined> {
+    if (!sub.transcript) return;
+    const { records, offset, oversized } = await readJsonl(sub.transcript, sub.offset, undefined, until, this.adapter.ignoreOversizedTranscript);
+    if (oversized) this.ctx.log(`@${this.record.handle}: skipped oversized subagent record ending at ${offset}`);
     const parse = this.adapter.parseSubagentTranscript ?? this.adapter.parseTranscript;
-    let sawEnd = false;
+    let endedAt = sub.replay?.endedAt;
     for (const rec of records) {
+      if (sub.resumeAfter !== undefined) {
+        const at = Date.parse((rec as { created_at?: string })?.created_at ?? '');
+        if (at < sub.resumeAfter) continue;
+      }
       for (const item of parse(rec)) {
+        // Claude may append tool records after the last end_turn. Only an
+        // explicit turn start supersedes an earlier completion during replay.
+        if (item.type === 'turn-start') endedAt = undefined;
         if (item.type === 'tool') sub.steps.push({ summary: item.summary, detail: item.detail, description: item.description });
-        else if (item.type === 'turn-end') sawEnd = true;
+        else if (item.type === 'turn-end') {
+          const at = Date.parse((rec as { timestamp?: string })?.timestamp ?? '');
+          endedAt = Number.isFinite(at) ? at : sub.replay?.mtime ?? Date.now();
+        }
       }
     }
     sub.offset = offset;
-    return sawEnd;
+    return endedAt;
   }
 
   private async pollSubagents(): Promise<void> {
     if (this.adapter.discoverSubagents && Date.now() - this.lastSubagentScan >= 2500) {
       this.lastSubagentScan = Date.now();
-      const discovered = await this.adapter.discoverSubagents(this.record).catch(() => []);
+      const discovered = await this.adapter.discoverSubagents(this.record).catch(() => null);
       const announce = this.subagentsSeeded;
-      this.subagentsSeeded = true;
-      for (const d of discovered) {
-        if (d.startedAt < this.record.launchedAt - 2000) continue;
+      if (discovered) this.subagentsSeeded = true;
+      for (const d of discovered ?? []) {
+        if (d.startedAt < this.record.launchedAt - 2000 || this.retiredSubagents.has(d.id)) continue;
         const existed = this.subagents.has(d.id);
         const sub = await this.onSubagentStart(d.id, d.label, d.transcript, announce && !existed, d.startedAt);
         if (!announce && !existed) {
-          // Seed existing subagents quietly on relay restart so /subagents shows them without re-announcing.
-          const ended = await this.readSubagentTranscript(sub);
-          if (ended) {
-            sub.status = 'done';
-            sub.endedAt = Date.now();
-          }
+          const snapshot = await stat(d.transcript).catch(() => null);
+          if (snapshot?.size) sub.replay = { until: snapshot.size, mtime: snapshot.mtimeMs };
         }
       }
     }
     for (const sub of this.subagents.values()) {
-      if (sub.status !== 'running' || !sub.transcript) continue;
-      const sawEnd = await this.readSubagentTranscript(sub);
-      if (sawEnd && this.adapter.kind !== 'agy') {
+      if (sub.status === 'done' || !sub.transcript) continue;
+      const before = sub.offset;
+      const endedAt = await this.readSubagentTranscript(sub, sub.replay?.until);
+      if (sub.replay) {
+        sub.replay.endedAt = endedAt;
+        // No progress at the boundary means a partial line. Leave it for live polling.
+        if (sub.offset < sub.replay.until && sub.offset > before) continue;
+        delete sub.replay;
+        if (endedAt !== undefined && sub.offset === (await fileSize(sub.transcript))) {
+          sub.status = 'done';
+          sub.endedAt = endedAt;
+        }
+      } else if (endedAt !== undefined && this.adapter.kind !== 'agy') {
         sub.status = 'done';
-        sub.endedAt = Date.now();
+        sub.endedAt = endedAt;
         await this.sink.subagentEnded(sub);
       }
     }
@@ -608,11 +972,11 @@ export class AgentSession {
   private async reportAttention(reason: string): Promise<void> {
     const screen = await this.screen();
     const menu = findMenu(screen);
-    const signature = menu ? JSON.stringify(menu) : null;
+    const signature = menu ? menuSignature(screen) : null;
     // A question can be reported by both the transcript and a hook; show it once.
     if (signature && signature === this.reportedMenu) return;
     this.reportedMenu = signature;
-    this.awaitingAnswer = true;
+    this.progress.awaitingAnswer = true;
     this.setBusy(false);
     await this.sink.attention(reason, menu, screen);
   }
@@ -621,64 +985,92 @@ export class AgentSession {
     const r = this.record;
     if (r.transcript || !this.adapter.discover || Date.now() - this.lastDiscover < 2000) return;
     this.lastDiscover = Date.now();
-    const found = await this.adapter.discover(r, this.ctx.claimedTranscripts());
-    if (!found) return;
+    const launchedAt = r.launchedAt;
+    const found = await this.adapter.discover({ ...r }, this.ctx.claimedTranscripts());
+    if (r.launchedAt !== launchedAt || r.transcript || r.status !== 'running') return;
+    // Re-check and publish in the same synchronous section: another poll
+    // may have claimed the file while we were reading metadata.
+    if (!found || this.ctx.claimedTranscripts().has(found.transcript)) {
+      const expected = r.sessionId || !r.rolloutMarker || this.busy || this.sent.length;
+      if (!this.discoveryWarned && Date.now() - launchedAt > 30000 && expected) {
+        this.discoveryWarned = true;
+        await this.sink.error('Could not verify the session transcript. Output forwarding is paused while the relay retries.');
+      }
+      return;
+    }
     Object.assign(r, {
       sessionId: found.sessionId,
       transcript: found.transcript,
-      transcriptOffset: r.resumed ? await fileSize(found.transcript) : 0,
+      transcriptOffset: 0,
     });
+    this.progress.sessionId = r.sessionId;
     await this.ctx.save();
   }
 
-  private async pollTranscript(maxRounds = 1): Promise<void> {
+  private pollTranscript(maxRounds = 1): Promise<void> {
+    const poll = this.transcriptPoll.then(() => this.readTranscript(maxRounds));
+    this.transcriptPoll = poll.catch(() => {});
+    return poll;
+  }
+
+  private async readTranscript(maxRounds: number): Promise<void> {
     const r = this.record;
+    const until = maxRounds === Infinity && r.transcript ? await fileSize(r.transcript) : Infinity;
     for (let round = 0; r.transcript && round < maxRounds; round++) {
-      const { records, ends, offset, oversized } = await readJsonl(r.transcript, r.transcriptOffset, undefined, Infinity, this.adapter.ignoreOversizedTranscript);
-      if (offset === r.transcriptOffset) return;
+      const { records, ends, offset, oversized } = await readJsonl(r.transcript, r.transcriptOffset, undefined, until, this.adapter.ignoreOversizedTranscript);
       if (oversized) {
-        r.transcriptOffset = offset;
-        await this.ctx.save();
-        await this.sink.error(`Record exceeds 32 MiB. Skipped transcript record (ref ${offset}).`).catch(() => {});
+        await this.skipOversize('transcript', offset);
         continue;
       }
+      if (offset === r.transcriptOffset) return;
       for (const [index, record] of records.entries()) {
         // A fork copies its history into the new transcript only once it is
         // first written to, so an offset taken at startup cannot skip it.
-        const at = Date.parse((record as { timestamp?: string })?.timestamp ?? '');
-        if (r.resumed && at < r.launchedAt - 1000) continue;
-        const detected = !r.model ? this.adapter.detectModel?.(record) : undefined;
-        if (detected && detected !== r.detectedModel) r.detectedModel = detected;
-        this.lastPoint = this.adapter.checkpoint?.(record) ?? this.lastPoint;
-        for (const item of this.adapter.parseTranscript(record)) {
-          if (item.type === 'text') {
-            // Persist the cursor before a message POST whose outcome may be ambiguous.
-            r.transcriptOffset = ends[index]!;
-            await this.ctx.save();
-          }
-          try {
-            await this.onItem(item);
-          } catch (error) {
-            if (!(error instanceof ReplyDeliveryError)) throw error;
-            const warning = `${error.message} Check before resending (ref ${ends[index]}). No automatic replay.`;
-            this.ctx.log(`@${r.handle}: ${warning}`);
-            await this.sink.error(warning).catch(() => {});
-          }
+        const row = record as { timestamp?: string; created_at?: string };
+        const at = Date.parse(row?.timestamp ?? row?.created_at ?? '');
+        if (r.resumed && (this.adapter.discover ? !(at >= r.launchedAt) : at < r.launchedAt - 1000)) continue;
+        let point: string | undefined;
+        let items: TranscriptItem[];
+        try {
+          const detected = !r.model ? this.adapter.detectModel?.(record) : undefined;
+          if (detected && detected !== r.detectedModel) r.detectedModel = detected;
+          point = this.adapter.checkpoint?.(record);
+          items = this.adapter.parseTranscript(record);
+        } catch {
+          // Valid JSON with an unexpected CLI payload must not block later
+          // records or let a previous turn's authority leak into this one.
+          this.progress.lastPoint = undefined;
+          this.progress.turnId = undefined;
+          this.sink.discardTurn?.();
+          r.transcriptOffset = ends[index]!;
+          await this.deliveryIssue({ stream: 'transcript', offset: r.transcriptOffset, at: Date.now(), failed: true });
+          continue;
         }
+        if (!items.length && !point) continue;
+        await this.consume('transcript', ends[index]!, async () => {
+          if (point || items.some(item => item.type === 'turn-end')) this.progress.lastPoint = point;
+          for (const item of items) {
+            if (item.type === 'prompt' && Number.isFinite(at)) this.progress.lastPromptAt = at;
+            await this.onItem(item);
+          }
+        });
       }
       if (this.popped.length) {
         this.popWaiter?.(this.popped);
         this.popped = [];
       }
-      r.transcriptOffset = offset;
-      await this.ctx.save();
+      if (r.transcriptOffset !== offset) {
+        r.transcriptOffset = offset;
+        await this.ctx.save();
+      }
     }
   }
 
   private async onItem(item: TranscriptItem): Promise<void> {
     // Output after a dialog means it was answered and the turn goes on.
-    if (this.awaitingAnswer && (item.type === 'text' || item.type === 'tool')) {
-      this.awaitingAnswer = false;
+    if (this.progress.awaitingAnswer && (item.type === 'text' || item.type === 'tool')) {
+      this.progress.awaitingAnswer = false;
+      this.menuView = undefined;
       this.setBusy(true);
     }
     switch (item.type) {
@@ -701,8 +1093,16 @@ export class AgentSession {
       case 'error':
         return this.sink.error(item.text);
       case 'prompt': {
-        const key = normalize(item.text);
-        const matched = this.sent.filter((s) => s === key || (s.length >= 8 && key.includes(s)));
+        // Hooks can trail the transcript. A new prompt is a hard boundary
+        // when an end is pending, even inside the one-second flush window.
+        if (this.progress.turnEndAt) this.finishTurn(true);
+        if (this.adapter.inputQueue && this.progress.lastPoint) {
+          // Claude supplied a second prompt without a matching Stop.
+          this.sink.discardTurn?.();
+          this.progress.lastPoint = undefined;
+        }
+        this.setBusy(true);
+        const matched = matchInputs(item.text, this.sent, s => s);
         if (matched.length) {
           for (const s of matched) {
             const idx = this.sent.indexOf(s);
@@ -710,8 +1110,8 @@ export class AgentSession {
           }
           // Without input-queue records (Codex steering, agy batching), a prompt that follows a turn start began
           // that turn; one that arrives mid-turn was folded into the running turn.
-          this.sink.inputState(item.text, this.adapter.inputQueue || this.freshTurn ? 'started' : 'absorbed');
-          this.freshTurn = false;
+          this.sink.inputState(item.text, this.adapter.inputQueue || this.progress.freshTurn ? 'started' : 'absorbed');
+          this.progress.freshTurn = false;
         } else await this.sink.terminalPrompt(item.text);
         return;
       }
@@ -724,22 +1124,32 @@ export class AgentSession {
         await sleep(800);
         return this.reportAttention(`@${this.record.handle} is asking a question`);
       case 'turn-start':
-        this.turnEndAt = 0;
-        this.freshTurn = true;
+        if (this.progress.turnEndAt) this.finishTurn(true);
+        else if (!item.id || item.id !== this.progress.turnId) this.sink.discardTurn?.();
+        this.progress.lastPoint = undefined;
+        this.progress.turnId = item.id;
+        this.progress.freshTurn = true;
         return this.setBusy(true);
       case 'turn-end':
-        this.turnEndAt = Date.now() + 1000;
+        this.progress.turnConfirmed = !item.aborted && (!this.progress.turnId || item.id === this.progress.turnId);
+        if (this.adapter.kind === 'codex' && (!item.id || !this.progress.turnId || !this.progress.turnConfirmed)) this.progress.lastPoint = undefined;
+        this.progress.turnEndAt = Date.now() + 1000;
         return;
     }
   }
 
-  private finishTurn(): void {
-    if (!this.turnEndAt || Date.now() < this.turnEndAt) return;
-    this.turnEndAt = 0;
+  private finishTurn(force = false): void {
+    if (!this.progress.turnEndAt || (!force && Date.now() < this.progress.turnEndAt)) return;
+    this.progress.turnEndAt = 0;
     this.reportedMenu = null;
-    this.awaitingAnswer = false;
+    this.menuView = undefined;
+    this.progress.awaitingAnswer = false;
     this.setBusy(false);
-    this.sink.turnEnded();
+    this.sink.turnEnded(this.progress.turnConfirmed);
+    this.progress.turnConfirmed = true;
+    this.progress.lastPoint = undefined;
+    this.progress.turnId = undefined;
+    void this.ctx.save().catch(() => this.ctx.log('Could not persist turn completion.'));
   }
 
   /** For agents without an attention hook: notice a menu appearing while busy. */
@@ -748,7 +1158,7 @@ export class AgentSession {
     this.lastMenuCheck = Date.now();
     const screen = await this.screen();
     const menu = findMenu(screen);
-    const signature = menu ? JSON.stringify(menu) : null;
+    const signature = menu ? menuSignature(screen) : null;
     if (signature && signature !== this.reportedMenu) {
       this.reportedMenu = signature;
       await this.sink.attention(`@${this.record.handle} is waiting for an answer`, menu, screen);
@@ -760,6 +1170,7 @@ export class AgentSession {
     this.lastAliveCheck = Date.now();
     if (!(await tmux.hasSession(this.record.tmux))) {
       await this.pollTranscript(Infinity); // deliver any last words
+      if (this.progress.turnEndAt) this.finishTurn(true);
       await this.markExited();
     }
   }

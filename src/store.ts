@@ -13,6 +13,34 @@ export interface InboxMessage {
   sourceUrl?: string;
   /** The 📨 message showing it in the recipient's thread (for reactions). */
   noticeId?: string;
+  /** Inputs held by the relay during CLI startup. */
+  origin?: 'human' | 'initial' | 'task';
+  userId?: string;
+  command?: boolean;
+  attempting?: boolean;
+}
+
+export interface DeliveryReceipt {
+  stream: 'transcript' | 'outbox' | 'events' | 'input';
+  offset: number;
+  at: number;
+  failed?: boolean;
+}
+
+/** Restorable progress of exactly one tmux launch. Never grants permissions. */
+export interface SessionProgress {
+  launchedAt: number;
+  sessionId?: string;
+  known: boolean;
+  busy: boolean;
+  awaitingAnswer: boolean;
+  turnEndAt: number;
+  turnId?: string;
+  lastPoint?: string;
+  turnConfirmed: boolean;
+  lastPromptAt: number;
+  freshTurn: boolean;
+  replyIds: string[];
 }
 
 /** Persistent record of one agent process living in a tmux session. */
@@ -31,11 +59,21 @@ export interface AgentRecord {
   status: 'running' | 'exited';
   /** Native session id, once known. */
   sessionId?: string;
+  /** Unique developer-instruction marker for a new Codex rollout. */
+  rolloutMarker?: string;
   transcript?: string;
   transcriptOffset: number;
+  progress?: SessionProgress;
   eventsOffset: number;
   outboxOffset: number;
   inbox: InboxMessage[];
+  starting?: boolean;
+  inputBlocked?: boolean;
+  /** A durable receipt before a side effect, without message bodies. */
+  pendingDeliveries?: DeliveryReceipt[];
+  /** Recent MCP operations reserved before delivery, retained across restarts. */
+  recentOutboxIds?: string[];
+  deliveryIssues?: DeliveryReceipt[];
   /** Launched with --resume: skip the history already in the transcript. */
   resumed?: boolean;
   /** Relay instructions delivered (agents without a system-prompt flag get them with the first message). */
@@ -77,7 +115,7 @@ export interface RoomRecord {
   relayMessages: string[];
   /** The agent that started this one with spawn_agent, if any. */
   spawnedBy?: { id: string; name: string };
-  /** Discord user who started it (/new, /fork, or the human whose turn spawned it): may /kill and /close it. */
+  /** Session manager. New forks inherit this field, independently of who requested the fork. */
   createdBy?: string;
   /** The agent whose conversation this one was forked from, if any. */
   forkedFrom?: { id: string; name: string };
@@ -101,6 +139,13 @@ export interface TrackedMessage {
   state: 'waiting' | 'working';
   /** The transcript showed the agent reading it. */
   read: boolean;
+  userId?: string;
+  sentAt?: number;
+  /** Synthetic initial prompts don't have a Discord message to react to. */
+  silent?: boolean;
+  agent?: boolean;
+  uncertain?: boolean;
+  submitting?: boolean;
 }
 
 /** A local non-relay session (outside Discord) that agents of one server may message natively. */

@@ -1,7 +1,7 @@
 import { realpath, stat } from 'node:fs/promises';
 import { basename, isAbsolute, resolve } from 'node:path';
 import { isSvg, svgToPng } from './images.ts';
-import { convertFileLinks, convertTables, splitMessage } from './markdown.ts';
+import { convertFileLinks, convertTables, decodeLocalPath, splitMessage } from './markdown.ts';
 
 export interface OutFile {
   /** Local path or in-memory content. */
@@ -45,7 +45,8 @@ export async function extractEmbeds(
     const matches = [...parts[i]!.matchAll(EMBED)];
     for (const [match, alt, target] of matches) {
       if (/^[a-z][a-z0-9+.-]*:/i.test(target!) && !target!.startsWith('file://')) continue; // http(s) images render on their own
-      const local = decodeURIComponent(target!.replace(/^file:\/\//, ''));
+      const local = decodeLocalPath(target!.replace(/^file:\/\//, ''));
+      if (local === null) continue;
       const path = await realpath(isAbsolute(local) ? local : resolve(cwd, local)).catch(() => null);
       const info = path ? await stat(path).catch(() => null) : null;
       if (!path || !info?.isFile() || info.size > maxBytes || !(await allow(path))) continue;

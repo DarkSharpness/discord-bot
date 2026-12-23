@@ -31,7 +31,7 @@ import type { ControlEntry, DirectoryEntry, OutboxEntry } from '../mcp/server.ts
 import { agentMessage } from '../instructions.ts';
 import { localSessions } from '../claude-registry.ts';
 import { hasAgySession, localAgySessions } from '../agy-registry.ts';
-import { findMenu, findMenuCursor } from '../screen.ts';
+import { findMenu } from '../screen.ts';
 import { Store, type RoomAvatar } from '../store.ts';
 import * as tmux from '../tmux.ts';
 import { commandDefinitions, FORK_HERE, REWIND_HERE } from './commands.ts';
@@ -43,7 +43,7 @@ import { parseContext, renderContext } from '../format/context.ts';
 import { helpCard, isHelpTopic, type HelpTopic } from './help.ts';
 import { Poster } from './poster.ts';
 import { Room, type RelayContext } from './room.ts';
-import { promptDenial, canAgentSeeInGuild, forAgent, NAME, stripBotMention, uniqueName, type ChannelScope } from './routing.ts';
+import { accessLevel, canAgentSeeInGuild, forAgent, NAME, promptDenial, stripBotMention, uniqueName, type ChannelScope } from './routing.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const EPHEMERAL = MessageFlags.Ephemeral;
@@ -69,6 +69,8 @@ export class Relay {
   private readonly store: Store;
   private readonly ctx: RelayContext;
   private housekeeping: NodeJS.Timeout | undefined;
+  private directoryRefresh = Promise.resolve();
+  private readonly legacyDirectories = new Map<string, string[]>();
   private readonly directories = new Map<string, string>();
   private readonly lastHint = new Map<string, number>();
 
@@ -81,17 +83,14 @@ export class Relay {
       poster: new Poster(this.client, config.agentIdentities),
       store: this.store,
       log: (message) => console.log(new Date().toISOString(), message),
-      claimedTranscripts: () => new Set([...this.rooms.values()].map((r) => r.record.agent.transcript).filter((t): t is string => !!t)),
-      directoryFile: (guildId, channelId) => {
-        if (channelId) {
-          const scope = this.channelScope(channelId);
-          if (scope.isPrivate && scope.parentId) return join(config.dataDir, 'directory', `${guildId}-${scope.parentId}.json`);
-        }
-        return join(config.dataDir, 'directory', `${guildId}.json`);
-      },
+      claimedTranscripts: (except) => new Set([...this.rooms.values()].filter(r => r.record.agent.id !== except).map((r) => r.record.agent.transcript).filter((t): t is string => !!t)),
+      // Stable across startup cache misses and Discord permission changes.
+      directoryFile: (guildId, channelId) => join(config.dataDir, 'directory', channelId ? `room-${guildId}-${channelId}.json` : `${guildId}.json`),
       routeAgentMessage: (from, entry, sourceUrl) => this.routeAgentMessage(from, entry, sourceUrl),
       isAgent: (guildId, name) => this.roomsIn(guildId).some((r) => r.name.toLowerCase() === name.toLowerCase()),
-      spawnAgent: (from, request) => this.spawnAgent(from, request),
+      maySubmit: (room, member, text) => this.allowed(member, room.record.guildId) &&
+        !promptDenial(text, this.canManage(room, member), room.record.agent.kind),
+      spawnAgent: (from, request, member) => this.spawnAgent(from, request, member),
       spawnedAgent: (from, name) =>
         this.roomsIn(from.record.guildId).find((r) => r.record.spawnedBy?.id === from.record.agent.id && r.name.toLowerCase() === name.toLowerCase()),
     };
@@ -99,16 +98,28 @@ export class Relay {
 
   async start(): Promise<void> {
     await this.store.load();
+    // Already running CLIs retain their old shared directory until restarted.
+    const dir = join(this.config.dataDir, 'directory');
+    const files = await readdir(dir).catch((e) => {
+      if (e.code !== 'ENOENT') throw e;
+      return [];
+    });
+    for (const name of files) {
+      const guild = name.match(/^(\d+)(?:-\d+)?\.json$/)?.[1];
+      if (guild) this.legacyDirectories.set(guild, [...(this.legacyDirectories.get(guild) ?? []), join(dir, name)]);
+    }
     // Forks made before everForked existed still count.
     const rooms = Object.values(this.store.data.rooms);
     for (const r of rooms) if (rooms.some((f) => f.forkedFrom?.id === r.agent.id)) r.everForked = true;
     await this.store.save(); // persist migrations
     for (const record of Object.values(this.store.data.rooms)) {
       const room = new Room(record, this.ctx);
+      room.session.prepareRestore();
       this.rooms.set(record.channelId, room);
-      room.restore();
     }
+    await this.refreshDirectories();
     this.client.once(Events.ClientReady, async (client) => {
+      for (const room of this.rooms.values()) room.restore();
       this.ctx.log(`Logged in as ${client.user.tag}; ${this.rooms.size} agent(s) restored`);
       for (const guild of client.guilds.cache.values()) await this.registerCommands(guild);
     });
@@ -117,7 +128,11 @@ export class Relay {
     this.client.on(Events.MessageReactionAdd, (reaction, user) => void this.onReaction(reaction.message, reaction.emoji.name, user.id, user.bot).catch((e) => this.ctx.log(`reaction: ${e.message}`)));
     this.client.on(Events.MessageCreate, (m) => void this.onMessage(m).catch((e) => this.ctx.log(`message: ${e.message}`)));
     this.client.on(Events.InteractionCreate, (i) => void this.onInteraction(i));
-    this.housekeeping = setInterval(() => void this.housekeep(), HOUSEKEEPING_MS);
+    const refresh = () => void this.housekeep().catch(e => this.ctx.log(`Directory refresh failed: ${e.message}`));
+    this.client.once(Events.ClientReady, () => {
+      refresh();
+      this.housekeeping = setInterval(refresh, HOUSEKEEPING_MS);
+    });
     this.watchConfig();
     await this.client.login(this.config.token);
   }
@@ -149,6 +164,7 @@ export class Relay {
     clearInterval(this.housekeeping);
     unwatchFile(this.configFile);
     for (const room of this.rooms.values()) room.session.stopWatching();
+    await this.directoryRefresh;
     await this.store.save();
     await this.client.destroy();
   }
@@ -157,7 +173,6 @@ export class Relay {
     return !!id && (this.config.guilds.length === 0 || this.config.guilds.includes(id));
   }
 
-  /** Whitelisted by user id, or a member of an allowed guild. */
   /**
    * ↩️ recalls a queued message: a 📨 from another agent still in the inbox
    * (any allowed user), or your own message still in the agent's queue.
@@ -172,7 +187,7 @@ export class Relay {
   }
 
   private allowed(userId: string, guildId: string | null): boolean {
-    return this.config.allowedUsers.includes(userId) || (!!guildId && this.config.allowedGuilds.includes(guildId));
+    return accessLevel(this.config, guildId, userId) !== 'denied';
   }
 
   /** Rooms of one server. Servers are isolated: nothing about one is visible from another. */
@@ -192,25 +207,37 @@ export class Relay {
   /** Whether a channel (or a thread's parent channel) is private (`@everyone` lacks ViewChannel). */
   private channelScope(channelId: string): ChannelScope {
     const ch = this.client.channels.cache.get(channelId);
-    if (!ch || ch.isDMBased()) return { parentId: null, isPrivate: false };
+    const unknown = { parentId: null, isPrivate: true };
+    if (!ch || ch.isDMBased()) return unknown;
     const parent = ch.isThread() ? ch.parent : ch;
-    if (!parent || parent.isDMBased()) return { parentId: null, isPrivate: ch.type === ChannelType.PrivateThread };
-    const everyoneCanView = parent.permissionsFor(parent.guild.roles.everyone)?.has('ViewChannel');
-    const isPrivate = ch.type === ChannelType.PrivateThread || everyoneCanView === false;
-    return { parentId: parent.id, isPrivate };
+    if (!parent || parent.isDMBased()) return unknown;
+    const view = parent.permissionsFor(parent.guild.roles.everyone)?.has('ViewChannel');
+    if (view === undefined) return unknown;
+    if (ch.type === ChannelType.PrivateThread) return { parentId: parent.id, isPrivate: true, privateThreadId: ch.id };
+    return { parentId: parent.id, isPrivate: !view };
   }
 
-  /** Whether `userId` may see `room` in Discord (owner always; members need ViewChannel on the thread/parent). */
-  private canUserViewRoom(room: Room, userId: string): boolean {
+  /** Cross-room listings need more than parent permissions for private threads. */
+  private async canUserViewRoom(room: Room, userId: string): Promise<boolean> {
     if (this.isOwner(userId)) return true;
     const ch = this.client.channels.cache.get(room.id);
-    if (!ch || ch.isDMBased()) return false;
-    return ch.permissionsFor(userId)?.has('ViewChannel') === true;
+    if (!ch || ch.isDMBased() || ch.guildId !== room.record.guildId) return false;
+    const permissions = ch.permissionsFor(userId);
+    if (!permissions?.has('ViewChannel')) return false;
+    if (ch.type !== ChannelType.PrivateThread || permissions.has('ManageThreads')) return true;
+    return ch.members.fetch({ member: userId, force: true, cache: false }).then(m => m.id === userId, () => false);
+  }
+
+  private async visibleRooms(guildId: string | null, userId: string): Promise<Room[]> {
+    const rooms = this.roomsIn(guildId);
+    const visible = await Promise.all(rooms.map(r => this.canUserViewRoom(r, userId)));
+    return rooms.filter((_, i) => visible[i]);
   }
 
   private canAgentReach(from: Room, target: Room): boolean {
     return canAgentSeeInGuild(this.channelScope(from.id), this.channelScope(target.id));
   }
+
 
   /** Display name for a Discord server, disambiguated with its last 4 digits if two servers share a name. */
   private guildLabel(guildId: string): string {
@@ -232,24 +259,28 @@ export class Relay {
     return [...this.rooms.values()].filter((r) => r.record.guildId !== guildId && ids.has(r.record.agent.id));
   }
 
-  private async writeDirectoryFile(key: string, file: string, body: string): Promise<void> {
-    if (this.directories.get(key) === body) return;
+  private async writeDirectoryFile(file: string, body: string): Promise<void> {
+    if (this.directories.get(file) === body) return;
     await mkdir(dirname(file), { recursive: true, mode: 0o700 });
     await writeFile(`${file}.tmp`, body, { mode: 0o600 });
     await rename(`${file}.tmp`, file);
-    this.directories.set(key, body);
+    this.directories.set(file, body);
   }
 
-  /**
-   * Refresh each server's agent directory (public scope + each private channel
-   * scope) and retry queued agent messages.
-   */
   private async housekeep(): Promise<void> {
+    const refresh = this.directoryRefresh.then(() => this.refreshDirectories());
+    this.directoryRefresh = refresh.catch(() => {});
+    await refresh;
+    for (const room of this.rooms.values()) await room.drain().catch((e) => this.ctx.log(`drain ${room.name}: ${e.message}`));
+  }
+
+  private async refreshDirectories(): Promise<void> {
     const serverPeers = (this.store.data.serverPeers ??= {});
     const guilds = new Set([
       ...[...this.rooms.values()].map((r) => r.record.guildId),
       ...Object.keys(this.store.data.peers),
       ...Object.keys(serverPeers),
+      ...this.legacyDirectories.keys(),
     ]);
     const toEntry = (r: Room): DirectoryEntry => ({
       id: r.record.agent.id,
@@ -274,33 +305,35 @@ export class Relay {
         queued: r.record.agent.inbox.length,
       }));
       const peers = (this.store.data.peers[guildId] ?? []).map(({ sessionId, name, kind }) => ({ sessionId, name, ...(kind && { kind }) }));
-      // Public directory: only public-channel agents (never leaks private-channel agents).
-      await this.writeDirectoryFile(guildId, this.ctx.directoryFile(guildId), JSON.stringify({ agents: publicAgents, remoteAgents, peers }, null, 1));
-      // Each private channel gets its own directory: public agents + agents in that same private channel.
-      const privateParents = new Set(scoped.filter((x) => x.scope.isPrivate && x.scope.parentId).map((x) => x.scope.parentId!));
-      for (const parentId of privateParents) {
-        const samePrivate = scoped.filter((x) => x.scope.isPrivate && x.scope.parentId === parentId).map((x) => toEntry(x.room));
-        const agents = [...publicAgents, ...samePrivate];
-        const key = `${guildId}-${parentId}`;
-        await this.writeDirectoryFile(key, join(this.config.dataDir, 'directory', `${key}.json`), JSON.stringify({ agents, remoteAgents, peers }, null, 1));
+      // Old shared paths cannot identify their reader. Never include private
+      // rooms there, even when the old path was named after a private parent.
+      for (const file of this.legacyDirectories.get(guildId) ?? []) {
+        await this.writeDirectoryFile(file, JSON.stringify({ agents: publicAgents, remoteAgents, peers }, null, 1));
+      }
+      for (const { room, scope } of scoped) {
+        const agents = scoped.filter(x => canAgentSeeInGuild(scope, x.scope)).map(x => toEntry(x.room));
+        const file = this.ctx.directoryFile(guildId, room.id);
+        const directory = scope.parentId ? { agents, remoteAgents, peers } : { agents: [], remoteAgents: [], peers: [] };
+        await this.writeDirectoryFile(file, JSON.stringify(directory, null, 1));
       }
     }
-    for (const room of this.rooms.values()) await room.drain().catch((e) => this.ctx.log(`drain ${room.name}: ${e.message}`));
   }
 
   /** send_message from one agent to another: same server (respecting private channel isolation), or an allowed cross-server relay peer. */
   private async routeAgentMessage(from: Room, entry: OutboxEntry, sourceUrl: string): Promise<void> {
-    const localPeers = this.roomsIn(from.record.guildId).filter((r) => r !== from && this.canAgentReach(from, r));
-    const localTarget = localPeers.find((r) => r.record.agent.id === entry.toId) ?? localPeers.find((r) => r.name === entry.to);
+    // MCP resolves names per send. Once queued, the name is display-only.
+    if (!entry.toId) throw new UserError('Missing recipient ID. Please resend the message.');
     const fromAvatar = await from.ensureFreshAvatar();
+    if (!this.channelScope(from.id).parentId) throw new Error('Cannot verify source channel permissions.');
+    const localTarget = this.roomsIn(from.record.guildId).find(
+      (r) => r !== from && r.record.agent.id === entry.toId && this.canAgentReach(from, r),
+    );
     if (localTarget) {
       await localTarget.receive(entry, from.name, from.record.agent.id, sourceUrl, fromAvatar);
       return;
     }
-    const remotePeers = this.allowedRemoteRooms(from.record.guildId);
-    const remoteTarget =
-      remotePeers.find((r) => r.record.agent.id === entry.toId) ?? remotePeers.find((r) => this.remoteAgentLabel(r) === entry.to);
-    if (!remoteTarget) throw new Error(`there is no reachable agent named ${entry.to} in this server`);
+    const remoteTarget = this.allowedRemoteRooms(from.record.guildId).find((r) => r.record.agent.id === entry.toId);
+    if (!remoteTarget) throw new UserError('The original recipient is no longer reachable. Check list_agents before resending.');
     await remoteTarget.receive(entry, this.remoteAgentLabel(from), from.record.agent.id, sourceUrl, fromAvatar);
   }
 
@@ -322,20 +355,22 @@ export class Relay {
     const text = stripped.text;
     if (!forAgent({ addressed: mentioned || repliedToRelay, listening: !!room.record.listen, requireMention: this.config.requireMention, text })) return;
 
-    const denial = promptDenial(text, room.record.agent.kind);
+    const denial = promptDenial(text, this.canManage(room, m.author.id), room.record.agent.kind);
     if (denial) {
       await m.reply({ content: denial, allowedMentions: { repliedUser: false } });
       return;
     }
+    // Serialize attachment downloads too: a later short text must not overtake them.
+    return room.acceptHuman(async () => this.deliverHuman(room, m, text));
+  }
+
+  private async deliverHuman(room: Room, m: Message, text: string): Promise<void> {
     const files = await this.download(m, room);
+    if (this.rooms.get(room.id) !== room || !this.allowed(m.author.id, room.record.guildId)) return;
     if (!text && files.length === 0) return;
     const prompt = [text || 'See the attached file(s).', ...(files.length ? ['', 'Attached files:', ...files.map((f) => `- ${f}`)] : [])].join('\n');
-    // A slash command for the agent (e.g. /compact) may not start a turn, so it is not tracked.
-    const track = text.startsWith('/') ? undefined : m;
-    room.lastSpeaker = m.author.id;
     try {
-      await room.fromHuman(prompt, track);
-      if (!track) await m.react('✅').catch(() => {});
+      await room.fromHuman(prompt, m, m.author.id, text.startsWith('/'));
     } catch (error) {
       const message = error instanceof UserError ? error.message : `${room.name}: ${(error as Error).message}`;
       await m.reply({ content: `⚠️ ${message}`, allowedMentions: { repliedUser: false } });
@@ -349,7 +384,7 @@ export class Relay {
     let status: string;
     if (room) {
       const { kind, model, cwd } = room.record.agent;
-      const state = { idle: '空闲', working: '工作中', stopped: '已停止（/restart 恢复）' }[room.state];
+      const state = { syncing: '同步中', unknown: '状态未确认', idle: '空闲', working: '工作中', stopped: '已停止（/restart 恢复）' }[room.state];
       status = `-# 这个子区：**${room.name}** · ${[kind, model].filter(Boolean).join(' · ')} · ${state} · \`${cwd}\``;
     } else {
       status = `-# 这里还没有 agent。在频道里执行 \`/new dir:${root}/…\` 新建一个。`;
@@ -427,7 +462,7 @@ export class Relay {
       case 'screen': {
         const room = this.roomFor(i);
         const screen = await room.session.screen();
-        const panel = terminalPanel({ channelId: room.id, handle: room.name, screen, menu: findMenu(screen), title: `🖥️ **${room.name}**` });
+        const panel = terminalPanel({ token: room.session.panelToken(screen), channelId: room.id, handle: room.name, screen, menu: findMenu(screen), title: `🖥️ **${room.name}**` });
         return void (await i.reply({ content: panel.content, components: panel.components, flags: EPHEMERAL }));
       }
       case 'keys': {
@@ -444,11 +479,11 @@ export class Relay {
       }
       case 'restart': {
         const room = this.roomFor(i);
+        this.mayManage(room, i.user.id, 'restart');
         const newMode = opt('mode');
         const rawModel = opt('model');
         const changing = Boolean(newMode || rawModel);
         if (changing) {
-          this.mayManage(room, i.user.id, 'change settings for');
           const adapter = adapterFor(room.record.agent.kind);
           if (newMode && !adapter.modes.includes(newMode)) {
             throw new UserError(`Unknown mode for ${room.record.agent.kind}. Choose one of: ${adapter.modes.join(', ')}`);
@@ -557,8 +592,22 @@ export class Relay {
     }
   }
 
+  private readonly pendingThreads = new Set<string>();
+  private readonly pendingNames = new Map<string, Set<string>>();
+
+  private reserveName(guildId: string, name: string): () => void {
+    const names = this.pendingNames.get(guildId) ?? new Set<string>();
+    this.pendingNames.set(guildId, names);
+    names.add(name);
+    return () => {
+      names.delete(name);
+      if (!names.size) this.pendingNames.delete(guildId);
+    };
+  }
+
   private takenNames(guildId: string | null, except?: Room): string[] {
-    return this.roomsIn(guildId).filter((r) => r !== except).map((r) => r.name);
+    return this.roomsIn(guildId).filter((r) => r !== except).map((r) => r.name)
+      .concat([...(this.pendingNames.get(guildId ?? '') ?? [])]);
   }
 
   private async cmdNew(i: ChatInputCommandInteraction, opt: (name: string) => string | undefined): Promise<void> {
@@ -566,11 +615,11 @@ export class Relay {
     const channel = i.channel;
     if (!channel || !i.inGuild()) throw new UserError('Use /new in a server channel.');
     const kind = opt('agent') ?? this.config.defaultAgent;
-    const denial = promptDenial(opt('prompt') ?? '', kind);
-    if (denial) throw new UserError(denial);
     const adapter = adapterFor(kind);
     const mode = opt('mode') ?? this.config.agents[kind]?.mode;
     if (mode && !adapter.modes.includes(mode)) throw new UserError(`Unknown mode for ${kind}. Choose one of: ${adapter.modes.join(', ')}`);
+    const denial = promptDenial(opt('prompt') ?? '', true, kind);
+    if (denial) throw new UserError(denial);
     const name = this.checkName(i.guildId, opt('name'), kind);
     await i.deferReply();
     const cwd = await this.resolveDir(opt('dir')!, i.user.id);
@@ -635,6 +684,7 @@ export class Relay {
     prompt?: string;
     member?: string;
     spawnedBy?: Room;
+    privateThread?: boolean;
     fork?: boolean;
     forkedFrom?: Room;
     /** Explicit /listen state (e.g. inherited by a fork); otherwise falls back to creator's personal prefs. */
@@ -642,20 +692,56 @@ export class Relay {
     /** Custom avatar snapshot inherited by a fork. */
     avatar?: RoomAvatar;
   }): Promise<Room> {
+    // Re-check after the command's asynchronous permission/model lookups.
+    this.checkName(o.guildId, o.name, o.kind);
+    const threadId = o.channel.isThread() ? o.channel.id : undefined;
+    if (threadId && this.pendingThreads.has(threadId)) throw new UserError('An agent is already starting in this thread.');
+    if (threadId) this.pendingThreads.add(threadId);
+    const release = this.reserveName(o.guildId, o.name);
+    try {
+      return await this.launchAgent(o);
+    } finally {
+      if (threadId) this.pendingThreads.delete(threadId);
+      release();
+    }
+  }
+
+  private async launchAgent(o: Parameters<Relay['createAgent']>[0]): Promise<Room> {
     let thread: ThreadChannel;
     if (o.channel.isThread()) {
       if (this.rooms.has(o.channel.id)) throw new UserError('This thread already has an agent.');
       thread = o.channel;
     } else if (o.channel.type === ChannelType.GuildText || o.channel.type === ChannelType.GuildAnnouncement) {
-      thread = await o.channel.threads.create({ name: o.name, autoArchiveDuration: ThreadAutoArchiveDuration.OneWeek });
+      const options = { name: o.name, autoArchiveDuration: ThreadAutoArchiveDuration.OneWeek };
+      if (o.privateThread) {
+        if (o.channel.type !== ChannelType.GuildText) throw new UserError('A private thread needs a text channel.');
+        thread = await o.channel.threads.create({ ...options, type: ChannelType.PrivateThread, invitable: false });
+      } else {
+        thread = await o.channel.threads.create(options);
+      }
     } else {
       throw new UserError('Agents start in a text channel or a thread.');
     }
-    if (o.member) await thread.members.add(o.member).catch(() => {});
+    if (o.member) {
+      if (o.privateThread) await thread.members.add(o.member);
+      else await thread.members.add(o.member).catch(() => {});
+    }
 
-    const record = Room.newRecord({ channelId: thread.id, guildId: o.guildId, name: o.name, kind: o.kind, cwd: o.cwd, model: o.model, mode: o.mode });
+    // The new thread may have received /new while adding its member.
+    if (this.rooms.has(thread.id)) throw new UserError('This thread already has an agent.');
+    const record = Room.newRecord({
+      channelId: thread.id,
+      guildId: o.guildId,
+      name: o.name,
+      kind: o.kind,
+      cwd: o.cwd,
+      model: o.model,
+      mode: o.mode,
+    });
     if (o.spawnedBy) record.spawnedBy = { id: o.spawnedBy.record.agent.id, name: o.spawnedBy.name };
-    if (o.member) record.createdBy = o.member;
+    // Membership, last speaker and management are independent. Unknown legacy
+    // managers remain owner-only, including through repeated forks.
+    record.createdBy = o.forkedFrom ? o.forkedFrom.record.createdBy : o.member;
     if (o.forkedFrom) record.forkedFrom = { id: o.forkedFrom.record.agent.id, name: o.forkedFrom.name };
     const listen = o.listen !== undefined ? o.listen : Boolean(o.member && this.store.data.userPrefs?.[o.member]?.listen);
     if (listen) record.listen = true;
@@ -663,38 +749,43 @@ export class Relay {
     const room = new Room(record, this.ctx);
     this.rooms.set(thread.id, room);
     this.store.data.rooms[thread.id] = record;
-    room.lastSpeaker = o.member;
+    // Initial notification recipient only. Spawn authorization comes from a read prompt.
+    if (!o.prompt) room.lastSpeaker = o.member;
+    room.beginStartup(o.spawnedBy && o.prompt ? agentMessage(o.spawnedBy.name, o.prompt) : o.prompt, o.spawnedBy ? undefined : o.member);
     try {
       await room.session.start(o.resume, o.fork);
-      await this.store.save();
     } catch (error) {
       this.rooms.delete(thread.id);
       delete this.store.data.rooms[thread.id];
       await this.store.save();
       throw error;
     }
-    const by = o.spawnedBy
-      ? `\n-# Started by **${o.spawnedBy.name}** (<#${o.spawnedBy.id}>)${o.member ? ` at the request of <@${o.member}>` : ''}.`
-      : o.forkedFrom
-        ? `\n-# 🔀 Forked from **${o.forkedFrom.name}** (${
-            o.forkedFrom.record.guildId === o.guildId
-              ? `<#${o.forkedFrom.id}>`
-              : `[source](https://discord.com/channels/${o.forkedFrom.record.guildId}/${o.forkedFrom.id})`
-          }): it knows that conversation up to now; the original is not affected.`
-        : '';
-    const talkHint = record.listen
-      ? '👂 Listening to every message here (start with `//` to chat without the agent).'
-      : 'Mention me in this thread to talk to it.';
-    await room.notice(`${await this.startedLine(room)}${by}\n${talkHint} New here? \`/help\``);
-    if (o.spawnedBy && o.prompt) {
-      const spawnerAvatar = await o.spawnedBy.ensureFreshAvatar();
-      await room.post(
-        { content: `-# 📋 Task from **${o.spawnedBy.name}**\n${o.prompt}`.slice(0, 2000) },
-        { name: `📨 ${o.spawnedBy.name}`, ...(spawnerAvatar && { avatarURL: spawnerAvatar }) },
-      );
-      void room.afterStart(agentMessage(o.spawnedBy.name, o.prompt));
-    } else {
-      void room.afterStart(o.prompt);
+    void room.afterStart();
+    // The process exists and start() has saved its record. A failed
+    // announcement must not turn this into a failed spawn request.
+    try {
+      const by = o.spawnedBy
+        ? `\n-# Started by **${o.spawnedBy.name}** (<#${o.spawnedBy.id}>)${o.member ? ` at the request of <@${o.member}>` : ''}.`
+        : o.forkedFrom
+          ? `\n-# 🔀 Forked from **${o.forkedFrom.name}** (${
+              o.forkedFrom.record.guildId === o.guildId
+                ? `<#${o.forkedFrom.id}>`
+                : `[source](https://discord.com/channels/${o.forkedFrom.record.guildId}/${o.forkedFrom.id})`
+            }): it knows that conversation up to now; the original is not affected.`
+          : '';
+      const talkHint = record.listen
+        ? '👂 Listening to every message here (start with `//` to chat without the agent).'
+        : 'Mention me in this thread to talk to it.';
+      await room.notice(`${await this.startedLine(room)}${by}\n${talkHint} New here? \`/help\``);
+      if (o.spawnedBy && o.prompt) {
+        const spawnerAvatar = await o.spawnedBy.ensureFreshAvatar();
+        await room.post(
+          { content: `-# 📋 Task from **${o.spawnedBy.name}**\n${o.prompt}`.slice(0, 2000) },
+          { name: `📨 ${o.spawnedBy.name}`, ...(spawnerAvatar && { avatarURL: spawnerAvatar }) },
+        );
+      }
+    } catch {
+      this.ctx.log(`Started ${room.name}, but could not confirm its Discord announcement.`);
     }
     return room;
   }
@@ -729,7 +820,6 @@ export class Relay {
     }
   }
 
-  /** A new agent, in its own thread, continuing a copy of `sessionId` (the source is left as it is). */
   /**
    * Right click → Fork from here / Rewind to here, on an agent reply that ended
    * a turn. Rewind is in place and only while nothing was forked from this
@@ -743,11 +833,11 @@ export class Relay {
     if (i.commandName === FORK_HERE) {
       await i.deferReply();
       // Even the last saved checkpoint can differ from the live conversation after a terminal rewind.
-      const sessionId = await room.session.forkAt(cp.uuid);
-      const fork = await this.forkAgent(room, sessionId, { member: i.user.id, fork: false });
+      const fork = await this.forkAgent(room, cp.sessionId, { member: i.user.id, checkpoint: cp.uuid });
       return void (await i.editReply(`🔀 Forked **${room.name}** from [this point](${i.targetMessage.url}) → <#${fork.id}>`));
     }
     if (i.commandName === REWIND_HERE) {
+      this.mayManage(room, i.user.id, 'rewind');
       if (!room.session.adapter.revert) throw new UserError('Rewind to here is only available for Codex. Use 🔀 Fork from here instead.');
       const forks = this.roomsIn(room.record.guildId).filter((r) => r.record.forkedFrom?.id === agent.id);
       if (room.record.everForked || forks.length) {
@@ -763,12 +853,15 @@ export class Relay {
   private async forkAgent(
     source: Room,
     sessionId: string,
-    o: { name?: string; prompt?: string; member?: string; fork?: boolean; channelId?: string },
+    o: { name?: string; prompt?: string; member: string; checkpoint?: string; channelId?: string },
   ): Promise<Room> {
     const sourceGuildId = source.record.guildId;
-    const denial = promptDenial(o.prompt ?? '', source.record.agent.kind);
-    if (denial) throw new UserError(denial);
     const agent = source.record.agent;
+    if (!this.allowed(o.member, sourceGuildId)) throw new UserError('Fork requires an allowed user.');
+    const owner = this.isOwner(o.member);
+    const denial = promptDenial(o.prompt ?? '', this.canManage(source, o.member), agent.kind);
+    if (denial) throw new UserError(denial);
+    if (!owner && !(await this.inWorkspace(agent.cwd))) throw new UserError('Only the relay owner can fork outside the workspace.');
     if (adapterFor(agent.kind).noFork) throw new UserError(`${agent.kind} agents cannot be forked yet.`);
     let parent: GuildTextBasedChannel;
     let targetGuildId = sourceGuildId;
@@ -778,7 +871,7 @@ export class Relay {
         throw new UserError('Target channel must be a text or announcement channel.');
       }
       if (!this.servesGuild(ch.guildId)) throw new UserError('Target server is not served by this relay.');
-      if (ch.guildId !== sourceGuildId && (!o.member || !this.isOwner(o.member))) {
+      if (ch.guildId !== sourceGuildId && !owner) {
         throw new UserError('Only the relay owner can fork to another server.');
       }
       parent = ch;
@@ -789,12 +882,20 @@ export class Relay {
       if (!found || !found.isTextBased() || found.isDMBased()) throw new UserError("Could not find this thread's channel.");
       parent = found;
     }
+    const scope = this.channelScope(source.id);
+    if (!scope.parentId) throw new UserError('Cannot verify source channel permissions.');
+    if (!owner && (!parent.permissionsFor(o.member)?.has(['ViewChannel', 'SendMessagesInThreads']) || (scope.isPrivate && parent.id !== scope.parentId))) {
+      throw new UserError('Fork requires a visible destination and private conversations must stay in their channel.');
+    }
+    if (scope.privateThreadId && parent.type !== ChannelType.GuildText) throw new UserError('A private thread needs a text channel.');
     const name = this.checkName(targetGuildId, o.name ?? uniqueName(`${agent.handle}-fork`.slice(0, 32), this.takenNames(targetGuildId)), agent.kind);
-    // Set before the fork exists, so a rewind can never race it.
+    // Reserve the source before creating any native fork.
     source.record.everForked = true;
     await this.store.save();
+    if (o.checkpoint) sessionId = await source.session.forkAt(o.checkpoint);
     const room = await this.createAgent({
       channel: parent,
+      privateThread: Boolean(scope.privateThreadId),
       guildId: targetGuildId,
       name,
       kind: agent.kind,
@@ -803,7 +904,7 @@ export class Relay {
       mode: agent.mode,
       resume: sessionId,
       // A session made by forkAt is already a copy: resume it as is.
-      fork: o.fork ?? true,
+      fork: !o.checkpoint,
       prompt: o.prompt,
       member: o.member,
       forkedFrom: source,
@@ -819,7 +920,7 @@ export class Relay {
   }
 
   /** spawn_agent from an agent (the Room checked that a human asked for it). */
-  private async spawnAgent(from: Room, request: Extract<ControlEntry, { type: 'spawn' }>): Promise<Room> {
+  private async spawnAgent(from: Room, request: Extract<ControlEntry, { type: 'spawn' }>, member: string): Promise<Room> {
     const guildId = from.record.guildId;
     const running = this.roomsIn(guildId).filter((r) => r.record.agent.status === 'running').length;
     if (running >= this.config.maxAgentsPerServer) {
@@ -828,10 +929,12 @@ export class Relay {
     const kind = request.agent ?? from.record.agent.kind;
     adapterFor(kind);
     const name = this.checkName(guildId, request.name, kind);
-    const cwd = await this.resolveDir(request.dir, from.lastSpeaker);
+    if (!member || !this.allowed(member, guildId)) throw new UserError('Spawn requires an allowed user.');
     const thread = await this.client.channels.fetch(from.id);
     const parent = thread?.isThread() ? thread.parent : null;
     if (!parent || !parent.isTextBased()) throw new UserError("Could not find the channel of this agent's thread.");
+    if (!this.channelScope(from.id).parentId || !(await this.canUserViewRoom(from, member))) throw new UserError('Cannot verify access to this thread.');
+    const cwd = await this.resolveDir(request.dir, member);
     const sameKind = kind === from.record.agent.kind;
     const mode = (sameKind ? from.record.agent.mode : undefined) ?? this.config.agents[kind]?.mode;
     const model =
@@ -847,7 +950,8 @@ export class Relay {
       model,
       mode,
       prompt: request.task,
-      member: from.lastSpeaker,
+      member,
+      privateThread: thread?.type === ChannelType.PrivateThread,
       spawnedBy: from,
     });
   }
@@ -871,10 +975,15 @@ export class Relay {
     if (!this.isOwner(userId)) throw new UserError(`${what} is limited to the relay owner.`);
   }
 
-  /** /kill and /close: the agent's creator or the owner. */
+  /** Session management requires the room manager or relay owner. */
+  private canManage(room: Room, userId: string): boolean {
+    const level = accessLevel(this.config, room.record.guildId, userId, room.record.createdBy);
+    return level === 'owner' || level === 'manager';
+  }
+
   private mayManage(room: Room, userId: string, verb: string): void {
-    if (this.isOwner(userId) || room.record.createdBy === userId) return;
-    throw new UserError(`Only whoever started ${room.name}${room.record.createdBy ? ` (<@${room.record.createdBy}>)` : ''} or the relay owner can ${verb} it.`);
+    if (this.canManage(room, userId)) return;
+    throw new UserError(`Only the manager of ${room.name}${room.record.createdBy ? ` (<@${room.record.createdBy}>)` : ''} or the relay owner can ${verb} it.`);
   }
 
   /**
@@ -944,6 +1053,7 @@ export class Relay {
 
   private async cmdRename(i: ChatInputCommandInteraction, name: string): Promise<void> {
     const room = this.roomFor(i);
+    this.mayManage(room, i.user.id, 'rename');
     if (!NAME.test(name)) throw new UserError('Names may use letters, digits, - and _ (max 32).');
     if (this.takenNames(i.guildId, room).some((t) => t.toLowerCase() === name.toLowerCase())) {
       throw new UserError(`An agent named ${name} already exists in this server.`);
@@ -951,9 +1061,14 @@ export class Relay {
     const agent = room.record.agent;
     const old = agent.handle;
     const tmuxName = `relay-${name}-${agent.id.slice(0, 6)}`;
-    if (await tmux.hasSession(agent.tmux)) await tmux.renameSession(agent.tmux, tmuxName);
-    agent.tmux = tmuxName;
-    agent.handle = name;
+    const release = this.reserveName(room.record.guildId, name);
+    try {
+      if (await tmux.hasSession(agent.tmux)) await tmux.renameSession(agent.tmux, tmuxName);
+      agent.tmux = tmuxName;
+      agent.handle = name;
+    } finally {
+      release();
+    }
     await this.store.save();
     const channel = await this.client.channels.fetch(room.id);
     // Discord allows two thread renames per ten minutes; the agent is renamed regardless.
@@ -1124,10 +1239,9 @@ export class Relay {
    */
   private async fileRoots(guildId: string | null, userId: string): Promise<{ roots: string[]; denied: string[] }> {
     const owner = this.isOwner(userId);
-    const cwds: string[] = [];
-    for (const r of this.roomsIn(guildId)) {
-      if (owner || (this.canUserViewRoom(r, userId) && (await this.inWorkspace(r.record.agent.cwd)))) cwds.push(r.record.agent.cwd);
-    }
+    // Every in-workspace cwd is already covered. Avoid exposing private room
+    // paths in errors or autocomplete by listing extra roots only for owners.
+    const cwds = owner ? this.roomsIn(guildId).map(r => r.record.agent.cwd) : [];
     return { roots: [...this.config.workspaceRoots.map((r) => resolve(expandHome(r))), ...cwds], denied: [this.config.dataDir] };
   }
 
@@ -1159,10 +1273,10 @@ export class Relay {
   }
 
   private async status(channelId: string, guildId: string | null, userId: string): Promise<string> {
-    const icon = { idle: '💤 idle', working: '⏳ working', stopped: '⏹️ stopped' };
+    const icon = { syncing: '🔄 syncing', unknown: '❓ unknown', idle: '💤 idle', working: '⏳ working', stopped: '⏹️ stopped' };
     const room = this.rooms.get(channelId);
     if (!room) {
-      const rooms = this.roomsIn(guildId).filter((r) => this.canUserViewRoom(r, userId));
+      const rooms = await this.visibleRooms(guildId, userId);
       if (rooms.length === 0) return 'No agents in this server yet. Use /new.';
       return rooms
         .map((r) => {
@@ -1179,6 +1293,9 @@ export class Relay {
       this.isOwner(userId)
         ? `-# \`${a.cwd}\` · \`tmux attach -t ${a.tmux}\`${a.sessionId ? ` · session \`${a.sessionId}\`` : ''}`
         : `-# ${await this.shownDir(a.cwd, userId)}`,
+      ...(a.inputBlocked ? ['⚠️ Terminal input uncertain. Inspect /screen and restart the CLI before sending more.'] : []),
+      ...(a.starting ? ['⏳ Waiting for startup inputs.'] : []),
+      ...(a.deliveryIssues?.length ? [`⚠️ Recent delivery issues: ${a.deliveryIssues.slice(-5).map(d => `${d.stream} #${d.offset} ${d.failed ? 'failed' : 'unconfirmed'} <t:${Math.floor(d.at / 1000)}:R>`).join(', ')}`] : []),
       ...(a.inbox.length ? [`📨 ${a.inbox.length} queued: ${a.inbox.map((m) => m.from).join(', ')}`] : []),
     ].join('\n');
   }
@@ -1191,8 +1308,8 @@ export class Relay {
       return void (await i.update(this.help(topic, i)));
     }
     const room = this.rooms.get(parsed.channelId);
-    // The id names a room; never act on one that belongs to a different server.
-    if (!room || room.record.guildId !== i.guildId) throw new UserError('This thread no longer has an agent.');
+    // Bind the action to the thread where the interaction actually happened.
+    if (!room || room.id !== i.channelId || room.record.guildId !== i.guildId) throw new UserError('This thread no longer has an agent.');
     const session = room.session;
 
     if (parsed.action === 'fork') {
@@ -1251,50 +1368,30 @@ export class Relay {
       return;
     }
     if (parsed.action === 'restart') {
+      this.mayManage(room, i.user.id, 'restart');
       await i.update({ components: [] });
       await room.restart();
       return;
     }
     await i.deferUpdate();
+    let pressed = '';
     if (parsed.action === 'key') {
-      const named = CONTROL_KEYS[parsed.arg];
-      if (!named) {
-        // A menu option: only press it if that menu is still open.
-        const beforeScreen = await session.screen();
-        const menu = findMenu(beforeScreen);
-        if (!menu?.some((o) => o.key === parsed.arg)) {
-          await i.followUp({ content: 'That menu is no longer open; the view below is current.', flags: EPHEMERAL });
-        } else {
-          await session.keys(parsed.arg);
-          // Some CLIs (e.g. Claude) submit immediately on digit; others (e.g. Codex trust dialog)
-          // only move the cursor or ignore digit keys and require Up/Down + Enter.
-          await sleep(250);
-          const midScreen = await session.screen();
-          const stillOpen = findMenu(midScreen);
-          if (stillOpen && JSON.stringify(stillOpen) === JSON.stringify(menu)) {
-            const cur = findMenuCursor(midScreen);
-            const curIdx = stillOpen.findIndex((o) => o.key === cur);
-            const targetIdx = stillOpen.findIndex((o) => o.key === parsed.arg);
-            if (curIdx >= 0 && targetIdx >= 0 && curIdx !== targetIdx) {
-              const stepKey = targetIdx > curIdx ? 'Down' : 'Up';
-              for (let n = 0; n < Math.abs(targetIdx - curIdx); n++) await session.keys(stepKey);
-              await sleep(120);
-            }
-            await session.keys('Enter');
-          }
-        }
-      } else {
-        if (!this.isOwner(i.user.id)) {
-          await i.followUp({ content: 'Only the relay owner can press terminal keys. Answering an open menu works for everyone.', flags: EPHEMERAL });
-          return;
-        }
-        await session.keys(named.key);
+      const [key = '', token = ''] = parsed.arg.split('.');
+      const named = CONTROL_KEYS[key];
+      if (named && !this.isOwner(i.user.id)) {
+        await i.followUp({ content: 'Only the relay owner can press terminal keys. Answering an open menu works for everyone.', flags: EPHEMERAL });
+        return;
       }
-      await sleep(900);
+      if (!token || !(await session.pressPanel(token, key, named?.key))) {
+        await i.followUp({ content: 'That terminal view expired. Check the refreshed panel before answering.', flags: EPHEMERAL });
+      } else {
+        pressed = ` · pressed ${named?.label ?? key} (<@${i.user.id}>)`;
+        await sleep(900);
+      }
     }
     const screen = await session.screen();
-    const title = `🖥️ **${room.name}**${parsed.action === 'key' ? ` · pressed ${CONTROL_KEYS[parsed.arg]?.label ?? parsed.arg} (<@${i.user.id}>)` : ''}`;
-    const panel = terminalPanel({ channelId: room.id, handle: room.name, screen, menu: findMenu(screen), title });
+    const title = `🖥️ **${room.name}**${pressed}`;
+    const panel = terminalPanel({ token: room.session.panelToken(screen), channelId: room.id, handle: room.name, screen, menu: findMenu(screen), title });
     await i.editReply({ content: panel.content, components: panel.components, allowedMentions: { parse: [] } });
   }
 
@@ -1370,12 +1467,16 @@ export class Relay {
             (g): g is Guild => Boolean(g),
           )
         : [this.client.guilds.cache.get(i.guildId)].filter((g): g is Guild => Boolean(g));
+      const scope = this.channelScope(i.channelId);
+      if (!scope.parentId) return i.respond([]);
       for (const g of guilds) {
         const prefix = g.id === i.guildId ? '' : `${this.guildLabel(g.id)} / `;
         const list = [...g.channels.cache.values()]
           .filter((c) => {
             if (c.type !== ChannelType.GuildText && c.type !== ChannelType.GuildAnnouncement) return false;
-            if (!owner && !c.permissionsFor(i.user.id)?.has('ViewChannel')) return false;
+            if (!owner && scope.isPrivate && scope.parentId !== c.id) return false;
+            if (scope.privateThreadId && c.type !== ChannelType.GuildText) return false;
+            if (!owner && !c.permissionsFor(i.user.id)?.has(['ViewChannel', 'SendMessagesInThreads'])) return false;
             return true;
           })
           .sort((a, b) => a.name.localeCompare(b.name));
@@ -1396,15 +1497,17 @@ export class Relay {
     await i.respond(choices.slice(0, 25));
   }
 
-  /** Private /subagents dashboard: sectioned (Running / Done) and paginated (5 per page) with Refresh & step buttons. */
+  /** Private /subagents dashboard: sectioned (Running / Waiting / Done) and paginated (5 per page) with Refresh & step buttons. */
   private renderSubagentsView(room: Room, reqPage = 0): { content: string; components: ActionRowBuilder<ButtonBuilder>[] } {
     const PER_PAGE = 5;
+    const order = { running: 0, waiting: 1, done: 2 };
     const all = [...room.session.subagents.values()].sort((a, b) => {
-      if (a.status !== b.status) return a.status === 'running' ? -1 : 1;
+      if (a.status !== b.status) return order[a.status] - order[b.status];
       return b.startedAt - a.startedAt;
     });
     const runningCount = all.filter((s) => s.status === 'running').length;
-    const doneCount = all.length - runningCount;
+    const waitingCount = all.filter((s) => s.status === 'waiting').length;
+    const doneCount = all.length - runningCount - waitingCount;
     const totalPages = Math.max(1, Math.ceil(all.length / PER_PAGE));
     const page = Math.min(Math.max(0, reqPage), totalPages - 1);
     const slice = all.slice(page * PER_PAGE, (page + 1) * PER_PAGE);
@@ -1415,6 +1518,7 @@ export class Relay {
     };
     const fmtItem = (sub: (typeof slice)[number], num: number) => {
       const dur = fmtDur((sub.endedAt ?? Date.now()) - sub.startedAt);
+      if (sub.status === 'waiting') return `${num}. ⏳ **${sub.label}** · waiting for background work (${dur}) · ${sub.steps.length} steps`;
       if (sub.status === 'running') {
         const last = sub.steps.at(-1);
         const cur = last ? ` · ${stepLabel(last)}` : '';
@@ -1426,13 +1530,15 @@ export class Relay {
 
     const pageInfo = totalPages > 1 ? ` · Page ${page + 1}/${totalPages}` : '';
     const header = all.length
-      ? `**Subagents of ${room.name}** (🟠 ${runningCount} running · ✅ ${doneCount} done${pageInfo})`
+      ? `**Subagents of ${room.name}** (🟠 ${runningCount} running${waitingCount ? ` · ⏳ ${waitingCount} waiting` : ''} · ✅ ${doneCount} done${pageInfo})`
       : `**Subagents of ${room.name}**\nNo subagents recorded in this session yet.`;
 
     const sections: string[] = [];
     const pageRunning = slice.map((s, i) => ({ s, num: page * PER_PAGE + i + 1 })).filter(({ s }) => s.status === 'running');
+    const pageWaiting = slice.map((s, i) => ({ s, num: page * PER_PAGE + i + 1 })).filter(({ s }) => s.status === 'waiting');
     const pageDone = slice.map((s, i) => ({ s, num: page * PER_PAGE + i + 1 })).filter(({ s }) => s.status === 'done');
     if (pageRunning.length) sections.push(`**🟠 Running**\n${pageRunning.map(({ s, num }) => fmtItem(s, num)).join('\n')}`);
+    if (pageWaiting.length) sections.push(`**⏳ Waiting**\n${pageWaiting.map(({ s, num }) => fmtItem(s, num)).join('\n')}`);
     if (pageDone.length) sections.push(`**✅ Done**\n${pageDone.map(({ s, num }) => fmtItem(s, num)).join('\n')}`);
     const content = sections.length ? `${header}\n\n${sections.join('\n\n')}`.slice(0, 1950) : header;
 
@@ -1483,8 +1589,7 @@ export class Relay {
     // Everyone but the owner browses only inside the workspace roots.
     if (!owner && value.includes('/') && !(await this.inWorkspace(dirname(expandHome(value).replace(/\/$/, '/x'))))) value = '';
     if (!value.includes('/')) {
-      const recent = this.roomsIn(guildId)
-        .filter((r) => this.canUserViewRoom(r, userId))
+      const recent = (await this.visibleRooms(guildId, userId))
         .map((r) => r.record.agent.cwd)
         .filter((d) => owner || under(d));
       return [...new Set([...recent, ...this.config.workspaceRoots])]

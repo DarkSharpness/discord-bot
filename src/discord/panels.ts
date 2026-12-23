@@ -29,6 +29,7 @@ export function terminalPanel(o: {
   channelId: string;
   handle: string;
   screen: string;
+  token: string;
   menu: MenuOption[] | null;
   title: string;
   ping?: string[];
@@ -40,7 +41,7 @@ export function terminalPanel(o: {
       new ActionRowBuilder<ButtonBuilder>().addComponents(
         options.slice(i, i + 5).map((opt) =>
           new ButtonBuilder()
-            .setCustomId(buttonId('key', o.channelId, o.handle, opt.key))
+            .setCustomId(buttonId('key', o.channelId, o.handle, opt.key + '.' + o.token))
             .setLabel(`${opt.key}. ${opt.label}`.slice(0, 80))
             .setStyle(opt.key === '1' ? ButtonStyle.Primary : ButtonStyle.Secondary),
         ),
@@ -50,7 +51,7 @@ export function terminalPanel(o: {
   rows.push(
     new ActionRowBuilder<ButtonBuilder>().addComponents(
       ...Object.entries(CONTROL_KEYS).slice(0, 4).map(([name, k]) =>
-        new ButtonBuilder().setCustomId(buttonId('key', o.channelId, o.handle, name)).setLabel(k.label).setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(buttonId('key', o.channelId, o.handle, name + '.' + o.token)).setLabel(k.label).setStyle(ButtonStyle.Secondary),
       ),
       new ButtonBuilder().setCustomId(buttonId('refresh', o.channelId, o.handle)).setLabel('⟳').setStyle(ButtonStyle.Secondary),
     ),

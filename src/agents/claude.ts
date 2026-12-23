@@ -229,17 +229,17 @@ export const claude: AgentAdapter = {
         }
       }
     }
+    // Main and side transcripts carry the same native completion marker.
+    // Stop hooks alone can arrive after the next prompt is already on disk.
+    if (o.message?.stop_reason === 'end_turn' && !items.some(i => i.type === 'tool')) {
+      items.push({ type: 'turn-end' });
+    }
     return items;
   },
 
   parseSubagentTranscript(record): TranscriptItem[] {
     const o = record as Json;
-    if (!o) return [];
-    const items = claude.parseTranscript({ ...o, isSidechain: false });
-    if (o.type === 'assistant' && o.message?.stop_reason === 'end_turn' && !items.some((i) => i.type === 'tool')) {
-      items.push({ type: 'turn-end' });
-    }
-    return items;
+    return o ? claude.parseTranscript({ ...o, isSidechain: false }) : [];
   },
 
   async discoverSubagents(record): Promise<DiscoveredSubagent[]> {

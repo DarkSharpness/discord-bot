@@ -18,7 +18,7 @@ export interface DirectoryEntry {
   sessionId?: string;
   kind: string;
   cwd: string;
-  status: 'idle' | 'working' | 'stopped';
+  status: 'idle' | 'working' | 'stopped' | 'syncing' | 'unknown';
   queued: number;
 }
 
@@ -178,8 +178,7 @@ async function call(name: string, args: Record<string, unknown>): Promise<string
     if (!target) throw new Error(`No agent named or with id "${to}". Known: ${others().map((a) => `${a.name} [${a.id}]`).join(', ') || '(none)'}`);
     const entry: OutboxEntry = { id: randomUUID(), to: target.name, toId: target.id, message, summary, at: Date.now() };
     appendFileSync(RELAY_OUTBOX, JSON.stringify(entry) + '\n', { mode: 0o600 });
-    const when = target.status === 'idle' ? 'it will be delivered right away' : `${target.name} is ${target.status}; it is queued until they are free`;
-    return `Sent to ${target.name} [${target.id}]: ${when}. Any reply arrives later as a new message.`;
+    return `Message queued for ${target.name} [${target.id}] (last status: ${target.status}). Delivery is not yet confirmed. Any reply arrives as a new message.`;
   }
   throw new Error(`Unknown tool ${name}`);
 }

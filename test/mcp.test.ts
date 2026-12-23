@@ -78,7 +78,7 @@ test('send_message appends to the outbox by name or UUID; unknown targets and se
   withServer(async (rpc, { outbox }) => {
     const ok = await rpc('tools/call', { name: 'send_message', arguments: { to: '@Reviewer', message: 'please review', summary: 'review' } });
     assert.equal(ok.result.isError, undefined);
-    assert.match(ok.result.content[0].text, /delivered right away/);
+    assert.match(ok.result.content[0].text, /queued for reviewer .*Delivery is not yet confirmed/);
     const busy = await rpc('tools/call', { name: 'send_message', arguments: { to: 'codex', message: 'hi' } });
     assert.match(busy.result.content[0].text, /queued/);
     const self = await rpc('tools/call', { name: 'send_message', arguments: { to: 'claude', message: 'me?' } });

@@ -29,7 +29,14 @@ export async function newSession(o: NewSessionOptions): Promise<void> {
     .map((l) => l.replace(/^-/, '').split('=')[0]!)
     .filter(isInheritedIdentity);
   const command = [...unsetPrefix(global, Object.keys(o.env)), ...o.command];
-  await tmux('new-session', '-d', '-s', o.name, '-c', o.cwd, '-x', String(o.width), '-y', String(o.height), ...env, '--', ...command);
+  // execFile includes argv (including MCP env and config) and stderr in errors.
+  try {
+    await tmux('new-session', '-d', '-s', o.name, '-c', o.cwd, '-x', String(o.width), '-y', String(o.height), ...env, '--', ...command);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    const reason = typeof code === 'number' ? 'exit ' + code : code === 'ENOENT' ? 'tmux not found' : 'launch failed';
+    throw new Error(`Could not start tmux session (${reason}). Check tmux and the working directory.`);
+  }
 }
 
 export async function hasSession(name: string): Promise<boolean> {
@@ -63,6 +70,13 @@ export async function sendKeys(session: string, ...keys: string[]): Promise<void
   await tmux('send-keys', '-t', pane(session), ...keys);
 }
 
+/** The terminal might already contain or have submitted the paste. */
+export class UncertainPaste extends Error {
+  constructor() {
+    super('Terminal delivery is uncertain. Check /screen before resending.');
+  }
+}
+
 /** Paste text as one bracketed paste, then optionally press Enter. */
 export async function paste(session: string, text: string, submit = true): Promise<void> {
   const buffer = `relay-${randomUUID()}`;
@@ -74,9 +88,12 @@ export async function paste(session: string, text: string, submit = true): Promi
     child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(stderr.trim() || `tmux exited ${code}`))));
     child.stdin.end(text);
   });
-  await tmux('paste-buffer', '-p', '-d', '-b', buffer, '-t', pane(session));
-  if (!submit) return;
-  // Give the TUI a moment to absorb a large paste before submitting it.
-  await new Promise((r) => setTimeout(r, Math.min(1500, 200 + text.length / 50)));
-  await sendKeys(session, 'Enter');
+  try {
+    await tmux('paste-buffer', '-p', '-d', '-b', buffer, '-t', pane(session));
+    if (!submit) return;
+    await new Promise((r) => setTimeout(r, Math.min(1500, 200 + text.length / 50)));
+    await sendKeys(session, 'Enter');
+  } catch {
+    throw new UncertainPaste();
+  }
 }

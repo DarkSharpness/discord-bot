@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, type Client, type Message, type SendableChannels } from 'discord.js';
-import { AgentSession, normalize, ReplyDeliveryError, UserError, type AgentSink, type SubagentState } from '../agent-session.ts';
+import { AgentSession, hasTerminalControls, matchInputs, normalize, ReplyDeliveryError, UserError, type AgentSink, type SubagentState } from '../agent-session.ts';
+import { UncertainPaste } from '../tmux.ts';
 import { adapterFor } from '../agents/index.ts';
 import type { Config } from '../config.ts';
 import { activityLine, countSteps, type Step } from '../format/activity.ts';
@@ -22,15 +23,15 @@ export interface RelayContext {
   poster: Poster;
   store: Store;
   log(message: string): void;
-  claimedTranscripts(): Set<string>;
-  /** Where the server's (or private channel's) agent directory is written. */
+  claimedTranscripts(except: string): Set<string>;
+  /** Stable file for a room’s visible agents. */
   directoryFile(guildId: string, channelId?: string): string;
   /** Deliver a send_message from one agent to another agent of the same server. */
   routeAgentMessage(from: Room, entry: OutboxEntry, sourceUrl: string): Promise<void>;
   /** Whether `name` is a relay agent of the server (rather than a subagent or a local session). */
   isAgent(guildId: string, name: string): boolean;
-  /** spawn_agent: start a peer agent in a new thread next to `from`'s. Returns its name. */
-  spawnAgent(from: Room, request: Extract<ControlEntry, { type: 'spawn' }>): Promise<Room>;
+  maySubmit(room: Room, member: string, text: string): boolean;
+  spawnAgent(from: Room, request: Extract<ControlEntry, { type: 'spawn' }>, member: string): Promise<Room>;
   /** An agent of the same server spawned by `from`. */
   spawnedAgent(from: Room, name: string): Room | undefined;
 }
@@ -86,13 +87,21 @@ export class Room {
   private typing: NodeJS.Timeout | undefined;
   private typingSince = 0;
   /** The agent's reply messages in the current turn (for its checkpoint). */
-  private turnMessages: string[] = [];
+  private get turnMessages(): string[] { return this.session.progress.replyIds; }
+  private set turnMessages(ids: string[]) { this.session.progress.replyIds = ids; }
   /** Recently seen Discord messages, so reactions need no fetch. */
   private readonly messages = new Map<string, Message>();
   private draining = false;
   private pauseNoticed = false;
-  /** A human asked something in the current turn: spawn_agent is allowed. */
-  private humanTurn = false;
+  /** Only one confirmed Discord author may authorize spawn in a turn. */
+  private requester?: string;
+  private requesterSince = 0;
+  private ambiguous = false;
+  private readonly reactions = new Map<string, Promise<void>>();
+  private checkingStartup = false;
+  private startupReady = false;
+  private startingProcess = false;
+  private startupWarning = false;
   /** The agent asked to stop itself once its turn ends. */
   private stopAfterTurn = false;
 
@@ -110,13 +119,21 @@ export class Room {
       },
       directoryFile: ctx.directoryFile(record.guildId, record.channelId),
       save: () => ctx.store.save(),
-      claimedTranscripts: () => ctx.claimedTranscripts(),
+      claimedTranscripts: () => ctx.claimedTranscripts(agent.id),
       log: ctx.log,
     });
   }
 
   /** A record for a new agent, not yet launched. */
-  static newRecord(o: { channelId: string; guildId: string; name: string; kind: string; cwd: string; model?: string; mode?: string }): RoomRecord {
+  static newRecord(o: {
+    channelId: string;
+    guildId: string;
+    name: string;
+    kind: string;
+    cwd: string;
+    model?: string;
+    mode?: string;
+  }): RoomRecord {
     const id = randomUUID();
     return {
       channelId: o.channelId,
@@ -182,28 +199,83 @@ export class Room {
     return avatarURL ? { name, avatarURL } : { name };
   }
 
-  /** Reattach after a relay restart. */
+  /** Recover interrupted writes as unknown, never as fresh queue entries. */
   restore(): void {
-    if (this.record.agent.status === 'running') this.session.watch();
+    const a = this.record.agent;
+    for (const t of this.inFlight) {
+      if (!t.submitting) continue;
+      t.uncertain = true;
+      delete t.submitting;
+      a.inputBlocked = true;
+      if (!t.silent) void this.react(t.id, '❓');
+    }
+    if (a.inbox[0]?.attempting) {
+      const item = a.inbox.shift()!;
+      a.inputBlocked = true;
+      if (item.noticeId) void this.react(item.noticeId, '❓');
+      void this.session.deliveryIssue({ stream: 'input', offset: item.at, at: Date.now() }).catch(() => {});
+    }
+    if (a.inputBlocked) void this.ctx.store.save();
+    // A process restart may have interrupted the last Discord reaction update.
+    for (const t of this.inFlight) {
+      if (!t.silent && !t.uncertain) void this.react(t.id, t.read ? WORKING : QUEUED, this.canRecall && !t.agent);
+    }
+    if (a.status === 'running') {
+      this.session.prepareRestore();
+      this.session.watch();
+      if (a.starting && !a.inputBlocked) void this.afterStart();
+    }
+  }
+
+  /** Reserve the initial input before the room is visible to new messages. */
+  beginStartup(prompt?: string, member?: string): void {
+    const a = this.record.agent;
+    a.starting = true;
+    this.startingProcess = true;
+    this.startupReady = false;
+    this.startupWarning = false;
+    if (prompt) a.inbox.unshift({
+      id: randomUUID(), at: Date.now(), text: prompt, from: 'initial task', fromId: '',
+      origin: member ? 'initial' : 'task', userId: member,
+    });
   }
 
   async restart(force = false): Promise<void> {
-    if (await this.session.alive()) {
-      if (!force) throw new UserError(`${this.name} is already running.`);
-      await this.session.stopQuietly();
+    if (this.startingProcess) throw new UserError('Already starting.');
+    const alive = await this.session.alive();
+    if (alive && !force) throw new UserError(`${this.name} is already running.`);
+    if (this.startingProcess) throw new UserError('Already starting.');
+    this.beginStartup();
+    try {
+      if (alive) await this.session.stopQuietly();
+      await this.settle(false);
+      await this.session.start(this.record.agent.sessionId);
+    } finally {
+      this.startingProcess = false;
     }
-    await this.session.start(this.record.agent.sessionId);
     void this.afterStart();
   }
 
-  /** Watch startup; surface dialogs, then send an optional first prompt. */
-  async afterStart(prompt?: string): Promise<void> {
-    const state = await this.session.waitUntilReady();
-    if (!prompt) return;
-    if (state === 'ready') {
-      await this.session.send(prompt).catch((e) => this.notice(`⚠️ Could not send the first prompt: ${(e as Error).message}`));
-    } else {
-      await this.notice(`-# The first prompt was not sent because ${this.name} is not ready. Resend it when it is.`);
+  async afterStart(): Promise<void> {
+    this.startingProcess = false;
+    if (this.checkingStartup) return;
+    const a = this.record.agent;
+    const launch = a.launchedAt;
+    this.checkingStartup = true;
+    try {
+      const state = await this.session.waitUntilReady();
+      if (launch !== a.launchedAt || a.status !== 'running') return;
+      if (state === 'ready') {
+        this.startupReady = true;
+        await this.drain();
+      } else if (state === 'timeout' && !this.startupWarning) {
+        this.startupWarning = true;
+        await this.notice('⚠️ Startup is still waiting for the terminal. Inputs remain queued. Check /screen.');
+      }
+    } catch {
+      this.ctx.log(`${this.name}: startup not confirmed, will retry`);
+    } finally {
+      this.checkingStartup = false;
     }
   }
 
@@ -283,21 +355,67 @@ export class Room {
 
   // ---- input ---------------------------------------------------------------------
 
-  /**
-   * A human's message: typed in at once, like typing in the terminal. While the
-   * agent is busy it waits in the agent's input queue (⏳) until read (👀): at
-   * the next step of the running turn, or as the next turn. ✅ when that turn ends.
-   */
-  async fromHuman(text: string, message?: Message): Promise<void> {
-    this.lastSpeaker = message?.author.id ?? this.lastSpeaker;
-    this.record.agentDeliveries = []; // a human spoke: agent messages may flow again
-    this.pauseNoticed = false;
-    // Busy: it waits until the agent reads it (Claude's input queue, or Codex steering it in after the current tool call).
-    const waits = !this.session.idle;
-    await this.session.send(text);
-    this.humanTurn = true;
-    if (message) await this.track(message, text, waits ? 'waiting' : 'working');
+  private humanInput = Promise.resolve();
+
+  acceptHuman(task: () => Promise<void>): Promise<void> {
+    const next = this.humanInput.then(task);
+    this.humanInput = next.catch(() => {});
+    return next;
+  }
+
+  async fromHuman(text: string, message?: Message, userId = message?.author.id, command = false): Promise<void> {
+    const a = this.record.agent;
+    if (a.inputBlocked) throw new UserError('Previous input uncertain. Inspect /screen and restart the CLI before sending more.');
+    if (message) this.messages.set(message.id, message);
+    if (userId && !this.ctx.maySubmit(this, userId, text)) throw new UserError('This input is no longer permitted.');
+    if (a.starting) {
+      if (!this.startingProcess && a.status !== 'running') throw new UserError('Agent stopped. Restart it first.');
+      const id = message?.id ?? randomUUID();
+      a.inbox.push({ id, noticeId: message?.id, fromId: userId ?? '', from: 'user', userId, command,
+        at: Date.now(), text, origin: 'human' });
+      if (message) void this.react(id, QUEUED, true);
+      await this.ctx.store.save();
+      return this.drain();
+    }
+    await this.submit(text, message?.id, userId, command);
     void this.drain();
+  }
+
+  /** Register before paste: a transcript event may arrive before send resolves. */
+  private async submit(text: string, id?: string, userId?: string, command = false, queued?: InboxMessage): Promise<void> {
+    const tracked: TrackedMessage = { id: id ?? randomUUID(), silent: !id, userId, text, submitting: true,
+      agent: !!queued && !queued.origin, state: 'waiting', read: false, sentAt: Date.now() };
+    if (queued) queued.attempting = true;
+    this.inFlight.push(tracked);
+    try {
+      await this.ctx.store.save();
+      if (id && !command && !tracked.read) void this.react(id, QUEUED, this.canRecall && !tracked.agent);
+      await this.session.send(text);
+    } catch (error) {
+      const uncertain = error instanceof UncertainPaste || tracked.read;
+      this.inFlight = this.inFlight.filter(t => t !== tracked);
+      if (queued && !uncertain) delete queued.attempting;
+      if (uncertain) {
+        this.record.agent.inputBlocked = true;
+        if (queued) this.record.agent.inbox.shift();
+        this.ambiguous = true;
+        await this.session.deliveryIssue({ stream: 'input', at: Date.now(), offset: tracked.sentAt! });
+      }
+      if (id) void this.react(id, uncertain ? '❓' : queued ? QUEUED : '❌', !!queued && !queued.origin);
+      await this.ctx.store.save();
+      throw error;
+    }
+    delete tracked.submitting;
+    if (userId) {
+      this.lastSpeaker = userId;
+      this.record.agentDeliveries = [];
+      this.pauseNoticed = false;
+    }
+    if (command) {
+      this.inFlight = this.inFlight.filter(t => t !== tracked);
+      if (id) void this.react(id, '📤');
+    }
+    if (!queued) await this.ctx.store.save().catch(() => this.ctx.log('Could not persist input confirmation.'));
   }
 
   /** Messages typed into the agent whose turn has not ended yet; stored, so reactions still settle after a restart. */
@@ -310,19 +428,24 @@ export class Room {
     void this.ctx.store.save();
   }
 
-  private async track(message: Message, text: string, state: TrackedMessage['state'], recallable = this.canRecall): Promise<void> {
-    this.messages.set(message.id, message);
-    this.inFlight = [...this.inFlight, { id: message.id, text, state, read: false }];
-    await this.react(message.id, state === 'waiting' ? QUEUED : WORKING, recallable);
-  }
-
   /** The agent's CLI can hand back a message it has not read yet (Claude can; Codex steers it in). */
   private get canRecall(): boolean {
     return !!adapterFor(this.record.agent.kind).inputQueue;
   }
 
   /** Show one status reaction of the bot's on a message (none: clear them). ⏳ comes with a ↩️ to recall it. */
-  private async react(messageId: string, emoji: string | null, recallable = true): Promise<void> {
+  private react(messageId: string, emoji: string | null, recallable = true): Promise<void> {
+    const previous = this.reactions.get(messageId) ?? Promise.resolve();
+    const next = previous.then(() => this.updateReaction(messageId, emoji, recallable))
+      .catch(() => this.ctx.log(`${this.name}: reaction update failed`));
+    this.reactions.set(messageId, next);
+    void next.then(() => {
+      if (this.reactions.get(messageId) === next) this.reactions.delete(messageId);
+    });
+    return next;
+  }
+
+  private async updateReaction(messageId: string, emoji: string | null, recallable: boolean): Promise<void> {
     let message = this.messages.get(messageId);
     if (!message) {
       message = await (await this.channel()).messages.fetch(messageId).catch(() => undefined);
@@ -332,52 +455,56 @@ export class Room {
     if (this.messages.size > 200) this.messages.delete(this.messages.keys().next().value!);
     const me = this.ctx.client.user?.id;
     const keep = emoji === QUEUED ? (recallable ? [QUEUED, RECALL] : [QUEUED]) : emoji ? [emoji] : [];
-    for (const other of [QUEUED, RECALL, WORKING, DONE, RECALLED]) {
+    for (const other of [QUEUED, RECALL, WORKING, DONE, RECALLED, '❓', '❌', '📤']) {
       if (!keep.includes(other)) await message.reactions.cache.get(other)?.users.remove(me).catch(() => {});
     }
     for (const e of keep) await message.react(e).catch(() => {});
   }
 
-  /** Match unread in-flight items against a transcript prompt (exact, or contained when CLI batches queued messages). */
   private matchInFlight(text: string): TrackedMessage[] {
-    const key = normalize(text);
-    const exact = this.inFlight.find((t) => !t.read && normalize(t.text) === key);
-    if (exact) return [exact];
-    return this.inFlight.filter((t) => {
-      if (t.read) return false;
-      const tk = normalize(t.text);
-      return tk.length >= 8 && key.includes(tk);
-    });
+    return matchInputs(text, this.inFlight.filter(t => !t.read), item => item.text);
   }
 
-  /** The agent's input queue moved: update the message(s) it concerns. */
-  private async inputState(text: string, state: 'queued' | 'started' | 'absorbed'): Promise<void> {
+  /** Mutate synchronously. Discord reaction I/O must never delay turn state. */
+  private inputState(text: string, state: 'queued' | 'started' | 'absorbed'): void {
     const items = this.matchInFlight(text);
-    if (state === 'started') {
-      // A new turn: whatever an earlier turn read is done.
-      const finished = this.inFlight.filter((t) => t.read && t.state === 'working');
-      this.inFlight = this.inFlight.filter((t) => !finished.includes(t));
-      for (const t of finished) await this.react(t.id, DONE);
-    }
-    if (!items.length) return;
+    if (state === 'queued') return;
+    if (!items.length) this.ambiguous = true;
+    if (items.some(item => this.inFlight.some(other => !other.read && other.userId !== item.userId &&
+      normalize(other.text) === normalize(item.text)))) this.ambiguous = true;
     for (const item of items) {
-      if (state === 'queued') {
-        if (item.state === 'working') await this.react(item.id, QUEUED);
-        item.state = 'waiting';
+      item.read = true;
+      item.state = 'working';
+      if (!item.userId || item.uncertain || (this.requester && this.requester !== item.userId)) {
+        this.ambiguous = true;
       } else {
-        item.read = true;
-        if (item.state === 'waiting') await this.react(item.id, WORKING);
-        item.state = 'working';
+        this.requester = item.userId;
+        this.requesterSince = item.sentAt ?? Date.now();
       }
+      if (!item.silent) void this.react(item.id, WORKING);
     }
-    await this.ctx.store.save();
+    void this.ctx.store.save();
   }
 
-  /** The turn ended (done) or the agent stopped: settle the messages it was working on. */
-  private async settle(done: boolean): Promise<void> {
-    const settled = done ? this.inFlight.filter((t) => t.state === 'working') : this.inFlight;
-    this.inFlight = this.inFlight.filter((t) => !settled.includes(t));
-    for (const { id } of settled) await this.react(id, done ? DONE : null);
+  private async settle(done: boolean, all = !done): Promise<void> {
+    const settled = this.inFlight.filter(t => all || t.read);
+    if (!settled.length) return;
+    this.inFlight = this.inFlight.filter(t => !settled.includes(t));
+    await Promise.all(settled.filter(t => !t.silent).map(t => this.react(t.id, done && t.read ? DONE : '❓')));
+  }
+
+  /** Lost confirmation is not evidence of completion or permission to resend. */
+  private expireInputs(): void {
+    const now = Date.now();
+    let changed = false;
+    for (const t of this.inFlight) {
+      if (t.sentAt === undefined) { t.sentAt = now; changed = true; }
+      if (t.uncertain || now - t.sentAt < 15 * 60_000 || (t.read && this.session.busy)) continue;
+      t.uncertain = true;
+      changed = true;
+      if (!t.silent) void this.react(t.id, '❓');
+    }
+    if (changed) void this.ctx.store.save();
   }
 
   /**
@@ -386,22 +513,37 @@ export class Room {
    */
   async recall(messageId: string, deleted = true): Promise<void> {
     const item = this.inFlight.find((t) => t.id === messageId);
-    if (!item || item.state !== 'waiting') return;
+    const queued = this.record.agent.inbox;
+    const at = queued.findIndex(m => m.origin === 'human' && m.noticeId === messageId);
+    if (at >= 0 && !(at === 0 && this.draining)) {
+      queued.splice(at, 1);
+      await this.ctx.store.save();
+      if (!deleted) await this.react(messageId, RECALLED);
+      return;
+    }
+    if (!item || item.state !== 'waiting' || item.uncertain || item.agent) return;
+    if (this.inFlight.some(t => t !== item && !t.read && normalize(t.text) === normalize(item.text))) {
+      await this.notice('⚠️ Multiple identical inputs are pending. Cannot safely recall just one.');
+      return;
+    }
     if (!this.canRecall) {
       if (deleted) await this.notice(`-# ${this.record.agent.kind} agents cannot take back a message once it is sent: ${this.name} will still read the deleted one.`);
       return;
     }
     const recalled = await this.session.recall(item.text).catch(() => false);
     if (!recalled) {
-      // Already read: it counts as sent and keeps its status.
-      if (!deleted) return;
+      // A missing queue event is not proof that the agent read the message.
+      if (!deleted) {
+        await this.notice('⚠️ Could not confirm recall. Check /screen before sending again.');
+        return;
+      }
       this.inFlight = this.inFlight.filter((t) => t !== item);
     } else {
       this.inFlight = this.inFlight.filter((t) => t !== item);
       if (!deleted) await this.react(item.id, RECALLED);
     }
     const quoted = item.text.slice(0, 200).split('\n').map((l) => `> ${l}`).join('\n');
-    await this.notice(recalled ? `-# ↩️ Recalled before ${this.name} read it:\n${quoted}` : `-# ${this.name} had already read that message, so it was not recalled:\n${quoted}`);
+    await this.notice(recalled ? `-# ↩️ Recalled before ${this.name} read it:\n${quoted}` : `-# ${this.name} could not confirm recall of this message:\n${quoted}`);
   }
 
   /**
@@ -411,7 +553,7 @@ export class Room {
   async recallAgentMessage(noticeId: string, by: string): Promise<boolean> {
     const inbox = this.record.agent.inbox;
     const at = inbox.findIndex((m) => m.noticeId === noticeId);
-    if (at < 0 || (at === 0 && this.draining)) return false;
+    if (at < 0 || inbox[at]?.origin || (at === 0 && this.draining)) return false;
     const [item] = inbox.splice(at, 1);
     await this.ctx.store.save();
     await this.react(noticeId, RECALLED);
@@ -444,10 +586,20 @@ export class Room {
   /** Type queued agent messages into the agent while it can take input and the loop guard allows. */
   async drain(): Promise<void> {
     const agent = this.record.agent;
-    if (this.draining) return;
+    this.expireInputs();
+    if (this.draining || this.startingProcess || agent.inputBlocked) return;
+    if (agent.starting && !this.session.canType) this.startupReady = false;
+    if (agent.starting && !this.startupReady) {
+      if (agent.status === 'running') void this.afterStart();
+      return;
+    }
     this.draining = true; // one loop at a time; also keeps the head of the inbox from being recalled mid-typing
     try {
-      while (agent.inbox.length && this.session.canType && (await this.deliverNext()));
+      while (agent.inbox.length && this.session.canType && !agent.inputBlocked && (await this.deliverNext()));
+      if (agent.starting && !agent.inbox.some(m => m.origin) && this.startupReady) {
+        agent.starting = false;
+        await this.ctx.store.save();
+      }
     } finally {
       this.draining = false;
     }
@@ -456,11 +608,47 @@ export class Room {
   /** Type the first inbox message in; false if it must wait (window full, or it could not be typed). */
   private async deliverNext(): Promise<boolean> {
     const agent = this.record.agent;
+    const item = agent.inbox[0]!;
+    // Only discard deterministic input errors. A stopped CLI, open menu or
+    // transport failure must leave the head in place for the next drain.
+    const malformed = !item || typeof item.text !== 'string' || typeof item.from !== 'string' ||
+      typeof item.id !== 'string' || !Number.isFinite(item.at);
+    const denied = !malformed && (item.origin === 'initial' || item.origin === 'human') &&
+      (!item.userId || !this.ctx.maySubmit(this, item.userId, item.text));
+    if (malformed || denied || hasTerminalControls(item.from) || hasTerminalControls(item.text)) {
+      agent.inbox.shift();
+      await this.ctx.store.save();
+      if (item?.noticeId) void this.react(item.noticeId, '❌');
+      const reason = malformed ? 'invalid message format' : denied ? 'permission denied' : 'terminal control characters';
+      this.ctx.log(`${this.name}: skipped an inbox message (${reason})`);
+      const id = item?.noticeId;
+      const link = id ? ` [message](https://discord.com/channels/${this.record.guildId}/${this.id}/${id})` : ' message';
+      await this.notice(`⚠️ Could not deliver queued${link} (${reason}). Please correct it and resend.`).catch(() => {});
+      return true;
+    }
+    if (item.origin) {
+      try {
+        await this.submit(item.text, item.noticeId, item.userId, item.command, item);
+      } catch {
+        this.startupReady = false;
+        return false;
+      }
+      agent.inbox.shift();
+      await this.ctx.store.save();
+      return true;
+    }
     const { maxAgentTurns: limit, agentMessageWindowMinutes: minutes } = this.ctx.config;
     const { recent, nextAt } = agentWindow(this.record.agentDeliveries ?? [], Date.now(), limit, minutes * 60_000);
     this.record.agentDeliveries = recent;
     if (nextAt !== null) {
       // Housekeeping retries every few seconds, so delivery resumes on its own when the window has room.
+      if (agent.starting && agent.inbox.some(m => m.origin === 'human')) {
+        // Strict FIFO cannot let a later human input jump a rate-limited entry.
+        // The user can recall the blocked relay message instead.
+        if (!this.pauseNoticed) await this.notice('⏸️ Startup queue rate-limited. Wait for the window or recall the queued agent message with ↩️.');
+        this.pauseNoticed = true;
+        return false;
+      }
       if (!this.pauseNoticed) {
         this.pauseNoticed = true;
         const when = Number.isFinite(nextAt)
@@ -473,17 +661,16 @@ export class Room {
       return false;
     }
     this.pauseNoticed = false;
-    const item = agent.inbox[0]!;
     let file: string | undefined;
     if (item.text.length > INLINE_MESSAGE_LIMIT) {
       const dir = join(this.ctx.config.dataDir, 'messages', agent.id);
       await mkdir(dir, { recursive: true, mode: 0o700 });
-      file = join(dir, `${item.at}-${item.from}.md`);
+      // A remote sender label contains a slash. Use the stable message ID.
+      file = join(dir, `${item.at}-${item.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80)}.md`);
       await writeFile(file, item.text, { mode: 0o600 });
     }
-    const waits = !this.session.idle;
     try {
-      await this.session.send(agentMessage(item.from, item.text, file));
+      await this.submit(agentMessage(item.from, item.text, file), item.noticeId, undefined, false, item);
     } catch (error) {
       if (!(error instanceof UserError)) this.ctx.log(`${this.name}: inbox delivery failed: ${(error as Error).message}`);
       return false; // e.g. a dialog is open: retry on a later drain
@@ -491,9 +678,6 @@ export class Room {
     agent.inbox.shift();
     this.record.agentDeliveries = [...(this.record.agentDeliveries ?? []), Date.now()];
     await this.ctx.store.save();
-    const notice = item.noticeId ? await (await this.channel()).messages.fetch(item.noticeId).catch(() => null) : null;
-    // Once typed in, it is the agent's input: no longer recalled from the inbox.
-    if (notice) await this.track(notice, agentMessage(item.from, item.text, file), waits ? 'waiting' : 'working', false);
     return true;
   }
 
@@ -506,8 +690,8 @@ export class Room {
       terminalPrompt: async (text) => {
         // After a restart the session no longer knows what the relay typed: a tracked message is ours.
         if (this.matchInFlight(text).length) return this.inputState(text, 'started');
+        this.ambiguous = true;
         if (text.startsWith(AGENT_MESSAGE_PREFIX)) return; // our own delivery, already shown as 📨
-        this.humanTurn = true; // someone typed in the terminal
         const quoted = text.slice(0, 1500).split('\n').map((l) => `> ${l}`).join('\n');
         await this.notice(`-# 🖥️ typed in ${this.name}'s terminal\n${quoted}`);
       },
@@ -515,24 +699,43 @@ export class Room {
         await this.notice(`⚠️ **${this.name}**: ${text.slice(0, 1800)}`);
       },
       busy: () => this.updateTyping(),
-      turnEnded: () => {
-        this.humanTurn = false;
-        this.checkpoint();
+      processChanged: () => {
+        void this.settle(false);
+        this.stopAfterTurn = false;
+        this.requester = undefined;
+        this.ambiguous = false;
+        this.stopTyping();
+        clearTimeout(this.activity?.timer);
+        this.activity = undefined;
+      },
+      discardTurn: () => {
+        this.turnMessages = [];
+        this.requester = undefined;
+        this.ambiguous = false;
+        void this.settle(false, false);
+      },
+      turnEnded: (confirmed = true) => {
+        this.requester = undefined;
+        this.ambiguous = false;
+        if (confirmed) this.checkpoint();
+        else this.turnMessages = [];
         if (this.stopAfterTurn) {
           this.stopAfterTurn = false;
-          void this.settle(true).then(() => this.session.kill());
+          void this.settle(confirmed, false).then(() => this.session.kill());
           return;
         }
-        void this.settle(true).then(() => this.drain());
+        void this.settle(confirmed, false).then(() => this.drain());
       },
       attention: async (reason, menu, screen) => {
         await this.closeActivity();
         const ping = this.lastSpeaker ?? this.ctx.config.allowedUsers[0];
-        await this.post(terminalPanel({ channelId: this.id, handle: this.name, screen, menu, title: `🔐 **${this.name}** — ${reason}`, ping: ping ? [ping] : [] }));
+        await this.post(terminalPanel({ token: this.session.panelToken(screen), channelId: this.id, handle: this.name, screen, menu, title: `🔐 **${this.name}** — ${reason}`, ping: ping ? [ping] : [] }));
       },
       sessionChanged: async (source) => {
+        this.requester = undefined;
+        this.turnMessages = [];
+        await this.settle(false);
         if (source === 'clear') {
-          await this.settle(true); // /clear ends no turn of its own
           await this.closeActivity();
           await this.notice(
             `🧹 ───── **${this.name}**'s context was cleared ─────\n` +
@@ -543,6 +746,8 @@ export class Room {
         await this.notice(`-# ↪️ ${this.name} switched to a new session (${source}).`);
       },
       exited: async () => {
+        this.requester = undefined;
+        this.turnMessages = [];
         await this.settle(false);
         await this.closeActivity();
         this.updateTyping();
@@ -620,6 +825,7 @@ export class Room {
    */
   async rewindTo(cp: Checkpoint): Promise<string> {
     if (cp.sessionId !== this.record.agent.sessionId) throw new UserError('That point belongs to an earlier session of this agent (before a /clear). Use Fork from here.');
+    if (this.state === 'syncing' || this.state === 'unknown') throw new UserError('Cannot verify the active turn. Check /status before rewinding.');
     if (!this.session.idle) throw new UserError(`${this.name} is working. Wait for it to finish or /interrupt it, then rewind.`);
     const outcome = await this.session.rewindTo(cp.uuid);
     if (outcome === 'latest') throw new UserError(`${this.name} is already at that point.`);
@@ -666,12 +872,17 @@ export class Room {
   }
 
   private async spawn(entry: Extract<ControlEntry, { type: 'spawn' }>): Promise<string> {
-    if (!this.humanTurn) {
+    if (!this.requester || this.ambiguous || this.record.agent.inputBlocked || this.inFlight.some(t => t.submitting)
+      || !Number.isFinite(entry.at) || entry.at < this.requesterSince) {
       throw new Error('spawn_agent only runs when a human asked for a new agent in this turn. Ask the user in your reply; call it again once they say so.');
     }
-    const child = await this.ctx.spawnAgent(this, entry);
-    await this.closeActivity();
-    await this.notice(`-# 🆕 **${this.name}** started **${child.name}** → <#${child.id}>`);
+    const child = await this.ctx.spawnAgent(this, entry, this.requester);
+    try {
+      await this.closeActivity();
+      await this.notice(`-# 🆕 **${this.name}** started **${child.name}** → <#${child.id}>`);
+    } catch {
+      this.ctx.log(`Started ${child.name}, but could not confirm notification to ${this.name}.`);
+    }
     return `Started ${child.name} in its own thread; your task is its first message. It answers with send_message; stop it with stop_agent when its work is done.`;
   }
 
@@ -683,19 +894,21 @@ export class Room {
     const room = this.ctx.spawnedAgent(this, target);
     if (!room) throw new Error(`You can only stop agents you spawned; ${target} is not one of them.`);
     await room.session.kill();
-    await this.notice(`-# ⏹️ **${this.name}** stopped **${room.name}**.`);
+    await this.notice(`-# ⏹️ **${this.name}** stopped **${room.name}**.`).catch(() => {});
     return `Stopped ${room.name}. Its thread stays; a human can /restart it.`;
   }
 
   /** The agent called send_message: show it here, then hand it to the recipient. */
   private async agentSent(entry: OutboxEntry | ControlEntry): Promise<void> {
-    if (entry.type === 'spawn' || entry.type === 'stop') return this.control(entry);
+    if (entry.type === 'spawn' || entry.type === 'stop') {
+      return this.control(entry);
+    }
     await this.closeActivity();
     const [first, ...rest] = await this.render(entry.message);
     const as = this.identity(`${this.name} → ${entry.to}`);
     const shown = await this.post({ ...first, content: `-# 📤 to **${entry.to}**\n${first?.content ?? ''}`.slice(0, 2000), files: first?.files }, as);
     for (const part of rest) await this.post(part, as);
-    await this.ctx.routeAgentMessage(this, entry, shown.url).catch((e) => this.notice(`⚠️ Could not deliver to ${entry.to}: ${(e as Error).message}`));
+    await this.ctx.routeAgentMessage(this, entry, shown.url);
   }
 
   /**
@@ -828,8 +1041,11 @@ export class Room {
   }
 
   /** One-line state for /status and the agent directory. */
-  get state(): 'idle' | 'working' | 'stopped' {
+  get state(): 'idle' | 'working' | 'stopped' | 'syncing' | 'unknown' {
     if (this.record.agent.status !== 'running') return 'stopped';
+    if (this.session.syncing) return 'syncing';
+    if (this.record.agent.starting) return 'working';
+    if (!this.session.progress.known || this.record.agent.inputBlocked) return 'unknown';
     return this.session.idle ? 'idle' : 'working';
   }
 }

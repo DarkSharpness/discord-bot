@@ -3,7 +3,9 @@
 // Codex hooks live in a global hooks.json, so the relay does not inject them.
 // Instead it discovers the rollout file after launch, takes turn boundaries
 // from the rollout itself, and watches the screen for approval prompts.
-import { open, readdir, readFile, stat } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { readJsonl, reverseLines } from '../jsonl.ts';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { run } from './process.ts';
@@ -70,19 +72,27 @@ export const codex: AgentAdapter = {
    */
   async context({ transcript }: ContextRequest): Promise<string> {
     if (!transcript) throw new Error('The session has no rollout yet: send it a message first.');
+    let sampledAt = 0;
     let tokens: Json | undefined;
     let model = '';
-    for (const line of (await readTail(transcript, 4 << 20)).split('\n').reverse()) {
-      if (tokens && model) break;
+    let skipped = false;
+    for await (const line of reverseLines(transcript, prefix => { if (!ignoredCodexRecord(prefix)) skipped = true; })) {
+      if (!line.includes('token_count') && !line.includes('turn_context')) continue;
       let o: Json;
       try {
         o = JSON.parse(line);
       } catch {
         continue;
       }
-      if (!tokens && o.payload?.type === 'token_count' && o.payload.info) tokens = o.payload;
+      if (!tokens && o?.payload?.type === 'token_count' && Number(o.payload.info?.model_context_window) > 0 &&
+          Number.isFinite(o.payload.info?.last_token_usage?.total_tokens)) {
+        tokens = o.payload;
+        sampledAt = Date.parse(o.timestamp);
+      }
       if (!model && o.type === 'turn_context' && o.payload?.model) model = o.payload.model;
+      if (tokens && model) break;
     }
+    if (skipped) throw new Error('An oversized rollout record prevents verification of the latest context usage.');
     const info = tokens?.info;
     const total = Number(info?.model_context_window);
     const used = Number(info?.last_token_usage?.total_tokens);
@@ -90,6 +100,7 @@ export const codex: AgentAdapter = {
     const pct = (n: number) => `${((n / total) * 100).toFixed(1)}%`;
     const lines = [
       '## Context Usage',
+      Number.isFinite(sampledAt) && sampledAt > 0 ? `Last Codex sample <t:${Math.floor(sampledAt / 1000)}:R>` : 'Last Codex sample',
       '',
       `**Model:** ${model || 'codex'}`,
       `**Tokens:** ${used} / ${total} (${pct(used)})`,
@@ -177,13 +188,15 @@ export const codex: AgentAdapter = {
       '-c', `mcp_servers.${mcp.name}.env=${env}`,
       // The relay's own tools never need an approval prompt (as --allowedTools for Claude).
       '-c', `mcp_servers.${mcp.name}.default_tools_approval_mode="approve"`,
-      '-c', `developer_instructions=${toml(instructions)}`,
     );
+    const rolloutMarker = !resume || fork ? `Relay launch ID: ${randomUUID()}` : undefined;
+    if (rolloutMarker) instructions += '\n' + rolloutMarker;
+    argv.push('-c', `developer_instructions=${toml(instructions)}`);
     argv.push('-C', record.cwd);
     argv.push(...modelArgs(record.model));
     if (!record.mode || record.mode === 'bypass') argv.push('--dangerously-bypass-approvals-and-sandbox');
     else argv.push('-a', record.mode);
-    return { argv };
+    return { argv, rolloutMarker };
   },
 
   parseHook: () => null,
@@ -200,8 +213,10 @@ export const codex: AgentAdapter = {
     const p = o?.payload as Json | undefined;
     if (!p) return [];
     if (o.type === 'event_msg') {
-      if (p.type === 'task_started') return [{ type: 'turn-start' }];
-      if (p.type === 'task_complete' || p.type === 'turn_aborted') return [{ type: 'turn-end' }];
+      const identity = typeof p.turn_id === 'string' ? { id: p.turn_id } : {};
+      if (p.type === 'task_started') return [{ type: 'turn-start', ...identity }];
+      if (p.type === 'task_complete') return [{ type: 'turn-end', ...identity }];
+      if (p.type === 'turn_aborted') return [{ type: 'turn-end', ...identity, aborted: true }];
       return [];
     }
     if (o.type !== 'response_item') return [];
@@ -231,27 +246,56 @@ export const codex: AgentAdapter = {
   },
 
   async discover(record, claimed) {
-    // Rollouts live in sessions/YYYY/MM/DD/; check the launch day and today.
-    const days = new Set([new Date(record.launchedAt), new Date()].map((d) => d.toISOString().slice(0, 10).replaceAll('-', '/')));
-    const candidates: { file: string; id: string; started: number }[] = [];
-    for (const day of days) {
-      const dir = join(sessionsRoot(), day);
-      for (const name of await readdir(dir).catch(() => [] as string[])) {
-        const file = join(dir, name);
-        if (!name.endsWith('.jsonl') || claimed.has(file)) continue;
-        if ((await stat(file)).mtimeMs < record.launchedAt - 2000) continue;
-        const meta = await firstRecord(file);
-        const m = meta?.payload;
-        // Skip subagents and `codex exec` runs (e.g. an /ask fork in the same directory).
-        if (meta?.type !== 'session_meta' || m?.cwd !== record.cwd || m?.source?.subagent || m?.source === 'exec') continue;
-        candidates.push({ file, id: m.id, started: Date.parse(m.timestamp) });
+    // A pre-upgrade launch without either identity cannot safely be inferred
+    // from the directory, even if only one candidate has been flushed so far.
+    if (!record.sessionId && !record.rolloutMarker) return null;
+    const root = sessionsRoot();
+    const match = async (file: string) => {
+      if (claimed.has(file)) return null;
+      const meta = await firstRecord(file);
+      const m = meta?.payload;
+      if (meta?.type !== 'session_meta' || !m?.id || m.cwd !== record.cwd || m.source?.subagent || m.source === 'exec') return null;
+      if (record.sessionId) {
+        if (m.id !== record.sessionId) return null;
+      } else {
+        if (!(Date.parse(m.timestamp) >= record.launchedAt - 5000)) return null;
+        if (!record.rolloutMarker || !(await hasMarker(file, record.rolloutMarker))) return null;
+      }
+      return { sessionId: String(m.id), transcript: file };
+    };
+    if (record.sessionId && record.transcript) {
+      const known = await match(record.transcript);
+      if (known) return known;
+    }
+    // A resume may leave the original file untouched for days. Only open files
+    // named for that native ID and verify their metadata before binding.
+    const files: string[] = [];
+    if (record.sessionId) {
+      for (const name of await readdir(root, { recursive: true }).catch(() => [] as string[])) {
+        if (name.endsWith(record.sessionId + '.jsonl')) files.push(join(root, name));
+      }
+    } else {
+      const days = new Set([new Date(record.launchedAt), new Date()].flatMap(d => [
+        d.toISOString().slice(0, 10).replaceAll('-', '/'),
+        [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('/'),
+      ]));
+      for (const day of days) {
+        const dir = join(root, day);
+        for (const name of await readdir(dir).catch(() => [] as string[])) {
+          if (!name.endsWith('.jsonl')) continue;
+          const file = join(dir, name);
+          if (((await stat(file).catch(() => null))?.mtimeMs ?? 0) >= record.launchedAt - 2000) files.push(file);
+        }
       }
     }
-    // A resumed session keeps its old rollout; a new one starts after launch.
-    const match =
-      (record.sessionId && candidates.find((c) => c.id === record.sessionId)) ||
-      candidates.filter((c) => c.started >= record.launchedAt - 5000).sort((a, b) => a.started - b.started)[0];
-    return match ? { sessionId: match.id, transcript: match.file } : null;
+    let found = null;
+    for (const file of files) {
+      const candidate = await match(file);
+      if (!candidate) continue;
+      if (found) return null;
+      found = candidate;
+    }
+    return found;
   },
 
   async discoverSubagents(record): Promise<DiscoveredSubagent[]> {
@@ -319,31 +363,23 @@ export function modelArgs(model: string | undefined): string[] {
   return ['-m', model.trim()];
 }
 
-/** The last `bytes` of a file (rollouts can be large). */
-export async function readTail(file: string, bytes: number): Promise<string> {
-  const handle = await open(file, 'r');
-  try {
-    const { size } = await handle.stat();
-    const length = Math.min(size, bytes);
-    const buffer = Buffer.alloc(length);
-    await handle.read(buffer, 0, length, size - length);
-    return buffer.toString('utf8');
-  } finally {
-    await handle.close();
-  }
+async function firstRecord(file: string): Promise<Json | undefined> {
+  const batch = await readJsonl(file, 0, 64 << 10);
+  if (batch.oversized) throw new Error('Codex rollout metadata exceeds the JSONL record limit.');
+  return batch.records[0] as Json | undefined;
 }
 
-async function firstRecord(file: string): Promise<Json | undefined> {
-  const handle = await open(file, 'r').catch(() => null);
-  if (!handle) return undefined;
-  try {
-    const buffer = Buffer.alloc(64 * 1024);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    const line = buffer.subarray(0, bytesRead).toString('utf8').split('\n')[0];
-    return line ? JSON.parse(line) : undefined;
-  } catch {
-    return undefined;
-  } finally {
-    await handle.close();
+// Forks may copy a long history before recording the new developer instructions.
+async function hasMarker(file: string, marker: string): Promise<boolean> {
+  const until = (await stat(file)).size;
+  for (let at = 0; at < until;) {
+    const batch = await readJsonl(file, at, undefined, until);
+    if (batch.offset <= at) break;
+    for (const item of batch.records as Json[]) {
+      if (item?.type === 'response_item' && item.payload?.role === 'developer' &&
+          item.payload.content?.some((part: Json) => part.text?.includes(marker))) return true;
+    }
+    at = batch.offset;
   }
+  return false;
 }

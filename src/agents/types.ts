@@ -19,8 +19,8 @@ export type TranscriptItem =
   /** The agent is asking a multiple-choice question in its TUI. */
   | { type: 'question' }
   /** Turn boundaries, for agents that record them in the transcript instead of hooks. */
-  | { type: 'turn-start' }
-  | { type: 'turn-end' };
+  | { type: 'turn-start'; id?: string }
+  | { type: 'turn-end'; id?: string; aborted?: boolean };
 
 /** Normalized lifecycle signal from an agent's hook. */
 export type HookSignal =
@@ -30,6 +30,8 @@ export type HookSignal =
   /** The agent is blocked on the user (permission dialog, question, ...). */
   | { type: 'attention'; message: string }
   | { type: 'subagent-start'; id: string; label?: string; transcript?: string }
+  /** A reusable child conversation may wake up or wait for background work. */
+  | { type: 'subagent-active' | 'subagent-waiting'; id: string; transcript?: string }
   | { type: 'subagent-end'; id: string; label?: string; transcript?: string };
 
 export interface DiscoveredSubagent {
@@ -76,6 +78,8 @@ export interface LaunchSpec {
   files?: { path: string; content: string }[];
   /** Session id known up front, if the agent accepts one. */
   sessionId?: string;
+  /** Unique developer-instruction marker for a new Codex rollout. */
+  rolloutMarker?: string;
   /** Transcript known up front (a resumed session); followed from its current end. */
   transcript?: string;
   /** Extra environment for the CLI (and what it starts: hooks, MCP servers). */

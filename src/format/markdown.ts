@@ -111,6 +111,15 @@ export function convertTables(text: string): string {
   return out.join('\n');
 }
 
+/** Malformed escapes in model output must stay literal, never trigger an upload. */
+export function decodeLocalPath(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
 /** `[label](file:///abs/path#L3-L9)` → label (`path:3-9`); Discord cannot open file links. */
 export function convertFileLinks(text: string, cwd = ''): string {
   const base = cwd.replace(/\/+$/, '');
@@ -118,9 +127,10 @@ export function convertFileLinks(text: string, cwd = ''): string {
     .map(({ line, fenced }) =>
       fenced
         ? line
-        : line.replace(/\[([^\]\n]*)\]\(file:\/\/([^)\s]+)\)/g, (_, label: string, url: string) => {
+        : line.replace(/\[([^\]\n]*)\]\(file:\/\/([^)\s]+)\)/g, (original: string, label: string, url: string) => {
             const [raw = '', frag = ''] = url.split('#');
-            let path = decodeURIComponent(raw);
+            let path = decodeLocalPath(raw);
+            if (path === null) return original;
             if (base && path.startsWith(base + '/')) path = path.slice(base.length + 1);
             const lines = frag.match(/^L(\d+)(?:-L?(\d+))?$/);
             const loc = '`' + path + (lines ? `:${lines[1]}${lines[2] ? '-' + lines[2] : ''}` : '') + '`';
