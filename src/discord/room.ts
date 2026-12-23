@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, type Client, type Message, type SendableChannels } from 'discord.js';
-import { AgentSession, normalize, UserError, type AgentSink, type SubagentState } from '../agent-session.ts';
+import { AgentSession, normalize, ReplyDeliveryError, UserError, type AgentSink, type SubagentState } from '../agent-session.ts';
 import { adapterFor } from '../agents/index.ts';
 import type { Config } from '../config.ts';
 import { activityLine, countSteps, type Step } from '../format/activity.ts';
@@ -46,6 +46,7 @@ interface Activity {
   posted: number;
   message?: Message;
   timer?: NodeJS.Timeout;
+  failed?: boolean;
 }
 
 /** Reactions: waiting (relay inbox or the agent's input queue) → read by the agent → its turn ended. */
@@ -227,6 +228,22 @@ export class Room {
     return next;
   }
 
+  /** Resolving and unarchiving the destination is safe to repeat. Never wrap the message POST. */
+  private async prepareChannel(): Promise<SendableChannels> {
+    for (const delay of [300, 1200, 0]) {
+      try {
+        return await this.channel();
+      } catch (error) {
+        const { status, code } = (error ?? {}) as { status?: number; code?: string };
+        const transient = (status && status >= 500 && status < 600) ||
+          ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT'].includes(code ?? '');
+        if (!delay || !transient) break;
+        await new Promise(resolve => setTimeout(resolve, delay));
+      }
+    }
+    throw new UserError('Discord channel unavailable before sending.');
+  }
+
   /** Post as `as` (an agent or forwarded identity) or as the relay itself. */
   post(post: Post, as?: Identity): Promise<Message> {
     return this.enqueue(async () => {
@@ -235,7 +252,7 @@ export class Room {
         const fresh = await this.ensureFreshAvatar();
         identity = fresh ? { ...identity, avatarURL: fresh } : { name: identity.name };
       }
-      const message = await this.ctx.poster.send(await this.channel(), post, identity);
+      const message = await this.ctx.poster.send(await this.prepareChannel(), post, identity);
       this.remember(message.id);
       return message;
     });
@@ -570,7 +587,14 @@ export class Room {
 
   private async agentText(text: string): Promise<void> {
     await this.closeActivity();
-    for (const message of await this.render(text)) this.turnMessages.push((await this.post(message, this.identity())).id);
+    const parts = await this.render(text);
+    for (const [index, part] of parts.entries()) {
+      try {
+        this.turnMessages.push((await this.post(part, this.identity())).id);
+      } catch (error) {
+        throw new ReplyDeliveryError(index, parts.length, error);
+      }
+    }
   }
 
   /** A turn ended: its replies become a point to fork or rewind to. */
@@ -704,7 +728,7 @@ export class Room {
       const detail = rest.join(' · ').replaceAll('`', 'ˋ');
       activity.lines.push(`-# 🔧 ${name}${detail ? ` \`${detail}\`` : ''}`);
     }
-    activity.timer ??= setTimeout(() => void this.flushActivity(), ACTIVITY_DEBOUNCE_MS);
+    activity.timer ??= setTimeout(() => void this.flushActivity().catch(() => {}), ACTIVITY_DEBOUNCE_MS);
   }
 
   private get activityDir(): string {
@@ -726,23 +750,34 @@ export class Room {
     if (!activity) return Promise.resolve();
     clearTimeout(activity.timer);
     activity.timer = undefined;
-    if (this.ctx.config.showTools !== 'full') return this.enqueue(() => this.showFolded(activity, done));
     return this.enqueue(async () => {
-      if (activity.posted === activity.lines.length) return;
-      const channel = await this.channel();
-      let content = activity.lines.join('\n');
-      if (activity.message && content.length <= 1900) {
-        await this.ctx.poster.edit(channel, activity.message, content);
-      } else {
-        // Start a fresh activity message with the lines not shown yet.
-        activity.lines = activity.lines.slice(activity.message ? activity.posted : 0);
-        while (activity.lines.join('\n').length > 1900) activity.lines.shift();
-        content = activity.lines.join('\n');
-        activity.message = await this.ctx.poster.send(channel, { content }, this.identity(this.name, await this.ensureFreshAvatar()));
-        this.remember(activity.message.id);
+      // The timer and final flush can overlap. Never re-post a card after an ambiguous failure.
+      if (activity.failed) return;
+      try {
+        if (this.ctx.config.showTools !== 'full') await this.showFolded(activity, done);
+        else await this.showFull(activity);
+      } catch (error) {
+        activity.failed = true;
+        throw error;
       }
-      activity.posted = activity.lines.length;
     });
+  }
+
+  private async showFull(activity: Activity): Promise<void> {
+    if (activity.posted === activity.lines.length) return;
+    const channel = await this.channel();
+    let content = activity.lines.join('\n');
+    if (activity.message && content.length <= 1900) {
+      await this.ctx.poster.edit(channel, activity.message, content);
+    } else {
+      // Start a fresh activity message with the lines not shown yet.
+      activity.lines = activity.lines.slice(activity.message ? activity.posted : 0);
+      while (activity.lines.join('\n').length > 1900) activity.lines.shift();
+      content = activity.lines.join('\n');
+      activity.message = await this.ctx.poster.send(channel, { content }, this.identity(this.name, await this.ensureFreshAvatar()));
+      this.remember(activity.message.id);
+    }
+    activity.posted = activity.lines.length;
   }
 
   /** showTools 'compact': one line for the whole run, the steps behind a button. */
@@ -769,8 +804,10 @@ export class Room {
 
   /** Flush pending tool lines; the next tool call starts a new activity message. */
   private async closeActivity(): Promise<void> {
-    await this.flushActivity(true);
+    // enqueue already logs failures. A best-effort activity card must never swallow the next reply.
+    const pending = this.flushActivity(true);
     this.activity = undefined;
+    await pending.catch(() => {});
   }
 
   private updateTyping(): void {

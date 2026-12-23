@@ -30,6 +30,10 @@ Requirements: Linux, Node ≥ 24 (runs the TypeScript sources directly), tmux, a
 
 4. **Run**: `npm start` in the foreground, or `scripts/start.sh` for a detached tmux session that restarts the relay automatically. Agents keep running when the relay stops or restarts. On startup the relay reattaches to them and continues from where it stopped reading.
 
+The relay retries transient channel lookup failures before sending. A failed tool activity card does not block the reply. If sending a reply fails, the warning identifies the affected part and the number of confirmed parts. Check Discord before resending.
+
+For log records above 32 MiB, the relay reads a bounded header. Known Codex tool outputs, duplicate events and compaction snapshots can be skipped without interrupting turn tracking. Other oversized transcript records trigger a warning.
+
 ### Configuration
 
 `config.json` keys (all optional, but at least one of `allowedUsers` / `allowedGuilds` is required). Access lists, limits, `workspaceRoots`, `showTools` and `requireMention` take effect when the file is saved; the other keys need a restart:

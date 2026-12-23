@@ -19,6 +19,17 @@ const sessionsRoot = () => join(codexHome(), 'sessions');
 /** User-role messages Codex injects itself. */
 const SYNTHETIC_PROMPT = /^\s*(?:<environment_context>|<permissions instructions>|<turn_aborted>|<user_instructions>|# AGENTS\.md)/;
 
+// Match only the canonical outer rollout envelope. Never search tool or user text for a type.
+// Keep this allowlist narrower than parseTranscript: unknown or reordered records fail closed.
+export function ignoredCodexRecord(prefix: string): boolean {
+  const header = /^\s*\{\s*(?:"timestamp"\s*:\s*"[0-9T:.+Z-]+"\s*,\s*)?"type"\s*:\s*"([a-z_]+)"\s*,\s*"payload"\s*:\s*\{\s*/.exec(prefix);
+  if (!header) return false;
+  if (header[1] === 'compacted') return true;
+  const type = /^"type"\s*:\s*"([a-z_]+)"\s*[,}]/.exec(prefix.slice(header[0].length))?.[1];
+  if (header[1] === 'response_item') return type === 'function_call_output' || type === 'custom_tool_call_output';
+  return header[1] === 'event_msg' && (type === 'exec_command_end' || type === 'user_message' || type === 'agent_message');
+}
+
 export const codex: AgentAdapter = {
   kind: 'codex',
   modes: ['untrusted', 'on-request', 'never', 'bypass'],
@@ -181,6 +192,8 @@ export const codex: AgentAdapter = {
     const o = record as Json;
     return o?.type === 'turn_context' && typeof o.payload?.model === 'string' && o.payload.model ? o.payload.model : undefined;
   },
+
+  ignoreOversizedTranscript: ignoredCodexRecord,
 
   parseTranscript(record): TranscriptItem[] {
     const o = record as Json;

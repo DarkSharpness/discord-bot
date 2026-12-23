@@ -55,6 +55,9 @@ const expandHome = (p: string) => (p === '~' || p.startsWith('~/') ? join(homedi
 
 export class Relay {
   readonly client = new Client({
+    // Never replay a POST after an ambiguous network error or 5xx. Discord
+    // rate limits are handled separately by the REST queue.
+    rest: { retries: 0 },
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildMessageReactions],
     // Deletes of messages not in the cache (e.g. sent before a restart) still arrive, so a queued message can be recalled.
     partials: [Partials.Message, Partials.Reaction, Partials.User],

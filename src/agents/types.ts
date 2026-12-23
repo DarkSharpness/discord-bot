@@ -103,6 +103,8 @@ export interface AgentAdapter {
   launch(request: LaunchRequest): LaunchSpec;
   parseHook(payload: unknown): HookSignal | HookSignal[] | null;
   parseTranscript(record: unknown): TranscriptItem[];
+  /** Recognize records that cannot emit transcript items or mark a checkpoint. */
+  ignoreOversizedTranscript?(prefix: string): boolean;
   /** Extract the runtime model name from a transcript or hook record, for /status display when `model` is unset. */
   detectModel?(record: unknown): string | undefined;
   /** Parse a subagent transcript record (defaults to `parseTranscript` when omitted). */

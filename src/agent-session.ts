@@ -68,6 +68,19 @@ export interface SessionContext {
 /** Error whose message is meant for the Discord user. */
 export class UserError extends Error {}
 
+/** Keep the failure stage and part number without exposing request bodies or webhook URLs. */
+export class ReplyDeliveryError extends Error {
+  readonly unsent: boolean;
+
+  constructor(sent: number, total: number, cause: unknown) {
+    const status = (cause as { status?: unknown } | null)?.status;
+    const http = typeof status === 'number' && Number.isInteger(status) ? ` (HTTP ${status})` : '';
+    const beforeSend = cause instanceof UserError;
+    super(`Reply part ${sent + 1}/${total} ${beforeSend ? 'was not sent' : 'could not be confirmed'}${http}. ${sent} part(s) confirmed.`);
+    this.unsent = beforeSend && sent === 0;
+  }
+}
+
 const HOOK_SCRIPT = fileURLToPath(new URL('./hooks/hook.ts', import.meta.url));
 const MCP_SCRIPT = fileURLToPath(new URL('./mcp/server.ts', import.meta.url));
 const GUARD_SCRIPT = fileURLToPath(new URL('./hooks/guard.ts', import.meta.url));
@@ -547,7 +560,7 @@ export class AgentSession {
 
   private async readSubagentTranscript(sub: SubagentState): Promise<boolean> {
     if (!sub.transcript) return false;
-    const { records, offset } = await readJsonl(sub.transcript, sub.offset);
+    const { records, offset } = await readJsonl(sub.transcript, sub.offset, undefined, Infinity, this.adapter.ignoreOversizedTranscript);
     if (offset === sub.offset) return false;
     const parse = this.adapter.parseSubagentTranscript ?? this.adapter.parseTranscript;
     let sawEnd = false;
@@ -621,9 +634,15 @@ export class AgentSession {
   private async pollTranscript(maxRounds = 1): Promise<void> {
     const r = this.record;
     for (let round = 0; r.transcript && round < maxRounds; round++) {
-      const { records, offset } = await readJsonl(r.transcript, r.transcriptOffset);
+      const { records, ends, offset, oversized } = await readJsonl(r.transcript, r.transcriptOffset, undefined, Infinity, this.adapter.ignoreOversizedTranscript);
       if (offset === r.transcriptOffset) return;
-      for (const record of records) {
+      if (oversized) {
+        r.transcriptOffset = offset;
+        await this.ctx.save();
+        await this.sink.error(`Record exceeds 32 MiB. Skipped transcript record (ref ${offset}).`).catch(() => {});
+        continue;
+      }
+      for (const [index, record] of records.entries()) {
         // A fork copies its history into the new transcript only once it is
         // first written to, so an offset taken at startup cannot skip it.
         const at = Date.parse((record as { timestamp?: string })?.timestamp ?? '');
@@ -631,7 +650,21 @@ export class AgentSession {
         const detected = !r.model ? this.adapter.detectModel?.(record) : undefined;
         if (detected && detected !== r.detectedModel) r.detectedModel = detected;
         this.lastPoint = this.adapter.checkpoint?.(record) ?? this.lastPoint;
-        for (const item of this.adapter.parseTranscript(record)) await this.onItem(item);
+        for (const item of this.adapter.parseTranscript(record)) {
+          if (item.type === 'text') {
+            // Persist the cursor before a message POST whose outcome may be ambiguous.
+            r.transcriptOffset = ends[index]!;
+            await this.ctx.save();
+          }
+          try {
+            await this.onItem(item);
+          } catch (error) {
+            if (!(error instanceof ReplyDeliveryError)) throw error;
+            const warning = `${error.message} Check before resending (ref ${ends[index]}). No automatic replay.`;
+            this.ctx.log(`@${r.handle}: ${warning}`);
+            await this.sink.error(warning).catch(() => {});
+          }
+        }
       }
       if (this.popped.length) {
         this.popWaiter?.(this.popped);
