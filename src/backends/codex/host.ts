@@ -183,12 +183,13 @@ class CodexHost implements HostedCli {
     this.commands.started(item);
     if (item.type === 'contextCompaction') return this.report({ type: 'compacting' });
     const step = stepFrom(item, this.cwd);
-    if (step) this.report({ type: 'tool', step });
+    if (step) this.report({ type: 'tool', step, id: item.id });
   }
 
   private itemCompleted(item: Json, turn: string): void {
     this.running.delete(item.id);
     this.commands.completed(item.id);
+    if (stepFrom(item, this.cwd)) this.report({ type: 'tool-ended', id: item.id });
     switch (item.type) {
       case 'userMessage':
         if (!this.own.has(item.clientId)) return this.report({ type: 'terminal-input', text: textOf(item) });

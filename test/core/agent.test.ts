@@ -135,6 +135,7 @@ test('stopping after the turn keeps what is held for it', async ({ agent, post, 
   await agent.stopAt('turn-end');
   await until(() => agent.status === 'stopped', 'the end');
   assert.equal(state(held), 'queued');
+  await until(() => texts().length, 'the answer');
   assert.deepEqual(texts(), ['A']);
 });
 

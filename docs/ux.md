@@ -104,3 +104,23 @@ How they are shown:
 MathJax runs in a process of its own (`format/typeset-worker.ts`), started only when a reply has a formula, for at
 most 8 seconds: an expensive formula cannot stall the relay. It has only the packages `base` and `ams`, so a formula
 cannot load files, make links or define macros, and its output is refused if it contains anything but shapes.
+
+### 6. A silent agent does not look like one that hangs (built)
+
+A model can think for a minute after a tool call, and until then the last line in the thread is the tool.
+
+- After 20 seconds without news during a turn, the line of tool calls also says what the agent is at. If there is no
+  such line, one is posted:
+
+      🔧 Check the output · 3 steps · 💭 thinking, since 25 seconds ago
+      🔧 Run the tests · ⏱️ running, since 2 minutes ago
+      💭 thinking, since 25 seconds ago
+
+- The time is a relative timestamp, which Discord's clients count up themselves. So one edit is enough, however long
+  the silence lasts.
+- It says "thinking" only if no tool call and none of the CLI's subagents is known to run. For that the backends also
+  report when a tool call has ended (`tool-ended`). Claude's mod knows it only for all calls of a step together.
+- When something comes, the line becomes the normal one again; one that said nothing else is deleted. It is
+  remembered on disk, so a new relay process can put it right.
+- While the agent waits for a person or compacts, the thread says so already.
+- The folded line names tools that have no category (`list_agents`, `ToolSearch`) instead of counting "other tools".

@@ -10,7 +10,7 @@ import type { Display } from '../core/record.ts';
 import { countSteps } from '../format/activity.ts';
 import { illustrate } from '../format/illustrate.ts';
 import { renderReply, type RenderOptions } from '../format/render.ts';
-import { Activity, StepFile } from './activity.ts';
+import { Activity, StepFile, type QuietLine } from './activity.ts';
 import { isHopeless, isRefused, type Chat } from './chat.ts';
 import { withinRoots } from './files.ts';
 import { fold, isLong, sourceButton } from './folded.ts';
@@ -54,6 +54,8 @@ export interface ThreadRecord {
   /** Where finished turns can be forked, found by their replies. */
   points: { messages: string[]; session: SessionId; point: Point }[];
   requests: Record<string, OpenRequest>;
+  /** Says for how long the agent has been silent. */
+  quiet?: QuietLine;
   subagents: SubagentRun[];
 }
 
@@ -133,6 +135,12 @@ export class AgentThread {
       mode: () => options.config.showTools,
       post: async (post) => this.post(post, await options.identity(this.agent)),
       edit,
+      remove: (message) => options.chat.remove(message),
+      remember: async (line) => {
+        if (line) this.record.quiet = line;
+        else delete this.record.quiet;
+        await this.save();
+      },
       log: (message) => options.log(`${this.agent.record.name}: ${message}`),
     });
   }
@@ -242,6 +250,16 @@ export class AgentThread {
     return `${this.url}/${message}`;
   }
 
+  /** Called once when the relay has started. */
+  async tidy(): Promise<void> {
+    if (this.record.quiet) await this.activity.tidy(this.record.quiet);
+  }
+
+  /** Say so if the agent has been silent for long. */
+  lookAtSilence(now: number): void {
+    if (!this.closed) this.activity.look(now);
+  }
+
   /** Remind people of what the agent has been waiting for since long before `now`. */
   async remind(now: number): Promise<void> {
     if (!this.closed) await this.requests.remind(now);
@@ -261,7 +279,9 @@ export class AgentThread {
       this.o.log(`${this.agent.record.name}: ${item.type} can not be shown: ${(error as Error).message}`);
     }
     this.updateTyping();
-    if (item.type === 'tool') return;
+    // Messages to it are no sign of life. What it is at while it compacts, the thread says already.
+    if (item.type !== 'input') this.activity.heard(this.agent.status === 'working' && !this.compacting);
+    if (item.type === 'tool' || item.type === 'tool-ended') return;
     this.unsure = false;
     this.record.shownUntil = this.record.posted.at(-1);
     await this.save();
@@ -275,7 +295,10 @@ export class AgentThread {
       case 'text':
         record.turn.push(...(await this.say(await this.render(item.text, { embeds: true }), await this.o.identity(this.agent))));
         return;
-      case 'tool': return this.activity.add(item.step);
+      case 'tool':
+        this.activity.started(item.step, item.id);
+        return this.activity.add(item.step);
+      case 'tool-ended': return this.activity.ended(item.id);
       case 'turn-start':
         record.turn = [];
         return this.reactToWaiting();
@@ -411,6 +434,7 @@ export class AgentThread {
 
   /** One of the CLI's own. */
   private async showSubagent({ id, label, state, steps = [] }: Extract<Display, { type: 'subagent' }>): Promise<void> {
+    this.activity.subagent(id, label, state === 'started');
     if (state !== 'ended') return this.subagentStarted(id, `🤖 subagent **${label}** started${state === 'launched' ? '; its end is not reported' : ''}`, label);
     const file = new StepFile(this.stepsDir);
     for (const step of steps) await file.add(step);

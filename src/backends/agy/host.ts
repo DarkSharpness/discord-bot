@@ -199,6 +199,9 @@ class AgyHost implements HostedCli {
         return;
       case 'agent_thought_chunk': return this.begun();
       case 'tool_call': return this.toolCalled(update);
+      case 'tool_call_update':
+        if (update.status === 'completed' || update.status === 'failed') this.report({ type: 'tool-ended', id: update.toolCallId });
+        return;
       case 'usage_update':
         this.usage = { used: update.used, size: update.size };
         // Follows every answer, also one that background work woke the agent up for: no prompt is open then.
@@ -211,7 +214,7 @@ class AgyHost implements HostedCli {
     this.flush();
     if (this.toolCalls.has(call.toolCallId) || call.name === 'ask_question') return; // a question is shown as a request
     this.toolCalls.add(call.toolCallId);
-    this.report({ type: 'tool', step: stepFrom(call, this.config.cwd) });
+    this.report({ type: 'tool', step: stepFrom(call, this.config.cwd), id: call.toolCallId });
     const document = documentFrom(call);
     if (document) this.report({ type: 'text', text: document });
   }

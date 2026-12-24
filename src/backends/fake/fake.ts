@@ -94,6 +94,7 @@ export class FakeProcess {
     this.turn = turn;
     turn.finish = (answer = 'ok') => {
       if (!this.alive || this.turn !== turn) return;
+      if (verb === 'sleep') this.emit({ type: 'tool-ended' });
       this.emit({ type: 'text', text: answer });
       for (const next of this.steered.splice(0)) {
         this.read(next, id);

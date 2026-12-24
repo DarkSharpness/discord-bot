@@ -147,7 +147,9 @@ export type Event =
   /** `background`: commands and wake-ups still pending. `point`: where this turn can be forked. */
   | { type: 'turn-end'; turn: TurnId; outcome: Outcome; background?: number; error?: string; point?: Point }
   | { type: 'text'; text: string }
-  | { type: 'tool'; step: Step }
+  | { type: 'tool'; step: Step; id?: string }
+  /** This tool call has ended; without an id: all of them have. */
+  | { type: 'tool-ended'; id?: string }
   /** A command that an interrupted turn has left behind. */
   | { type: 'still-running'; command: string }
   | { type: 'request'; request: Request }

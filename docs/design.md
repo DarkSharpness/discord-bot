@@ -126,7 +126,7 @@ enum Event {
     TurnStart { turn: TurnId },
     TurnEnd { turn: TurnId, outcome: Answered | Interrupted | Error, background: Option<u32> },
     StillRunning { command: String },  // left behind by an interrupted turn
-    Text { .. }, Tool { .. },
+    Text { .. }, Tool { id: Option<Id>, .. }, ToolEnded { id: Option<Id> },   // without an id: all calls have ended
     Request { id: RequestId, kind: Question | Approval | Plan, .. },
     RequestClosed { id: RequestId, by: Terminal | Relay | Gone },
     Subagent { .. }, Compacting, Compacted { .. }, Warning { text: String },
@@ -337,7 +337,9 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
   mod pass on a tool call that is not allowed yet. [T] The mod registers none of these hooks. A `Stop` hook in
   the settings file counts what still runs in the background when a turn ends.
 - Tool calls are reported from the finished model step (`turn.step`). `tool.call` fires for every tool [T], but the
-  guard hides it from the mod as long as a person has to approve the call.
+  guard hides it from the mod as long as a person has to approve the call. It also refuses to pass on the report of
+  a call that is not allowed yet, such as the second of two side by side. [T] The mod offers such a report again
+  when a call has ended, so the thread shows that step late, but shows it.
 - **Slash commands** run through `$.command.run`. [T] They have no turn, so the mod reports one for them.
   Only what a command returns as text reaches the thread; `/context`, for example, draws only in the terminal,
   and the relay has its own context report.

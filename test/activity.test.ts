@@ -17,7 +17,9 @@ const codexRun = [
 
 test('steps are counted by kind, the same way for Claude and Codex', () => {
   assert.equal(countSteps(claudeRun), '2 commands, read 1 file, 1 edit');
-  assert.equal(countSteps(codexRun), '2 commands, 1 edit, 1 other tool');
+  assert.equal(countSteps(codexRun), '2 commands, 1 edit, `list_agents`');
+  const named = ['relay.watch_agent', 'mcp__relay__watch_agent', 'mcp__relay__spawn_subagent', 'ToolSearch', 'github.get_issue', 'mcp__github__list', 'Skill'].map((summary) => ({ summary }));
+  assert.equal(countSteps(named), '`watch_agent` ×2, 1 subagent, `ToolSearch`, `github.get_issue`, 2 other tools');
   assert.equal(stepKind({ summary: 'SendMessage · → helper: hi' }), 'message');
   assert.equal(stepKind({ summary: 'WebSearch · webgal docs' }), 'web');
 });
@@ -27,7 +29,7 @@ test('folded line: latest step while running, counts (+ last description) when d
   assert.equal(activityLine(claudeRun, false), '-# 🔧 Edit `src/main.ts` · 4 steps');
   assert.equal(activityLine(claudeRun, true), '-# 🔧 2 commands, read 1 file, 1 edit — Check the output');
   assert.equal(activityLine(codexRun.slice(0, 2), false), '-# 🔧 exec_command, view_image `a.png` · 2 steps');
-  assert.equal(activityLine(codexRun, true), '-# 🔧 2 commands, 1 edit, 1 other tool');
+  assert.equal(activityLine(codexRun, true), '-# 🔧 2 commands, 1 edit, `list_agents`');
   assert.equal(activityLine([], true), '');
 });
 

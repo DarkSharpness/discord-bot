@@ -28,6 +28,8 @@ interface Step {
   calls?: number
   ended: number
   over?: true
+  /** The relay was told that no tool of it runs any more. */
+  told?: true
 }
 let step: Step = { ended: 0 }
 /** Messages for the running turn. They can be taken back until the agent reads on. */
@@ -39,13 +41,25 @@ let turnEnded = () => {}
 /** Commands that this interrupt has moved to the background instead of ending them. */
 const pushed: { task: string; command: string }[] = []
 
-/**
- * An organization's guard refuses to pass on a tool call that is not allowed
- * (yet). That report is then missing; the request for it comes from ../hooks.ts.
- */
+const send = ($: EngineInterface, event: Json) => $.process.send({ token: bridge, text: JSON.stringify(event) + '\n' })
+
 function report($: EngineInterface, event: Json): void {
-  const text = JSON.stringify(event) + '\n'
-  sent = sent.then(() => $.process.send({ token: bridge, text })).catch(() => {})
+  sent = sent.then(() => send($, event)).catch(() => {})
+}
+
+/**
+ * An organization's guard refuses to pass on a tool call that is not allowed yet:
+ * one that a person has to approve, or the second of two side by side. It is
+ * offered again when a call has ended.
+ */
+let refused: Json[] = []
+
+function reportCalls($: EngineInterface, calls: readonly Json[]): void {
+  sent = sent.then(async () => {
+    const all = [...refused, ...calls]
+    refused = []
+    for (const call of all) await send($, call).catch(() => refused.push(call))
+  })
 }
 
 async function ready($: EngineInterface): Promise<void> {
@@ -109,9 +123,17 @@ async function deliver($: EngineInterface): Promise<void> {
   }
 }
 
+function tellEnded($: EngineInterface, s: Step): void {
+  reportCalls($, [])
+  if (!s.calls || s.told) return
+  s.told = true
+  report($, { type: 'tool-ended' })
+}
+
 /** Called when a tool call or the answer has ended. The agent reads on when this returns. */
 async function readOn($: EngineInterface, s: Step): Promise<void> {
   if (aborting || s !== step || !s.calls || s.ended < s.calls) return
+  tellEnded($, s)
   s.over = true
   if (held.length) await Promise.race([release(), $.clock.sleep(HAND_OVER_MS)])
 }
@@ -234,6 +256,7 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     if (!e.agentId) {
       turn = undefined
+      refused = []
       step = { ended: 0 }
       aborting = false
       turnEnded()
@@ -246,13 +269,14 @@ export const register: Register = on => {
   on('turn.step', async function* ($, e, next) {
     const mine: Step = { ended: 0 }
     if (!e.agentId) {
+      tellEnded($, step)
       step = mine
       // Left over if a tool call ended unseen: the agent reads them one step later.
       if (held.length) void release()
     }
     const answer = yield* next(e)
     if (answer.answer.trim()) report($, { type: 'said', agent: e.agentId, text: answer.answer })
-    for (const use of answer.toolUses as readonly Json[]) report($, { type: 'called', agent: e.agentId, tool: use.name, input: clip(use.input) })
+    reportCalls($, (answer.toolUses as readonly Json[]).map(use => ({ type: 'called', agent: e.agentId, tool: use.name, input: clip(use.input) })))
     mine.calls = answer.toolUses.length
     await readOn($, mine)
     return answer
@@ -268,6 +292,7 @@ export const register: Register = on => {
     } finally {
       if (mine) {
         mine.ended++
+        reportCalls($, [])
         if (!next.signal.aborted) await readOn($, mine)
       }
     }

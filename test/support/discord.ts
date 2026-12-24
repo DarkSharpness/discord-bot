@@ -46,6 +46,8 @@ export class FakeMessage {
     if (components) this.components = components.map(sentRow);
   }
 
+  async delete(): Promise<void> { this.channel.log.splice(this.channel.log.indexOf(this), 1); }
+
   async react(emoji: string): Promise<void> { this.emojis.add(emoji); }
 
   get reactions() {

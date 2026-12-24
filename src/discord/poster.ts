@@ -69,6 +69,12 @@ export class Poster {
     }
   }
 
+  /** The bot may delete only its own messages, a webhook those that it has posted. */
+  async remove(channel: SendableChannels, message: Message): Promise<void> {
+    if (message.webhookId) await (await this.webhookFor(channel))?.deleteMessage(message, channel.isThread() ? channel.id : undefined);
+    else await message.delete();
+  }
+
   /** The relay's webhook on the channel (or a thread's parent), created on first use. */
   private webhookFor(channel: SendableChannels): Promise<Webhook<WebhookType.Incoming> | null> {
     if (!this.useWebhooks) return Promise.resolve(null);

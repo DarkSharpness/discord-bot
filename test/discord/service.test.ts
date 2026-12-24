@@ -194,6 +194,56 @@ describe('what an agent does', { concurrency: 4 }, () => {
     assert.match(card.replies[0]!, /\*\*2 steps · Summary\*\*[\s\S]*Bash/);
   });
 
+  test('a silent agent: the line says what it is at, once, and is gone or final when something comes', async (d, dir) => {
+    const { room, agent } = await d.agent('one');
+    const process = d.processOf(agent);
+    const later = (seconds: number) => d.service.lookAtSilence(Date.now() + seconds * 1000);
+    const since = '<t:\\d+:R>$';
+    process.emit({ type: 'turn-start', turn: 't' });
+    await until(() => agent.status === 'working' && !agent.record.outbox.length, 'the turn');
+    later(10);
+    later(25);
+    const line = await shows(room, new RegExp(`-# 💭 thinking, since ${since}`));
+    later(60);
+    process.emit({ type: 'tool', step: { summary: 'Bash · make', detail: 'make' }, id: 'a' });
+    await until(() => line.content.endsWith('-# 🔧 Bash `make`'), 'the tool in its place');
+    later(25);
+    await until(() => new RegExp(`-# 🔧 Bash \`make\` · ⏱️ running, since ${since}`).test(line.content), 'the command');
+    process.emit({ type: 'tool', step: { summary: 'Read · a.ts' }, id: 'b' });
+    process.emit({ type: 'tool-ended', id: 'b' });
+    await until(() => line.content.endsWith('a.ts` · 2 steps'), 'the next step');
+    later(25);
+    await until(() => /· 2 steps · ⏱️ Bash `make` is running, since/.test(line.content), 'what still runs');
+    process.emit({ type: 'tool-ended', id: 'a' });
+    await until(() => line.content.endsWith('2 steps'), 'the end');
+    later(25);
+    await until(() => /2 steps · 💭 thinking/.test(line.content), 'thinking');
+    process.emit({ type: 'text', text: 'said' });
+    await shows(room, /said$/);
+    assert.match(line.content, /1 command, read 1 file$/);
+
+    // With nothing else to say, the line goes away; for a subagent it does not claim to think.
+    process.emit({ type: 'subagent', id: 's', label: 'explorer', state: 'started' });
+    await shows(room, /explorer\*\* started/);
+    await until(() => !agent.record.outbox.length, 'the subagent');
+    later(25);
+    await shows(room, /-# ⏱️ subagent \*\*explorer\*\* is at work, since/);
+    process.emit({ type: 'request', request: { id: 'r', type: 'question', questions: [{ id: 'q', text: 'Which?', options: [{ id: 'x', label: 'x' }], multiple: false, freeText: false }] } });
+    await shows(room, /Which\?/);
+    assert.equal(room.find(/is at work/), undefined);
+    later(25);
+    process.emit({ type: 'request-closed', id: 'r', by: 'terminal' });
+    process.emit({ type: 'subagent', id: 's', label: 'explorer', state: 'ended' });
+    await shows(room, /explorer\*\* done/);
+    await until(() => !agent.record.outbox.length, 'the answer');
+    later(25);
+    await shows(room, /💭 thinking/);
+
+    // After a relay restart it would count on for ever.
+    await d.restarted(dir);
+    await until(() => !room.find(/💭/), 'the old line to go');
+  });
+
   test('a message to another agent is shown once, whether its step comes before or after it', async (d) => {
     const [{ room, agent }] = [await d.agent('one'), await d.agent('two')];
     const process = d.processOf(agent);

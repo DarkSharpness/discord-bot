@@ -26,7 +26,7 @@ export interface Run {
 
 /** Something to show, in order. It leaves the outbox only after it was shown. */
 export type Display =
-  | Extract<Event, { type: 'text' | 'tool' | 'subagent' | 'compacting' | 'compacted' | 'warning' | 'still-running' | 'terminal-input' | 'detached' | 'exited' | 'turn-start' | 'turn-end' | 'request' | 'request-closed' }>
+  | Extract<Event, { type: 'text' | 'tool' | 'tool-ended' | 'subagent' | 'compacting' | 'compacted' | 'warning' | 'still-running' | 'terminal-input' | 'detached' | 'exited' | 'turn-start' | 'turn-end' | 'request' | 'request-closed' }>
   | { type: 'input'; id: InputId; origin: Origin; state: InputState }
   /** It sent a message to another agent. */
   | { type: 'sent'; to: string; text: string; summary?: string; receiver?: AgentId; input?: InputId }

@@ -82,7 +82,7 @@ export class ClaudeSession extends JournalSession {
       case 'subagent':
         return { type: 'subagent', id: r.id, label: r.label, state: r.state, ...(r.state === 'ended' && { steps: await this.stepsOf(r.id) }) };
       // The mod and the hooks report these as the relay wants them.
-      case 'input-read': case 'input-recalled': case 'input-rejected': case 'turn-start': case 'turn-end': case 'text': case 'request': case 'request-closed':
+      case 'input-read': case 'input-recalled': case 'input-rejected': case 'tool-ended': case 'turn-start': case 'turn-end': case 'text': case 'request': case 'request-closed':
       case 'compacting': case 'compacted': case 'warning': case 'still-running': case 'detached': case 'exited':
         return r as Event;
       default:

@@ -12,6 +12,8 @@ import type { Post } from './poster.ts';
 import { button, PRIVATE, rows, type Row } from './ui.ts';
 
 const EDIT_MS = 1200;
+/** After this time without news, the line says what the agent is waiting for. */
+const QUIET_MS = 20_000;
 const FULL_CHARS = 1900;
 
 /** A step has the beginning of a long message. */
@@ -48,11 +50,21 @@ export class StepFile {
   }
 }
 
+/** A line that says for how long nothing has come. It would be wrong once the relay has stopped. */
+export interface QuietLine {
+  message: string;
+  /** What it said before; empty: nothing. */
+  content: string;
+}
+
 export interface ActivityOptions {
   dir: string;
   mode(): Config['showTools'];
   post(post: Post): Promise<string>;
   edit(message: string, post: Post): Promise<void>;
+  remove(message: string): Promise<void>;
+  /** Keep this for the next relay process. */
+  remember(line: QuietLine | undefined): Promise<void>;
   log(message: string): void;
 }
 
@@ -65,10 +77,72 @@ export class Activity {
   private showing: Promise<void> = Promise.resolve();
   /** Messages that were shown before the step that sent them has come. */
   private readonly omitted = new Set<string>();
+  /** Tool calls that have not ended, by id or, if they have none, by their number. */
+  private readonly running = new Map<string, Step>();
+  private calls = 0;
+  /** The CLI's own subagents that are at work, by id. */
+  private readonly subagents = new Map<string, string>();
+  /** When the agent last gave a sign of life; undefined while it is not working. */
+  private heardAt: number | undefined;
+  /** When something was last posted below the line. */
+  private closedAt = 0;
+  private quiet = false;
+  private remembered = false;
 
   constructor(options: ActivityOptions) {
     this.o = options;
   }
+
+  /** Put right what an earlier relay process has left. */
+  async tidy({ message, content }: QuietLine): Promise<void> {
+    await (content ? this.o.edit(message, { content }) : this.o.remove(message)).catch((error: Error) => this.o.log(`old line not changed: ${error.message}`));
+    await this.o.remember(undefined);
+  }
+
+  // ---- silence -------------------------------------------------------------------
+
+  started(step: Step, id = `#${++this.calls}`): void {
+    this.running.set(id, step);
+  }
+
+  ended(id?: string): void {
+    if (id === undefined) this.running.clear();
+    else this.running.delete(id);
+  }
+
+  subagent(id: string, label: string, working: boolean): void {
+    if (working) this.subagents.set(id, label);
+    else this.subagents.delete(id);
+  }
+
+  /** Something came from the agent, which is working or not. */
+  heard(working: boolean): void {
+    this.heardAt = working ? Date.now() : undefined;
+    if (!this.quiet) return;
+    this.quiet = false;
+    this.timer ??= setTimeout(() => void this.show(false), EDIT_MS);
+  }
+
+  /** Called now and then: say what the agent is at if nothing has come for a while. */
+  look(now: number): void {
+    if (this.quiet || this.heardAt === undefined || now - Math.max(this.heardAt, this.closedAt) < QUIET_MS || this.o.mode() === 'off') return;
+    this.quiet = true;
+    this.file ??= new StepFile(this.o.dir);
+    void this.show(false);
+  }
+
+  /** Discord counts the time up by itself, so one edit is enough however long it takes. */
+  private whatItIsAt(latest: Step | undefined): string {
+    const running = [...this.running.values()];
+    const [subagent] = this.subagents.values();
+    const what = !running.length ? (subagent ? `⏱️ subagent **${subagent}** is at work` : '💭 thinking')
+      : running.length > 1 ? `⏱️ waiting for ${running.length} tool calls`
+      : running[0] === latest ? '⏱️ running' : `⏱️ ${stepLabel(running[0]!)} is running`;
+    // The time is that of the last news, which is when this began.
+    return `${what}, since <t:${Math.floor(this.heardAt! / 1000)}:R>`;
+  }
+
+  // ---- steps ---------------------------------------------------------------------
 
   async add(step: Step): Promise<void> {
     const mode = this.o.mode();
@@ -92,12 +166,15 @@ export class Activity {
   /** The turn is over: what has not come by now does not come any more. */
   async endTurn(): Promise<void> {
     await this.close();
+    this.running.clear();
     this.omitted.clear();
   }
 
   /** Whatever is shown next comes below; later steps start a new message. */
   async close(): Promise<void> {
-    if (!this.file?.steps.length) return this.showing;
+    this.closedAt = Date.now();
+    this.quiet = false;
+    if (!this.file) return this.showing;
     await this.show(true);
   }
 
@@ -108,7 +185,8 @@ export class Activity {
   private show(done: boolean): Promise<void> {
     clearTimeout(this.timer);
     this.timer = undefined;
-    const file = this.file!;
+    const { file } = this;
+    if (!file) return this.showing;
     if (done) this.file = undefined;
     // This is decoration: a failure must not hold up the replies.
     this.showing = this.showing.then(() => this.draw(file, done)).catch((error: Error) => this.o.log(`tool calls not shown: ${error.message}`));
@@ -117,14 +195,29 @@ export class Activity {
 
   private async draw(file: StepFile, done: boolean): Promise<void> {
     const full = this.o.mode() === 'full';
-    const content = (full ? this.lines(file.steps) : activityLine(file.steps, done)).slice(0, 2000);
+    const steps = (full ? this.lines(file.steps) : activityLine(file.steps, done)).slice(0, FULL_CHARS);
+    const quiet = !done && this.quiet && this.heardAt !== undefined ? this.whatItIsAt(file.steps.at(-1)) : '';
+    if (!steps && !quiet) {
+      // It said only that the agent was thinking.
+      if (this.message) await this.o.remove(this.message);
+      [this.message, this.shown] = [undefined, ''];
+      return this.remember(undefined);
+    }
+    const content = !quiet ? steps : steps ? `${steps}${full ? '\n-# ' : ' · '}${quiet}` : `-# ${quiet}`;
     const post = { content, components: full ? [] : file.button };
     if (content !== this.shown) {
       if (this.message) await this.o.edit(this.message, post);
       else this.message = await this.o.post(post);
       this.shown = content;
+      await this.remember(quiet ? { message: this.message, content: steps } : undefined);
     }
     if (done) [this.message, this.shown] = [undefined, ''];
+  }
+
+  private async remember(line: QuietLine | undefined): Promise<void> {
+    if (!line && !this.remembered) return;
+    this.remembered = !!line;
+    await this.o.remember(line);
   }
 }
 

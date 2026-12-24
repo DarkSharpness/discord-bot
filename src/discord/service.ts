@@ -37,6 +37,8 @@ import { discreet, PRIVATE } from './ui.ts';
 const TOOL_SERVER = join(import.meta.dirname, '../tools/server.ts');
 const DIRECTORY_MS = 10_000;
 const REMINDER_MS = 30_000;
+/** How often to look for agents that have been silent. */
+const SILENCE_MS = 5000;
 const MAX_ATTACHMENT_BYTES = 25 << 20;
 
 export interface ServiceOptions {
@@ -57,6 +59,7 @@ export class Service {
   private supervisor: Supervisor | undefined;
   private directoryTimer: NodeJS.Timeout | undefined;
   private reminderTimer: NodeJS.Timeout | undefined;
+  private silenceTimer: NodeJS.Timeout | undefined;
   /** What the directory files say now. */
   private readonly directories = new Map<string, string>();
 
@@ -133,6 +136,13 @@ export class Service {
     this.supervisor = new Supervisor(fleet, () => this.host.limits(), this.o.log);
     this.directoryTimer = setInterval(() => this.writeDirectories(), DIRECTORY_MS).unref();
     this.reminderTimer = setInterval(() => void this.remind(Date.now()), REMINDER_MS).unref();
+    for (const thread of this.c.threads.all) void thread.tidy();
+    this.silenceTimer = setInterval(() => this.lookAtSilence(Date.now()), SILENCE_MS).unref();
+  }
+
+  /** Say what agents are at that have been silent for long. */
+  lookAtSilence(now: number): void {
+    for (const thread of this.c.threads.all) thread.lookAtSilence(now);
   }
 
   /** Remind people of what agents have been waiting for since long before `now`. */
@@ -145,6 +155,7 @@ export class Service {
   stop(): void {
     clearInterval(this.directoryTimer);
     clearInterval(this.reminderTimer);
+    clearInterval(this.silenceTimer);
     this.supervisor?.stop();
     this.calls.stop();
     this.c.fleet.detach();
