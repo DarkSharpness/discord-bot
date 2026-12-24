@@ -106,12 +106,14 @@ describe('moving a throwaway agent of the old code', { concurrency: 2 }, () => {
         await shows(room, /^\*\*veteran\*\*\n\W*noted/i);
         await until(() => old.state === 'idle', 'the old agent to be idle', PATIENCE);
         const session = old.record.agent.sessionId;
+        config.rewrite = true; // only now: /new would have started a new agent
         assert.match(await use(room, 'move', { confirm: true }), /Moved veteran/);
         const { agent } = relay['rewritten'].threads.in(room.id)!;
         await relay['rewritten'].onMessage(room.from('owner', '<@bot> What is the code word? Reply with only that word.'));
         await shows(room, /PINEAPPLE/);
         assert.equal(agent.record.session, session);
-        // And back.
+        // And back, which works with the setting off, too.
+        config.rewrite = false;
         await until(() => agent.status === 'idle', 'the end of the turn', PATIENCE);
         assert.match(await use(room, 'move', { confirm: true }), /Moved veteran back/);
         const back = relay.rooms.get(room.id)!;
