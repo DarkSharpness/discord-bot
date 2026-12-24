@@ -12,7 +12,7 @@ import { formatTokens } from '../format/context.ts';
 import { renderReply } from '../format/render.ts';
 import { roundId, subagentDuration, subagentLabel, subagentReport, type RunOutput, type Subagent, type SubagentManager } from '../subagents.ts';
 import { AGENT_MESSAGE_PREFIX, agentMessage, relayInstructions } from '../instructions.ts';
-import { localSessions, targetName } from '../claude-registry.ts';
+import { localSessions, targetName } from '../backends/claude/registry.ts';
 import { SUBAGENT_ID, type ControlEntry, type ControlReply, type OutboxEntry } from '../mcp/server.ts';
 import type { Checkpoint, InboxMessage, RoomRecord, Store, TrackedMessage, Watch } from '../store.ts';
 import { withinRoots } from './files.ts';

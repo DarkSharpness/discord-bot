@@ -26,6 +26,7 @@ export interface Harness {
   type?(agent: Agent, text: string): Promise<void>;
   /** Directory the CLI works in; the test's own if absent. */
   cwd?: string;
+  model?: string;
   close(): Promise<void>;
 }
 
@@ -47,7 +48,7 @@ export function contract(name: string, open: () => Promise<Harness>, { patience 
       const h = await open();
       const relays: Relay[] = [];
       try {
-        const r = await relay(h.backend, tmp.dir, { cwd: h.cwd });
+        const r = await relay(h.backend, tmp.dir, { cwd: h.cwd, record: { model: h.model } });
         const restarted = r.restarted.bind(r);
         r.restarted = async () => {
           const next = await restarted();

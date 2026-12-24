@@ -1,27 +1,21 @@
 // The Codex backend against a stand-in for the `codex` binary.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { CodexBackend } from '../../src/backends/codex/codex.ts';
 import { Tmux } from '../../src/host/tmux.ts';
 import { person, relay, temporary, until, type Relay } from '../support/agent.ts';
+import { standIn } from '../support/binary.ts';
 import { killCli } from '../support/crash.ts';
 import { contract, type Harness } from './contract.ts';
 
 let count = 0;
 
-async function open(): Promise<Harness & { tmux: Tmux }> {
+async function open(): Promise<Harness> {
   const socket = `relay-codex-${process.pid}-${count++}`;
   const tmux = new Tmux({ socket });
-  const state = mkdtempSync(join(tmpdir(), 'relay-codex-'));
-  const command = join(state, 'codex');
-  writeFileSync(command, `#!/bin/sh\nexec '${process.execPath}' '${resolve(import.meta.dirname, '../support/codex.ts')}' '${state}' "$@"\n`);
-  chmodSync(command, 0o700);
+  const { command, remove } = standIn('codex');
   return {
-    tmux,
     backend: new CodexBackend(tmux, { command, args: [] }),
     say: { reply: (word) => `reply ${word}`, work: (ms, word) => `sleep ${ms} ${word}`, ask: () => 'ask' },
     crash: killCli,
@@ -32,7 +26,7 @@ async function open(): Promise<Harness & { tmux: Tmux }> {
     },
     close: async () => {
       execFileSync('sh', ['-c', `tmux -L ${socket} kill-server 2>/dev/null || true`]);
-      rmSync(state, { recursive: true, force: true, maxRetries: 5 });
+      remove();
     },
   };
 }

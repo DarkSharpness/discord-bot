@@ -15,7 +15,7 @@ import { ClaudeSession } from './session.ts';
 const TESTED = ['2.1.358'];
 const MOD = fileURLToPath(new URL('./mod', import.meta.url));
 const HOOKS = fileURLToPath(new URL('./hooks.ts', import.meta.url));
-const GUARD = fileURLToPath(new URL('../../hooks/guard.ts', import.meta.url));
+const GUARD = fileURLToPath(new URL('./guard.ts', import.meta.url));
 /** Hooks that wait for a person may wait this long, in seconds. */
 const DAY = 24 * 60 * 60;
 

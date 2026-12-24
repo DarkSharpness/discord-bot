@@ -32,7 +32,7 @@ import type { ControlEntry, DirectoryEntry, OutboxEntry } from '../mcp/server.ts
 import { subagentDuration, SubagentManager } from '../subagents.ts';
 import { formatReadableMessages, parseMcpSelection } from '../mcp/reader.ts';
 import { agentMessage } from '../instructions.ts';
-import { localSessions } from '../claude-registry.ts';
+import { localSessions } from '../backends/claude/registry.ts';
 import { hasAgySession, localAgySessions } from '../agy-registry.ts';
 import { findMenu } from '../screen.ts';
 import { Store, type RoomAvatar } from '../store.ts';

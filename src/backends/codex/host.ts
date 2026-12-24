@@ -10,7 +10,8 @@ import { keep } from '../../host/keeper.ts';
 import { reporter, serve, type HostedCli, type Report } from '../hosted.ts';
 import type { Json } from '../journal-session.ts';
 import { contextReport, replyFrom, requestFrom, stepFrom, subagentLabel, textOf } from './protocol.ts';
-import { connect, type Rpc } from './rpc.ts';
+import type { Rpc } from '../rpc.ts';
+import { connect } from './server.ts';
 
 /** Relative to the run directory: the whole path would be too long for a socket. */
 export const SOCKET = 'app.sock';

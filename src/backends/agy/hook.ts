@@ -1,0 +1,33 @@
+// Runs for the hooks of every Agy process on this machine that the relay started
+// (see registerHooks). It reports the subagents, which ACP does not show, and
+// keeps Agy's native messages among the agents of one server.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { text } from 'node:stream/consumers';
+import { append, read } from '../../host/journal.ts';
+import { eventsFile } from '../../host/keeper.ts';
+import type { Json } from '../journal-session.ts';
+import { decideAgy } from './guard.ts';
+
+const dir = process.env.RELAY_RUN_DIR!;
+const events = eventsFile(dir);
+
+async function guard(event: Json): Promise<string | null> {
+  try {
+    const { directory } = JSON.parse(readFileSync(join(dir, 'host.json'), 'utf8')) as Json;
+    const own = (await read(events)).entries.flatMap(({ record }) => (record.type === 'subagent' ? [String(record.id)] : []));
+    return decideAgy(event, JSON.parse(readFileSync(directory, 'utf8')), new Set(own));
+  } catch (error) {
+    return `The relay could not check this message (${(error as Error).message}); it was not sent.`;
+  }
+}
+
+const event = JSON.parse(await text(process.stdin)) as Json;
+const { hookEventName: name, conversationId: id, rootConversationId: root } = event;
+if (name === 'PreToolUse') {
+  const reason = await guard(event);
+  if (reason) process.stdout.write(JSON.stringify({ decision: 'deny', reason }));
+} else if (root && id !== root) {
+  if (name === 'SessionStart') append(events, { type: 'subagent', id, label: 'subagent', state: 'started' });
+  if (name === 'Stop' && event.fullyIdle !== false) append(events, { type: 'subagent', id, label: 'subagent', state: 'ended' });
+}

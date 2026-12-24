@@ -2,15 +2,16 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Backend, Caps, Event, LaunchSpec, Lookup, McpServer, Model, Profile, RunRef, Session, SessionId, SessionRef } from '../../core/backend.ts';
+import type { Backend, Caps, LaunchSpec, Lookup, McpServer, Model, Profile, RunRef, Session, SessionId, SessionRef } from '../../core/backend.ts';
 import type { InputId } from '../../core/input.ts';
 import { locked } from '../../host/lock.ts';
 import { untestedVersion } from '../../host/process.ts';
 import { startRun } from '../../host/run.ts';
 import type { Tmux } from '../../host/tmux.ts';
-import { JournalSession, type Json } from '../journal-session.ts';
+import { HostedSession } from '../hosted-session.ts';
+import type { Json } from '../journal-session.ts';
 import { SOCKET, type HostConfig } from './host.ts';
-import { withServer } from './rpc.ts';
+import { withServer } from './server.ts';
 
 const TESTED = ['0.180.0'];
 const HOST = fileURLToPath(new URL('./host.ts', import.meta.url));
@@ -19,19 +20,12 @@ const ASK_MS = 10 * 60_000;
 
 const SANDBOX: Record<Profile, string> = { plan: 'read-only', trusted: 'danger-full-access' };
 
-/** Records that are only for the link itself. */
-const INTERNAL = new Set(['started', 'taken', 'context', 'failed']);
-
-class CodexSession extends JournalSession {
+class CodexSession extends HostedSession {
   private readonly binary: string;
 
   constructor(tmux: Tmux, run: RunRef, binary: string) {
     super(tmux, run);
     this.binary = binary;
-  }
-
-  protected translator() {
-    return (record: Json) => (INTERNAL.has(record.type) ? undefined : (record as Event));
   }
 
   protected async lookupInHistory(input: InputId): Promise<Lookup> {

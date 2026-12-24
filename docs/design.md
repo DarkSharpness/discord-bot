@@ -243,7 +243,7 @@ Not every menu is a request. What can be answered where:
 |---|---|---|---|
 | Question from the agent (1/2/3, free text) | both [T] | an ordinary message; in Plan mode both [T] | Discord [T] |
 | Permission prompt | both [T] | both [T] | Discord [T] |
-| Plan approval | both [T] | does not exist; reply in words | [?] |
+| Plan approval | both [T] | does not exist; reply in words | reply in words [T] |
 | The CLI's own menus: login, folder trust, usage limit, `/model` | terminal or `/keys` | terminal or `/keys` | terminal |
 
 The last row never reaches the relay as a request. The relay must still not leave a person guessing:
@@ -339,11 +339,22 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
 
 ### 8.3 Agy
 
-- The host runs `agy acp --process-per-session` and uses the same two journal files as Claude, so a
-  relay restart does not touch it.
+- The keeper is also the host, as for Codex: it runs `agy acp --process-per-session` and uses the same two
+  journal files, so a relay restart does not touch it.
+- **The end of a turn.** Agy answers a prompt when the whole turn is over, and it keeps the turn open for
+  background commands and subagents. [T] Only a daemon outlives it; what the agent says when a daemon wakes it
+  up is posted, too.
 - It advertises form elicitation, which turns `ask_question` into a request that can be answered. [T]
-- Hooks also fire under ACP [T] and may report when background work is really finished. [?]
-- Subagents are reported only when launched, not while they run. The thread says so.
+- **Plans.** There is no request to approve a plan. Agy writes it to a file and asks for a reply in words; the
+  relay posts the text of that file. [T]
+- Model, effort and mode are set after every start. The relay's instructions are accepted for existing sessions
+  as well. [T]
+- **Hooks** also fire under ACP. [T] They report the start and end of subagents, which ACP does not, and they
+  guard Agy's native `send_message`. Agy reads hooks only from the workspace or from a file that all its sessions
+  share, so the relay adds an entry of its own to `~/.gemini/config/hooks.json`, as the old relay does. It ends
+  at once in sessions that the relay did not start. What a subagent does in between is not shown.
+- `/context` shows the tokens in use and the size of the window. The automatic compaction limit is no longer
+  shown: only the TUI's screen has it.
 
 ## 9. MCP tools
 
@@ -437,10 +448,10 @@ permission profiles, and the guards on native cross-agent messages.
 | 4 | ~~Claude: does the mod load with other plugins and in untrusted directories?~~ Yes; one run each. [T] | |
 | 5 | ~~Codex: is a half-typed draft left alone when a Discord message arrives?~~ Yes. [T] | |
 | 6 | ~~Codex: what do questions need outside Plan mode?~~ They do not block there (8.2). [T] | |
-| 7 | Agy: do hooks show that background work has ended? | `background` stays unknown |
-| 8 | Agy: can plan approval be answered from Discord like a question? ~~Claude~~: yes [T]; ~~Codex~~: there is none (8.2) | terminal, or a reply in words |
+| 7 | ~~Agy: do hooks show that background work has ended?~~ Not needed: the turn stays open for it (8.3). [T] | |
+| 8 | ~~Can plan approval be answered from Discord like a question?~~ Claude: yes. Codex has none, Agy asks for a reply in words. [T] | |
 | 9 | ~~Claude: does the mod report that the CLI waits at a menu of its own?~~ Yes, `session.state` says what it waits for. [T] | |
-| 10 | Agy: does a session created by the old relay resume under the new backend with its full history? ~~Claude, Codex~~: a session made by the plain CLI does [T] | that agent stays on the old code, or starts anew with a summary |
+| 10 | ~~All: does a session created by the old relay resume under the new backend with its full history?~~ A session made by the plain CLI does, for all three. [T] Sessions of the old relay are such sessions; the first real one should still be tried on a copy | that agent stays on the old code, or starts anew with a summary |
 | 11 | ~~All: is the lock released and not inherited by commands the agent started?~~ Yes, with the keeper of section 7. [T] | |
 
 ## 13. Decisions for review
