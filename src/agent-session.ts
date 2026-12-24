@@ -3,8 +3,8 @@ import { access, constants, mkdir, rename, stat, writeFile } from 'node:fs/promi
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AgentAdapter } from './agents/index.ts';
-import type { HookSignal, TranscriptItem } from './agents/types.ts';
-import type { AgentLaunchConfig } from './config.ts';
+import type { HookSignal, McpServer, TranscriptItem } from './agents/types.ts';
+import type { AgentLaunchConfig, OptionalMcpConfig } from './config.ts';
 import type { Step } from './format/activity.ts';
 import { fileSize, readJsonl, reverseLines } from './jsonl.ts';
 import { findMenu, findMenuCursor, menuSignature, type MenuOption } from './screen.ts';
@@ -70,6 +70,8 @@ export interface SessionContext {
   dataDir: string;
   terminal: { width: number; height: number };
   launch: AgentLaunchConfig;
+  /** Optional MCP server registry from config.json. */
+  mcps?: Record<string, OptionalMcpConfig>;
   instructions: string;
   /** The server's agent directory, read by the MCP server's list_agents. */
   directoryFile: string;
@@ -99,9 +101,54 @@ export const hasTerminalControls = (text: string) => /[\x00-\x08\x0b\x0c\x0e-\x1
 
 const HOOK_SCRIPT = fileURLToPath(new URL('./hooks/hook.ts', import.meta.url));
 const MCP_SCRIPT = fileURLToPath(new URL('./mcp/server.ts', import.meta.url));
+const READER_SCRIPT = fileURLToPath(new URL('./mcp/reader.ts', import.meta.url));
 const GUARD_SCRIPT = fileURLToPath(new URL('./hooks/guard.ts', import.meta.url));
 /** Relay tools that never prompt. Not spawn_subagent: it may use tools the caller would have to ask for. */
 export const MCP_TOOLS = ['list_agents', 'send_message', 'spawn_agent', 'stop_agent', 'watch_agent'];
+export const READER_TOOLS = ['list_readable_sessions', 'read_session'];
+
+/** Resolve per-session optional MCP names against the config registry. */
+export function buildExtraMcps(
+  selected: readonly string[] | undefined,
+  registry: Record<string, OptionalMcpConfig> | undefined,
+  ipcEnv: Record<string, string>,
+  log?: (message: string) => void,
+): McpServer[] {
+  if (!selected?.length || !registry) return [];
+  const out: McpServer[] = [];
+  for (const name of selected) {
+    const cfg = registry[name];
+    if (!cfg) {
+      log?.(`Optional MCP "${name}" is not configured; skipping.`);
+      continue;
+    }
+    if (cfg.builtin === 'discord-reader') {
+      out.push({
+        name,
+        command: process.execPath,
+        args: [READER_SCRIPT],
+        env: { ...ipcEnv, RELAY_READER_ENABLED: '1' },
+        tools: READER_TOOLS,
+        autoApprove: cfg.autoApprove ?? true,
+        envGate: 'RELAY_READER_ENABLED',
+        selfGated: true,
+      });
+    } else if (cfg.command) {
+      const gate = `RELAY_MCP_${name.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
+      out.push({
+        name,
+        command: cfg.command,
+        args: cfg.args ?? [],
+        env: { ...(cfg.env ?? {}), [gate]: '1' },
+        tools: [],
+        autoApprove: Boolean(cfg.autoApprove),
+        envGate: gate,
+        selfGated: false,
+      });
+    }
+  }
+  return out;
+}
 const POLL_MS = 700;
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 export const normalize = (s: string) => s.replace(/\s+/g, ' ').trim();
@@ -301,6 +348,12 @@ export class AgentSession {
         env: { RELAY_DIRECTORY: this.ctx.directoryFile, RELAY_OUTBOX: this.outboxFile, RELAY_REPLIES: this.repliesDir, RELAY_AGENT_ID: r.id },
         tools: MCP_TOOLS,
       },
+      extraMcps: buildExtraMcps(
+        r.mcps,
+        this.ctx.mcps,
+        { RELAY_OUTBOX: this.outboxFile, RELAY_REPLIES: this.repliesDir, RELAY_AGENT_ID: r.id },
+        this.ctx.log,
+      ),
     });
     for (const file of spec.files ?? []) await writeFile(file.path, file.content, { mode: 0o600 });
 
@@ -337,6 +390,9 @@ export class AgentSession {
     Object.assign(r, {
       status: 'running',
       inputBlocked: false,
+      inputBlockedReason: undefined,
+      initialTask: undefined,
+      startupTimeoutAlertedAt: undefined,
       launchedAt: Date.now(),
       resumed: Boolean(target),
       sessionId,
@@ -582,7 +638,7 @@ export class AgentSession {
         await this.reportAttention(`@${this.record.handle} needs an answer before it can start`);
         return 'menu';
       }
-      if (screen.trim() && screen === previous) {
+      if (screen.trim() && screen === previous && (!this.adapter.isReady || this.adapter.isReady(screen))) {
         this.progress.awaitingAnswer = false;
         this.reportedMenu = null;
         return 'ready';

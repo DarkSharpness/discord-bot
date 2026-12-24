@@ -237,6 +237,9 @@ test('startup menu holds the initial task, peer input and human followup in orde
   assert.deepEqual(sent, []);
   session.waitUntilReady = async () => 'ready';
   await room.afterStart();
+  assert.deepEqual(sent, ['first']);
+  session['sink'].inputState('first', 'started');
+  await room.drain();
   assert.equal(sent[0], 'first');
   assert.match(sent[1]!, /second/);
   assert.equal(sent[2], 'third');
@@ -318,6 +321,9 @@ test('startup rechecks access for queued human messages before typing', async t 
   session.waitUntilReady = async () => 'ready';
   await room.afterStart();
   assert.deepEqual(sent, ['initial']);
+  session['sink'].inputState('initial', 'started');
+  await room.drain();
+  assert.deepEqual(sent, ['initial']);
   assert.match(notices[0]!, /permission denied/);
   assert.equal(room.lastSpeaker, 'creator');
 });
@@ -347,6 +353,9 @@ test('startup interrupted before typing resumes from the saved queue in order', 
   restored.session.send = session.send;
   restored.session.waitUntilReady = async () => 'ready';
   await restored.afterStart();
+  assert.deepEqual(sent, ['first']);
+  restored.session['sink'].inputState('first', 'started');
+  await restored.drain();
   assert.deepEqual(sent, ['first', 'next']);
   assert.deepEqual(saved.agent.inbox, []);
 });

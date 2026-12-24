@@ -25,6 +25,12 @@
       "avatarURL": "https://unpkg.com/@lobehub/icons-static-png@latest/dark/antigravity-color.png"
     }
   },
+  "mcps": {
+    "discord-reader": {
+      "builtin": "discord-reader",
+      "description": "Read same-server public Discord agent sessions (messages + session_id/transcript)"
+    }
+  },
   "showTools": "compact",
   "agentIdentities": true,
   "maxAgentTurns": 100,

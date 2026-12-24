@@ -40,13 +40,15 @@ export interface OutboxEntry {
   at: number;
 }
 
-/** spawn_agent / stop_agent: the relay acts, then answers in RELAY_REPLIES/<id>.json. */
+/** Control requests answered by the relay in RELAY_REPLIES/<id>.json. */
 export type ControlEntry =
   | { type: 'spawn'; id: string; name: string; dir: string; task: string; agent?: string; model?: string; at: number }
   | { type: 'stop'; id: string; target?: string; at: number }
   | { type: 'watch'; id: string; target: string; idleMinutes?: number; maxMinutes?: number; at: number }
   | { type: 'spawn-subagent'; id: string; agent: string; task: string; model?: string; effort?: string; dir?: string; at: number }
-  | { type: 'message-subagent'; id: string; target: string; message: string; at: number };
+  | { type: 'message-subagent'; id: string; target: string; message: string; at: number }
+  | { type: 'list-readable'; id: string; at: number }
+  | { type: 'read-session'; id: string; target: string; limit?: number; before?: string; at: number };
 
 export interface ControlReply {
   ok: boolean;

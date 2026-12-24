@@ -66,6 +66,8 @@ export interface LaunchRequest {
   instructions: string;
   /** The relay's MCP server (list_agents, send_message), to register with the agent. */
   mcp: McpServer;
+  /** Optional per-session MCP servers selected via /new mcps (or inherited on /fork). */
+  extraMcps?: McpServer[];
 }
 
 export interface McpServer {
@@ -75,6 +77,12 @@ export interface McpServer {
   env: Record<string, string>;
   /** Tool names, for agents that need them pre-approved. */
   tools: string[];
+  /** Whether to pre-approve tools for this server (defaults to true when `tools` is non-empty). */
+  autoApprove?: boolean;
+  /** For global-config CLIs (agy): env var that enables this server in a session (if unset, exposes no tools). */
+  envGate?: string;
+  /** True when the MCP script itself checks `envGate` (no external stdio proxy needed). */
+  selfGated?: boolean;
 }
 
 export interface LaunchSpec {
@@ -118,6 +126,12 @@ export interface AgentAdapter {
   detectModel?(record: unknown): string | undefined;
   /** Parse a subagent transcript record (defaults to `parseTranscript` when omitted). */
   parseSubagentTranscript?(record: unknown): TranscriptItem[];
+  /**
+   * Whether a captured TUI screen shows that the CLI has finished connecting
+   * and is actually ready to accept pasted input (prevents false-ready matches
+   * on static loading banners).
+   */
+  isReady?(screen: string): boolean;
   /** Find the transcript when no hook announced it. */
   discover?(record: AgentRecord, claimed: ReadonlySet<string>): Promise<{ sessionId: string; transcript: string } | null>;
   /** Discover subagent transcripts belonging to this agent (for CLIs without subagent hooks or older sessions). */

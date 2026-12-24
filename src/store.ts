@@ -18,6 +18,10 @@ export interface InboxMessage {
   userId?: string;
   command?: boolean;
   attempting?: boolean;
+  /** Links an attempting inbox head to its TrackedMessage.id so restore() recognizes confirmed reads. */
+  trackedId?: string;
+  /** Metadata for startup alerts in a parent's inbox so stale alerts are cancelled before delivery. */
+  startupAlert?: { childAgentId: string; launchedAt: number; initialId?: string; kind?: 'unconfirmed' | 'timeout' };
 }
 
 export interface DeliveryReceipt {
@@ -66,6 +70,15 @@ export interface Watch {
   since: number;
 }
 
+/** Durable lifecycle of a room's initial startup task (prevents follow-up overtaking and silent drops). */
+export interface InitialTaskState {
+  id: string;
+  launchedAt: number;
+  sentAt: number;
+  state: 'pending' | 'confirmed' | 'uncertain';
+  alerted?: boolean;
+}
+
 /** Persistent record of one agent process living in a tmux session. */
 export interface AgentRecord {
   id: string;
@@ -78,6 +91,8 @@ export interface AgentRecord {
   /** Runtime model reported by the CLI when `model` was not explicitly set (display-only). */
   detectedModel?: string;
   mode?: string;
+  /** Optional MCP servers enabled for this session (persisted across /restart, inherited on /fork). */
+  mcps?: string[];
   launchedAt: number;
   status: 'running' | 'exited';
   /** Native session id, once known. */
@@ -92,6 +107,14 @@ export interface AgentRecord {
   inbox: InboxMessage[];
   starting?: boolean;
   inputBlocked?: boolean;
+  /** Why input was blocked: 'initial-timeout' can auto-unblock on delayed confirmation of that exact task; 'paste' requires /restart. */
+  inputBlockedReason?: 'paste' | 'initial-timeout';
+  /** Durable confirmation state for the initial startup task of the current process launch. */
+  initialTask?: InitialTaskState;
+  /** `launchedAt` timestamp for which a 30s startup-timeout alert was already persisted. */
+  startupTimeoutAlertedAt?: number;
+  /** Held after /restart or rejected initial task: queued messages wait until a human explicitly sends input. */
+  awaitingManualRecovery?: boolean;
   /** A durable receipt before a side effect, without message bodies. */
   pendingDeliveries?: DeliveryReceipt[];
   /** Recent MCP operations reserved before delivery, retained across restarts. */
@@ -169,6 +192,8 @@ export interface TrackedMessage {
   sentAt?: number;
   /** Synthetic initial prompts don't have a Discord message to react to. */
   silent?: boolean;
+  /** Initial startup task (/new prompt, /fork prompt, or spawn_agent task). */
+  initial?: boolean;
   agent?: boolean;
   uncertain?: boolean;
   submitting?: boolean;

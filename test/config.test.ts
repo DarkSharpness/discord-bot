@@ -24,11 +24,12 @@ test('config.default.json covers every setting and holds nothing private', async
 
 test('an installation overrides the defaults key by key', async (t) => {
   const defaults = await loadDefaults();
-  const config = await load(t, { allowedUsers: [1], maxAgentTurns: 7, agents: { claude: { model: 'opus' } }, terminal: { width: 80 } });
+  const config = await load(t, { allowedUsers: [1], maxAgentTurns: 7, agents: { claude: { model: 'opus' } }, terminal: { width: 80 }, mcps: { 'discord-reader': null } });
   assert.equal(config.maxAgentTurns, 7);
   assert.equal(config.agentMessageWindowMinutes, defaults.agentMessageWindowMinutes);
   assert.deepEqual(config.agents.claude, { ...defaults.agents.claude, model: 'opus' });
   assert.deepEqual(config.agents.codex, defaults.agents.codex);
   assert.deepEqual(config.terminal, { width: 80, height: defaults.terminal.height });
+  assert.deepEqual(config.mcps, {});
   assert.deepEqual(config.owners, ['1']);
 });

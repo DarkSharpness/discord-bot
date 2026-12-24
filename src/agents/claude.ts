@@ -121,20 +121,33 @@ export const claude: AgentAdapter = {
     return limits.length ? `${report}\n\n### Rate limits\n\n${limits.map((l) => `- ${l}`).join('\n')}\n` : report;
   },
 
-  launch({ record, resume, fork, hookCommand, guardCommand, stateDir, instructions, mcp }: LaunchRequest): LaunchSpec {
+  launch({ record, resume, fork, hookCommand, guardCommand, stateDir, instructions, mcp, extraMcps }: LaunchRequest): LaunchSpec {
     const hook = [{ hooks: [{ type: 'command', command: hookCommand, timeout: 10 }] }];
     const guard = [{ matcher: 'SendMessage', hooks: [{ type: 'command', command: guardCommand, timeout: 10 }] }];
     const settings = { hooks: { SessionStart: hook, UserPromptSubmit: hook, Stop: hook, Notification: hook, SubagentStart: hook, SubagentStop: hook, PreCompact: hook, PreToolUse: guard } };
     const settingsFile = join(stateDir, 'claude-settings.json');
     const mcpFile = join(stateDir, 'claude-mcp.json');
-    const mcpConfig = { mcpServers: { [mcp.name]: { type: 'stdio', command: mcp.command, args: mcp.args, env: mcp.env } } };
+    const allMcps = [mcp, ...(extraMcps ?? [])];
+    const mcpConfig = {
+      mcpServers: Object.fromEntries(allMcps.map((m) => [m.name, { type: 'stdio', command: m.command, args: m.args, env: m.env }])),
+    };
+    const allowedTools = [
+      ...mcp.tools.map((t) => `mcp__${mcp.name}__${t}`),
+      ...(extraMcps ?? []).flatMap((m) =>
+        m.tools.length && m.autoApprove !== false
+          ? m.tools.map((t) => `mcp__${m.name}__${t}`)
+          : m.autoApprove
+            ? [`mcp__${m.name}`]
+            : [],
+      ),
+    ];
     // A fork gets its own id, chosen here so the relay knows it from the start.
     const sessionId = resume && !fork ? undefined : randomUUID();
     const argv = [
       '--settings', settingsFile,
       '--mcp-config', mcpFile,
-      // The relay's own tools never need a permission prompt.
-      '--allowedTools', mcp.tools.map((t) => `mcp__${mcp.name}__${t}`).join(','),
+      // The relay's own tools (and auto-approved optional MCPs) never need a permission prompt.
+      '--allowedTools', allowedTools.join(','),
       '--append-system-prompt', instructions,
       '--name', record.handle,
     ];

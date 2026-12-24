@@ -30,6 +30,7 @@ import { HOT_SETTINGS, loadConfig, type Config } from '../config.ts';
 import { unwatchFile, watchFile } from 'node:fs';
 import type { ControlEntry, DirectoryEntry, OutboxEntry } from '../mcp/server.ts';
 import { subagentDuration, SubagentManager } from '../subagents.ts';
+import { formatReadableMessages, parseMcpSelection } from '../mcp/reader.ts';
 import { agentMessage } from '../instructions.ts';
 import { localSessions } from '../claude-registry.ts';
 import { hasAgySession, localAgySessions } from '../agy-registry.ts';
@@ -115,6 +116,8 @@ export class Relay {
         this.roomsIn(from.record.guildId).find((r) => r.record.spawnedBy?.id === from.record.agent.id && r.name.toLowerCase() === name.toLowerCase()),
       canReach: (from, target) => this.canAgentReach(from, target),
       agentRoom: (id) => [...this.rooms.values()].find((r) => r.record.agent.id === id),
+      listReadableSessions: (from) => this.listReadableSessions(from),
+      readPublicSession: (from, target, limit, before) => this.readPublicSession(from, target, limit, before),
     };
   }
 
@@ -270,6 +273,83 @@ export class Relay {
     return canAgentSeeInGuild(this.channelScope(from.id), this.channelScope(target.id));
   }
 
+  /** Strictly true only for cached public threads under public channels (fail-closed on private or unknown). */
+  private isPublicRoom(room: Room): boolean {
+    const scope = this.channelScope(room.id);
+    return Boolean(scope.parentId && !scope.isPrivate && !scope.privateThreadId);
+  }
+
+  private parentChannelName(room: Room): string {
+    const ch = this.client.channels.cache.get(room.id);
+    const parent = ch && !ch.isDMBased() && ch.isThread() ? ch.parent : ch;
+    return parent && !parent.isDMBased() && 'name' in parent && parent.name ? `#${parent.name}` : '(unknown)';
+  }
+
+  /** Built-in discord-reader MCP: list same-server public sessions with local session/transcript metadata. */
+  private listReadableSessions(from: Room): string {
+    const readable = this.roomsIn(from.record.guildId).filter((r) => this.isPublicRoom(r));
+    if (!readable.length) return 'No readable public sessions in this server.';
+    return readable
+      .map((r) => {
+        const a = r.record.agent;
+        const model = a.model ?? a.detectedModel;
+        const selfTag = r.id === from.id ? ' (you)' : '';
+        const meta = [
+          `cwd: ${a.cwd}`,
+          ...(a.sessionId ? [`session_id: ${a.sessionId}`] : []),
+          ...(a.transcript ? [`transcript: ${a.transcript}`] : []),
+        ].join(' | ');
+        return `${r.name}${selfTag} [id: ${a.id}] · ${a.kind}${model ? ` · ${model}` : ''} · ${r.state} · ${this.parentChannelName(r)}\n  ${meta}`;
+      })
+      .join('\n');
+  }
+
+  /** Built-in discord-reader MCP: read visible Discord messages + metadata from a same-server public session. */
+  private async readPublicSession(from: Room, targetQuery: string, limit = 20, before?: string): Promise<string> {
+    const query = targetQuery.replace(/^@/, '').trim().toLowerCase();
+    const readable = this.roomsIn(from.record.guildId).filter((r) => this.isPublicRoom(r));
+    const target = readable.find((r) => r.record.agent.id.toLowerCase() === query || r.name.toLowerCase() === query);
+    if (!target) {
+      throw new Error(`No readable public session matching "${targetQuery}" in this server.`);
+    }
+    if (before && !/^\d{15,25}$/.test(before)) {
+      throw new Error('`before` must be a Discord message ID.');
+    }
+    const clamped = Math.min(Math.max(1, Math.trunc(limit || 20)), 50);
+    const ch = await this.client.channels.fetch(target.id).catch(() => null);
+    if (!ch || ch.isDMBased() || !ch.isTextBased()) {
+      throw new Error(`Could not access thread for "${target.name}".`);
+    }
+    // Re-check scope after fetch in case permissions changed.
+    if (!this.isPublicRoom(target)) {
+      throw new Error(`No readable public session matching "${targetQuery}" in this server.`);
+    }
+    const fetched = await ch.messages.fetch({ limit: clamped, ...(before && { before }) });
+    const formatted = formatReadableMessages(
+      [...fetched.values()].map((m) => ({
+        id: m.id,
+        createdTimestamp: m.createdTimestamp,
+        author: m.member?.displayName ?? m.author.displayName ?? m.author.username,
+        content: m.content,
+        attachments: [...m.attachments.values()].map((a) => a.name || a.url),
+      })),
+    );
+    const a = target.record.agent;
+    const model = a.model ?? a.detectedModel;
+    const pageNote = formatted.oldestId
+      ? `oldest: ${formatted.oldestId}${fetched.size >= clamped || formatted.skipped ? `, use before="${formatted.oldestId}" to read earlier` : ''}`
+      : 'empty';
+    const header = [
+      `Session: ${target.name} [id: ${a.id}]`,
+      `Kind: ${a.kind}${model ? ` | Model: ${model}` : ''} | Status: ${target.state} | Channel: ${this.parentChannelName(target)} (thread ${target.id})`,
+      `CWD: ${a.cwd}`,
+      `Session ID: ${a.sessionId ?? '(unknown yet)'}`,
+      `Transcript: ${a.transcript ?? '(unknown yet)'}`,
+      `Messages: ${formatted.shown}${formatted.skipped ? ` (${formatted.skipped} truncated for size)` : ''} (${pageNote})`,
+      '---',
+    ].join('\n');
+    return `${header}\n${formatted.body}`;
+  }
 
   /** Display name for a Discord server, disambiguated with its last 4 digits if two servers share a name. */
   private guildLabel(guildId: string): string {
@@ -643,6 +723,11 @@ export class Relay {
     const mode = selectedMode ? nativeMode(kind, selectedMode)
       : profiles.some(p => p === configured) ? nativeMode(kind, configured) : configured;
     if (mode && !adapter.modes.includes(mode)) throw new UserError(`Unknown mode for ${kind}. Choose one of: ${adapter.modes.join(', ')}`);
+    const { selected: mcps, unknown: unknownMcps } = parseMcpSelection(opt('mcps'), Object.keys(this.config.mcps));
+    if (unknownMcps.length) {
+      const known = Object.keys(this.config.mcps).join(', ') || '(none)';
+      throw new UserError(`Unknown MCP(s): ${unknownMcps.join(', ')}. Available: ${known}`);
+    }
     const denial = promptDenial(opt('prompt') ?? '', true, kind);
     if (denial) throw new UserError(denial);
     const name = this.checkName(i.guildId, opt('name'), kind);
@@ -656,6 +741,7 @@ export class Relay {
       cwd,
       model: (await this.cleanModel(kind, opt('model'))) ?? this.config.agents[kind]?.model,
       mode,
+      mcps: mcps.length ? mcps : undefined,
       prompt: opt('prompt'),
       member: i.user.id,
     });
@@ -691,8 +777,8 @@ export class Relay {
 
   /** Posted in the thread, for everyone there: a directory outside the workspace is not named. */
   private async startedLine(room: Room): Promise<string> {
-    const { kind, model, mode, cwd } = room.record.agent;
-    const details = [kind, model, modeLabel({ kind, mode })].filter(Boolean).join(' · ');
+    const { kind, model, mode, cwd, mcps } = room.record.agent;
+    const details = [kind, model, modeLabel({ kind, mode }), ...(mcps?.length ? [`mcps: ${mcps.join(', ')}`] : [])].filter(Boolean).join(' · ');
     return `🚀 **${room.name}** (${details}) in ${await this.shownDir(cwd, undefined)}\n-# The owner can watch it locally: see /status.`;
   }
 
@@ -708,6 +794,8 @@ export class Relay {
     cwd: string;
     model?: string;
     mode?: string;
+    /** Optional MCP servers enabled for this session. */
+    mcps?: string[];
     resume?: string;
     /** First message; with `spawnedBy` it is framed as a message from that agent. */
     prompt?: string;
@@ -768,6 +856,7 @@ export class Relay {
       cwd: o.cwd,
       model: o.model,
       mode: o.mode,
+      mcps: o.mcps,
     });
     if (o.spawnedBy) record.spawnedBy = { id: o.spawnedBy.record.agent.id, name: o.spawnedBy.name };
     // Membership, last speaker and management are independent. Unknown legacy
@@ -914,6 +1003,7 @@ export class Relay {
       cwd: agent.cwd,
       model: agent.model,
       mode: agent.mode,
+      mcps: agent.mcps?.length ? [...agent.mcps] : undefined,
       resume: sessionId,
       // A session made by forkAt is already a copy: resume it as is.
       fork: !o.checkpoint,
@@ -1311,7 +1401,7 @@ export class Relay {
     const a = room.record.agent;
     const model = a.model ?? a.detectedModel;
     return [
-      `**${a.handle}** · ${a.kind}${model ? ` · ${model}` : ''} · ${modeLabel(a)} · ${icon[room.state]}${room.record.listen ? ' · 👂 listening' : ''}`,
+      `**${a.handle}** · ${a.kind}${model ? ` · ${model}` : ''} · ${modeLabel(a)} · ${icon[room.state]}${room.record.listen ? ' · 👂 listening' : ''}${a.mcps?.length ? ` · 🔌 ${a.mcps.join(', ')}` : ''}`,
       // tmux and session ids are local handles: the owner's business.
       this.isOwner(userId)
         ? `-# \`${a.cwd}\` · \`tmux attach -t ${a.tmux}\`${a.sessionId ? ` · session \`${a.sessionId}\`` : ''}`
@@ -1435,6 +1525,19 @@ export class Relay {
     let choices: { name: string; value: string }[] = [];
     if (focused.name === 'dir') {
       choices = await this.completeDir(value, i.guildId, i.user.id);
+    } else if (focused.name === 'mcps') {
+      const parts = value.split(',');
+      const prefix = parts.slice(0, -1).map((p) => p.trim()).filter(Boolean);
+      const selectedLower = new Set(prefix.map((p) => p.toLowerCase()));
+      const fragment = (parts.at(-1) ?? '').trim().toLowerCase();
+      choices = Object.entries(this.config.mcps)
+        .filter(([name]) => !selectedLower.has(name.toLowerCase()))
+        .filter(([name, cfg]) => !fragment || name.toLowerCase().includes(fragment) || (cfg.description ?? '').toLowerCase().includes(fragment))
+        .map(([name, cfg]) => {
+          const full = [...prefix, name].join(', ');
+          const label = cfg.description ? `${full} — ${cfg.description}` : full;
+          return { name: label.slice(0, 100), value: full.slice(0, 100) };
+        });
     } else if (focused.name === 'path') {
       const base = this.fileBase(i.channelId);
       const { roots, denied } = await this.fileRoots(i.guildId, i.user.id);

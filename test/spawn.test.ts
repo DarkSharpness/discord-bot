@@ -13,7 +13,7 @@ async function fixture(t: TestContext) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'relay-spawn-')));
   for (const d of ['work', 'own/sub', 'other', 'data']) await mkdir(join(dir, d), { recursive: true });
   const relay = new Relay({
-    allowedUsers: ['owner', 'guest'], allowedGuilds: [], owners: ['owner'], guilds: [], agents: {},
+    allowedUsers: ['owner', 'guest'], allowedGuilds: [], owners: ['owner'], guilds: [], agents: {}, mcps: {},
     dataDir: join(dir, 'data'), workspaceRoots: [join(dir, 'work')], maxAgentsPerServer: 12,
   } as unknown as Config);
   t.after(async () => { await relay.client.destroy(); await rm(dir, { recursive: true, force: true }); });

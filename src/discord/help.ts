@@ -15,7 +15,7 @@ const LABELS: Record<HelpTopic, string> = {
 
 const PAGES: Record<HelpTopic, (root: string) => string> = {
   start: (root) => `**快速上手**
-1. 在频道里执行 \`/new dir:${root}/项目名\`：开一个子区，里面住着一个 agent（支持 \`claude\` / \`codex\` / \`agy\`，自带各自头像）。目录必须在 \`${root}\` 下（不存在会自动创建）；其他目录只有 owner 能用。可选 \`agent\`、\`name\`、\`model\`、\`mode\`、\`prompt\`。
+1. 在频道里执行 \`/new dir:${root}/项目名\`：开一个子区，里面住着一个 agent（支持 \`claude\` / \`codex\` / \`agy\`，自带各自头像）。目录必须在 \`${root}\` 下（不存在会自动创建）；其他目录只有 owner 能用。可选 \`agent\`、\`name\`、\`model\`、\`mode\`、\`mcps\`（如 \`discord-reader\`）、\`prompt\`。
 2. 在子区里 **@bot + 内容** 就是和它说话；回复 relay 发的消息也算。想省掉每次 @，可用 \`/listen on:True\` 或在 \`/prefs listen:True\` 设为个人默认。
 3. 你的消息上的表情：⏳ 排队中 · 👀 已读到处理中 · ✅ 本轮回复完成 · 📤 命令已发送 · ❌ 拒绝 · ❓ 未确认，先查 /status 和 /screen
 4. **撤回**：Claude 排队中的消息旁边会有 ⏳ 和 ↩️，点 ↩️（或删消息）即可撤回；已经 👀 就当作已发送。被限流挡在收件箱里的 📨 也可点 ↩️ 撤回。
@@ -30,13 +30,14 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
   - 📤 = 它发出去的消息，📨 = 别人发来的（两边子区可见）。
   - 发来的消息立即送进去，对方在忙就在下一步读到，不会打断（⏳ → 👀 → ✅）。触发滑动窗口限流时会排队等待，你说一句话立刻放行。
 • 让它**新开平级 agent**：说“开一个叫 reviewer 的 agent，目录 …，让它 …”。仅在人在这一轮明确要求时允许；它也能停掉自己开的 agent 或干完活停掉自己。
+• **可选 MCP（\`/new mcps:...\`）**：开新 agent 时可按需挂载可选 MCP（支持逗号分隔多选，\`/fork\` 自动继承）。内置 \`discord-reader\` 可让 agent 只读同服**公开** agent 子区的可见消息，并附带 \`session_id\` 与本地 \`transcript\` 路径（私有子区与跨服会话不可读）。
 • **subagent 进度**：Claude / Codex / agy 的 subagent 启动和结束都会在子区留一行提示（带 \`Show N steps\`）；随时执行 \`/subagents\` 可私密查看所有运行中/近期 subagent 的实时进度并刷新。
 • **指定模型的 subagent**：说“用 codex 开个 subagent 审一遍这个改动”，它会开一个私有 subagent（claude / codex / agy）。子区只显示开始和结束，答案只交给它。想自己看过程，就让它用 spawn_agent 开新 agent。`,
 
   side: () => `**临时提问 / fork**
 • \`/ask 问题\`：由 fork 回答（agy 使用 plan 模式，无法保证系统级只读），**不打断**主会话、也**不进主上下文**，干活时也能问。加 \`private:true\` 仅自己可见。Claude、Codex、agy 均支持。
 • 答案下面的 **🔀 Continue in a thread**：以这次问答为起点开一个新子区继续聊。
-• \`/fork [name] [prompt] [channel]\`：带着当前对话的全部上下文分出一个新 agent（继承会话管理者、\`model\`、\`mode\`、\`listen\`）：
+• \`/fork [name] [prompt] [channel]\`：带着当前对话的全部上下文分出一个新 agent（继承会话管理者、\`model\`、\`mode\`、\`mcps\`、\`listen\`）：
   - 不选 \`channel\` 就在当前频道下开新子区；
   - 选 \`channel\` 可选本服可见且允许在子区发言的频道，非 owner 的私有会话限原频道（仅 owner 可跨服 fork 到其他服务器的频道），新旧子区自动互链方便回看历史。
 • 右键（手机长按）agent 某一轮回复 → 应用（Claude / Codex 支持）：

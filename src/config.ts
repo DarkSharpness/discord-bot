@@ -16,6 +16,21 @@ export interface AgentLaunchConfig {
   avatarURL?: string;
 }
 
+export interface OptionalMcpConfig {
+  /** Built-in relay MCP server (currently 'discord-reader'). */
+  builtin?: 'discord-reader';
+  /** External stdio MCP executable (used when `builtin` is omitted). */
+  command?: string;
+  /** Arguments for external stdio MCP executable. */
+  args?: string[];
+  /** Static environment variables for external stdio MCP server. */
+  env?: Record<string, string>;
+  /** Short description shown in /new mcps autocomplete. */
+  description?: string;
+  /** Pre-approve tools for this MCP server (built-ins default to true; external default to false). */
+  autoApprove?: boolean;
+}
+
 export interface Config {
   dataDir: string;
   token: string;
@@ -33,6 +48,8 @@ export interface Config {
   workspaceRoots: string[];
   defaultAgent: string;
   agents: Record<string, AgentLaunchConfig>;
+  /** Optional MCP servers selectable per session via /new mcps (inherited on /fork). */
+  mcps: Record<string, OptionalMcpConfig>;
   /** Show tool calls as a compact, edited "activity" message. */
   /** Tool calls: 'compact' (one folded line per run, steps behind a button), 'full' (a line per call), 'off'. */
   showTools: 'compact' | 'full' | 'off';
@@ -87,6 +104,7 @@ export const HOT_SETTINGS = [
   'subagentMinutes',
   'maxReplyParts',
   'maxUploadBytes',
+  'mcps',
 ] as const satisfies readonly (keyof Config)[];
 
 export async function loadConfig(dataDir = defaultDataDir()): Promise<Config> {
@@ -102,10 +120,16 @@ export async function loadConfig(dataDir = defaultDataDir()): Promise<Config> {
   for (const [name, agent] of Object.entries(raw.agents ?? {})) {
     agents[name] = { ...agents[name], ...agent } as AgentLaunchConfig;
   }
+  const mcps: Record<string, OptionalMcpConfig> = { ...defaults.mcps };
+  for (const [name, entry] of Object.entries(raw.mcps ?? {})) {
+    if (!entry) delete mcps[name];
+    else mcps[name] = { ...mcps[name], ...entry };
+  }
   return {
     ...defaults,
     ...raw,
     agents,
+    mcps,
     terminal: { ...defaults.terminal, ...raw.terminal },
     dataDir,
     token,

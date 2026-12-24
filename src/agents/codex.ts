@@ -140,19 +140,24 @@ export const codex: AgentAdapter = {
     return id;
   },
 
-  launch({ record, resume, fork, mcp, instructions }: LaunchRequest): LaunchSpec {
+  launch({ record, resume, fork, mcp, extraMcps, instructions }: LaunchRequest): LaunchSpec {
     // A fork continues a copy of the session; the copy gets its own id, found by discover().
     const argv = resume ? [fork ? 'fork' : 'resume', resume] : [];
-    // Register the relay's MCP server through config overrides (values are TOML).
+    // Register the relay's MCP server (and any per-session optional MCPs) through config overrides (values are TOML).
     const toml = (v: unknown) => JSON.stringify(v);
-    const env = `{ ${Object.entries(mcp.env).map(([k, v]) => `${k} = ${toml(v)}`).join(', ')} }`;
-    argv.push(
-      '-c', `mcp_servers.${mcp.name}.command=${toml(mcp.command)}`,
-      '-c', `mcp_servers.${mcp.name}.args=${toml(mcp.args)}`,
-      '-c', `mcp_servers.${mcp.name}.env=${env}`,
-      // The relay's own tools never need an approval prompt (as --allowedTools for Claude).
-      '-c', `mcp_servers.${mcp.name}.default_tools_approval_mode="approve"`,
-    );
+    const tomlKey = (k: string) => (/^[A-Za-z0-9_-]+$/.test(k) ? k : toml(k));
+    for (const m of [mcp, ...(extraMcps ?? [])]) {
+      const key = `mcp_servers.${tomlKey(m.name)}`;
+      const env = `{ ${Object.entries(m.env).map(([k, v]) => `${tomlKey(k)} = ${toml(v)}`).join(', ')} }`;
+      argv.push(
+        '-c', `${key}.command=${toml(m.command)}`,
+        '-c', `${key}.args=${toml(m.args)}`,
+        '-c', `${key}.env=${env}`,
+      );
+      if (m === mcp || m.autoApprove === true || (m.autoApprove !== false && m.tools.length > 0)) {
+        argv.push('-c', `${key}.default_tools_approval_mode="approve"`);
+      }
+    }
     const rolloutMarker = !resume || fork ? `Relay launch ID: ${randomUUID()}` : undefined;
     if (rolloutMarker) instructions += '\n' + rolloutMarker;
     argv.push('-c', `developer_instructions=${toml(instructions)}`);

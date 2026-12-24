@@ -43,6 +43,10 @@ export interface RelayContext {
   agentRoom(id: string): Room | undefined;
   /** Whether `from` may learn what `target` says (as for send_message). */
   canReach(from: Room, target: Room): boolean;
+  /** List same-server public sessions readable by `from` (discord-reader MCP). */
+  listReadableSessions(from: Room): string;
+  /** Read visible Discord messages + metadata from a same-server public session (discord-reader MCP). */
+  readPublicSession(from: Room, target: string, limit?: number, before?: string): Promise<string>;
 }
 
 /** Tool lines shown as one message that is edited as it grows. */
@@ -87,6 +91,8 @@ const SUBAGENT_SENDER = 'subagent:';
 const WATCH_SENDER = 'watch:';
 /** A person often answers a prompt right away; only then is it worth a watcher's turn. */
 const ASKING_GRACE_MS = 60_000;
+/** Time before an unconfirmed initial startup task is treated as uncertain and alerts child + parent. */
+export const INITIAL_CONFIRM_MS = 45_000;
 const INLINE_MESSAGE_LIMIT = 3000;
 const AVATAR_REFRESH_LEAD_MS = 60 * 60 * 1000;
 
@@ -106,7 +112,8 @@ export class Room {
   private set turnMessages(ids: string[]) { this.session.progress.replyIds = ids; }
   /** Recently seen Discord messages, so reactions need no fetch. */
   private readonly messages = new Map<string, Message>();
-  private draining = false;
+  private activeDrain?: Promise<void>;
+  private drainAgain = false;
   private pauseNoticed = false;
   /** The one confirmed Discord author of this turn: spawn_agent runs with their access. */
   private requester?: string;
@@ -134,6 +141,7 @@ export class Room {
       dataDir: ctx.config.dataDir,
       terminal: ctx.config.terminal,
       launch: ctx.config.agents[agent.kind] ?? { command: agent.kind, args: [] },
+      mcps: ctx.config.mcps,
       // A getter, so a launch after /rename uses the new name.
       get instructions() {
         return relayInstructions(agent.handle);
@@ -154,6 +162,7 @@ export class Room {
     cwd: string;
     model?: string;
     mode?: string;
+    mcps?: string[];
   }): RoomRecord {
     const id = randomUUID();
     return {
@@ -169,6 +178,7 @@ export class Room {
         tmux: `relay-${o.name}-${id.slice(0, 6)}`,
         model: o.model,
         mode: o.mode,
+        ...(o.mcps?.length && { mcps: [...o.mcps] }),
         launchedAt: Date.now(),
         status: 'exited',
         transcriptOffset: 0,
@@ -220,23 +230,49 @@ export class Room {
     return avatarURL ? { name, avatarURL } : { name };
   }
 
+  /** True while the current launch's initial startup task was typed in and awaits CLI confirmation. */
+  private awaitingInitialConfirmation(): boolean {
+    const a = this.record.agent;
+    return a.initialTask?.state === 'pending' && a.initialTask.launchedAt === a.launchedAt;
+  }
+
   /** Recover interrupted writes as unknown, never as fresh queue entries. */
   restore(): void {
     const a = this.record.agent;
+    let interruptedInitial = false;
     for (const t of this.inFlight) {
       if (!t.submitting) continue;
-      t.uncertain = true;
       delete t.submitting;
+      if (t.read) continue;
+      t.uncertain = true;
       a.inputBlocked = true;
+      a.inputBlockedReason = 'paste';
       if (!t.silent) void this.react(t.id, '❓');
+      if (t.initial) {
+        a.initialTask = {
+          id: t.id,
+          launchedAt: a.launchedAt,
+          sentAt: t.sentAt ?? Date.now(),
+          state: 'uncertain',
+          alerted: a.initialTask?.id === t.id ? a.initialTask.alerted : false,
+        };
+        interruptedInitial = true;
+      }
     }
     if (a.inbox[0]?.attempting) {
       const item = a.inbox.shift()!;
-      a.inputBlocked = true;
-      if (item.noticeId) void this.react(item.noticeId, '❓');
-      void this.session.deliveryIssue({ stream: 'input', offset: item.at, at: Date.now() }).catch(() => {});
+      const confirmed = Boolean(item.trackedId && this.inFlight.some((t) => t.id === item.trackedId && t.read));
+      if (confirmed) {
+        void this.ctx.store.save();
+      } else {
+        a.inputBlocked = true;
+        a.inputBlockedReason = 'paste';
+        if (item.noticeId) void this.react(item.noticeId, '❓');
+        void this.session.deliveryIssue({ stream: 'input', offset: item.at, at: Date.now() }).catch(() => {});
+      }
     }
-    if (a.inputBlocked) void this.ctx.store.save();
+    if (interruptedInitial) void this.alertInitialUnconfirmed('was interrupted during startup delivery');
+    else if (a.inputBlocked) void this.ctx.store.save();
     // A process restart may have interrupted the last Discord reaction update.
     for (const t of this.inFlight) {
       if (!t.silent && !t.uncertain) void this.react(t.id, t.read ? WORKING : QUEUED, this.canRecall && !t.agent);
@@ -275,13 +311,22 @@ export class Room {
       const agent = this.record.agent;
       if (alive || changes.mode) await this.ctx.subagents.stopAll(agent.id);
       await this.settle(false);
+      // If the prior launch's initial task was never confirmed, hold any queued
+      // messages non-destructively until a human explicitly sends the next input.
+      const holdForRecovery = Boolean(agent.initialTask && agent.initialTask.state !== 'confirmed');
+      if (holdForRecovery) agent.awaitingManualRecovery = true;
       if (changes.mode) agent.mode = changes.mode;
       if (changes.model) {
         agent.model = changes.model;
         delete agent.detectedModel;
       }
-      if (changes.mode || changes.model) await this.ctx.store.save();
+      if (changes.mode || changes.model || holdForRecovery) await this.ctx.store.save();
       await this.session.start(this.record.agent.sessionId);
+      if (holdForRecovery) {
+        const held = agent.inbox.length;
+        const suffix = held ? ` ${held} queued message(s) are held — send your next instruction (or resend the task) here to resume.` : ' Send your task here once ready.';
+        await this.notice(`⚠️ Restarted after an unconfirmed initial task.${suffix}`).catch(() => {});
+      }
     } finally {
       this.startingProcess = false;
     }
@@ -300,9 +345,17 @@ export class Room {
       if (state === 'ready') {
         this.startupReady = true;
         await this.drain();
-      } else if (state === 'timeout' && !this.startupWarning) {
+      } else if (state === 'timeout' && !this.startupWarning && a.startupTimeoutAlertedAt !== launch) {
+        const hasInitial = a.inbox.some((m) => m.origin === 'initial' || m.origin === 'task');
         this.startupWarning = true;
-        await this.notice('⚠️ Startup is still waiting for the terminal. Inputs remain queued. Check /screen.');
+        if (hasInitial) {
+          const id = `startup-timeout:${a.id}:${launch}`;
+          await this.alertStartupTimeout(id, launch);
+        } else {
+          a.startupTimeoutAlertedAt = launch;
+          await this.ctx.store.save().catch(() => {});
+          await this.notice('⚠️ Startup is still waiting for the terminal. Inputs remain queued. Check /screen.').catch(() => {});
+        }
       }
     } catch {
       this.ctx.log(`${this.name}: startup not confirmed, will retry`);
@@ -402,7 +455,30 @@ export class Room {
     if (a.inputBlocked) throw new UserError('Previous input uncertain. Inspect /screen and restart the CLI before sending more.');
     if (message) this.messages.set(message.id, message);
     if (userId && !(await this.ctx.maySubmit(this, userId, text))) throw new UserError('This input is no longer permitted.');
-    if (a.starting) {
+    if (a.awaitingManualRecovery) {
+      if (this.startingProcess || a.starting) {
+        if (!this.startingProcess && a.status !== 'running') throw new UserError('Agent stopped. Restart it first.');
+        // Keep held while restart is still in progress so concurrent input cannot overtake recovery.
+        const id = message?.id ?? randomUUID();
+        a.inbox.push({ id, noticeId: message?.id, fromId: userId ?? '', from: 'user', userId, command,
+          at: Date.now(), text, origin: 'human' });
+        if (message) void this.react(id, QUEUED, true);
+        await this.ctx.store.save();
+        return;
+      }
+      if (command) throw new UserError('Send a normal message (not a slash command) to resume after an unconfirmed initial task.');
+      // Treat the human's recovery message as the new initial task at inbox[0],
+      // so it goes through the full confirmation gate before any held items run.
+      const id = message?.id ?? randomUUID();
+      a.inbox.unshift({ id, noticeId: message?.id, fromId: userId ?? '', from: 'user', userId, command: false,
+        at: Date.now(), text, origin: 'initial' });
+      a.starting = true;
+      delete a.awaitingManualRecovery;
+      if (message) void this.react(id, QUEUED, true);
+      await this.ctx.store.save();
+      return this.drain();
+    }
+    if (a.starting || this.awaitingInitialConfirmation() || a.inbox.some((m) => m.origin === 'initial' || m.origin === 'task')) {
       if (!this.startingProcess && a.status !== 'running') throw new UserError('Agent stopped. Restart it first.');
       const id = message?.id ?? randomUUID();
       a.inbox.push({ id, noticeId: message?.id, fromId: userId ?? '', from: 'user', userId, command,
@@ -417,10 +493,18 @@ export class Room {
 
   /** Register before paste: a transcript event may arrive before send resolves. */
   private async submit(text: string, id?: string, userId?: string, command = false, queued?: InboxMessage): Promise<void> {
-    const tracked: TrackedMessage = { id: id ?? randomUUID(), silent: !id, userId, text, submitting: true,
-      agent: !!queued && !queued.origin, state: 'waiting', read: false, sentAt: Date.now() };
+    const initial = queued?.origin === 'initial' || queued?.origin === 'task';
+    const now = Date.now();
+    const tracked: TrackedMessage = { id: id ?? randomUUID(), silent: !id, ...(initial && { initial: true }), userId, text, submitting: true,
+      agent: !!queued && !queued.origin, state: 'waiting', read: false, sentAt: now };
     if (queued && (this.startingProcess || this.record.agent.inbox[0] !== queued)) throw new UserError('Queued delivery was cancelled.');
-    if (queued) queued.attempting = true;
+    if (queued) {
+      queued.attempting = true;
+      queued.trackedId = tracked.id;
+    }
+    if (initial) {
+      this.record.agent.initialTask = { id: tracked.id, launchedAt: this.record.agent.launchedAt, sentAt: now, state: 'pending' };
+    }
     this.inFlight.push(tracked);
     try {
       await this.ctx.store.save();
@@ -430,12 +514,25 @@ export class Room {
     } catch (error) {
       const uncertain = error instanceof UncertainPaste || tracked.read;
       this.inFlight = this.inFlight.filter(t => t !== tracked);
-      if (queued && !uncertain) delete queued.attempting;
+      if (queued && !uncertain) {
+        delete queued.attempting;
+        delete queued.trackedId;
+      }
+      if (initial && !uncertain && this.record.agent.initialTask?.id === tracked.id) {
+        delete this.record.agent.initialTask;
+      }
       if (uncertain) {
         this.record.agent.inputBlocked = true;
+        this.record.agent.inputBlockedReason = 'paste';
         if (queued && this.record.agent.inbox[0] === queued) this.record.agent.inbox.shift();
         this.ambiguous = true;
-        await this.session.deliveryIssue({ stream: 'input', at: Date.now(), offset: tracked.sentAt! });
+        if (initial) {
+          this.record.agent.initialTask = { id: tracked.id, launchedAt: this.record.agent.launchedAt, sentAt: tracked.sentAt!, state: 'uncertain' };
+          await this.alertInitialUnconfirmed('had an uncertain paste result during startup');
+          void this.session.deliveryIssue({ stream: 'input', at: Date.now(), offset: tracked.sentAt! }).catch(() => {});
+        } else {
+          await this.session.deliveryIssue({ stream: 'input', at: Date.now(), offset: tracked.sentAt! });
+        }
       }
       if (id) void this.react(id, uncertain ? '❓' : queued ? QUEUED : '❌', !!queued && !queued.origin);
       await this.ctx.store.save();
@@ -508,10 +605,20 @@ export class Room {
     if (!items.length) this.ambiguous = true;
     if (items.some(item => this.inFlight.some(other => !other.read && other.userId !== item.userId &&
       normalize(other.text) === normalize(item.text)))) this.ambiguous = true;
+    let confirmedInitial = false;
+    const init = this.record.agent.initialTask;
     for (const item of items) {
       item.read = true;
       item.turnSeq = this.session.progress.turnSeq ?? 0;
       item.state = 'working';
+      if (init && init.id === item.id && init.launchedAt === this.record.agent.launchedAt && init.state !== 'confirmed') {
+        init.state = 'confirmed';
+        confirmedInitial = true;
+        if (this.record.agent.inputBlocked && this.record.agent.inputBlockedReason === 'initial-timeout') {
+          this.record.agent.inputBlocked = false;
+          delete this.record.agent.inputBlockedReason;
+        }
+      }
       if (!item.userId || item.uncertain || (this.requester && this.requester !== item.userId)) {
         this.ambiguous = true;
       } else {
@@ -521,6 +628,7 @@ export class Room {
       if (!item.silent) void this.react(item.id, WORKING);
     }
     void this.ctx.store.save();
+    if (confirmedInitial) void this.drain();
   }
 
   private async settle(done: boolean, all = !done, seq = this.session.progress.turnSeq ?? 0): Promise<void> {
@@ -531,9 +639,30 @@ export class Room {
   }
 
   /** Lost confirmation is not evidence of completion or permission to resend. */
-  private expireInputs(): void {
-    const now = Date.now();
+  private expireInputs(now = Date.now(), initialConfirmMs = INITIAL_CONFIRM_MS): void {
+    const a = this.record.agent;
     let changed = false;
+    let triggerInitialAlert = false;
+    // Never judge initial task confirmation while offline history is still replaying.
+    if (!this.session.syncing) {
+      const init = a.initialTask;
+      if (init && init.launchedAt === a.launchedAt && init.state === 'pending' && now - init.sentAt >= initialConfirmMs) {
+        init.state = 'uncertain';
+        const tracked = this.inFlight.find((t) => t.id === init.id);
+        if (tracked && !tracked.read) {
+          tracked.uncertain = true;
+          if (!tracked.silent) void this.react(tracked.id, '❓');
+        }
+        if (!a.inputBlocked) {
+          a.inputBlocked = true;
+          a.inputBlockedReason = 'initial-timeout';
+        }
+        changed = true;
+        triggerInitialAlert = true;
+      } else if (init && init.launchedAt === a.launchedAt && init.state === 'uncertain' && !init.alerted) {
+        triggerInitialAlert = true;
+      }
+    }
     for (const t of this.inFlight) {
       if (t.sentAt === undefined) { t.sentAt = now; changed = true; }
       if (t.uncertain || now - t.sentAt < 15 * 60_000 || (t.read && this.session.busy)) continue;
@@ -541,7 +670,108 @@ export class Room {
       changed = true;
       if (!t.silent) void this.react(t.id, '❓');
     }
-    if (changed) void this.ctx.store.save();
+    if (triggerInitialAlert) {
+      void this.alertInitialUnconfirmed(`was not confirmed by the CLI within ${Math.round(initialConfirmMs / 1000)}s`);
+    } else if (changed) {
+      void this.ctx.store.save();
+    }
+  }
+
+  /**
+   * Persist `initialTask.alerted` AND enqueue the parent inbox alert in ONE atomic
+   * `store.save()` before any Discord I/O, so a failed child notice or crash can
+   * never drop the parent alert or cause duplicate alerts.
+   */
+  private async alertInitialUnconfirmed(reason: string): Promise<void> {
+    const a = this.record.agent;
+    const init = a.initialTask;
+    const launch = a.launchedAt;
+    if (!init || init.launchedAt !== launch || init.alerted) return;
+    const alertId = `startup-alert:${a.id}:${init.id}`;
+    const parent = this.parentRoom();
+    const visible = Boolean(parent && this.ctx.canReach(parent, this));
+    const childLabel = visible ? `${this.name} (<#${this.id}>)` : 'A spawned agent';
+    const parentText = `${visible ? this.name : 'A spawned agent'} started, and its initial task ${reason}. Check current status before acting — do NOT automatically resend without confirming with the user or inspecting ${childLabel}.`;
+    const parentNotice = visible
+      ? `-# ⚠️ **${this.name}** (<#${this.id}>) initial task ${reason}; input paused.`
+      : `-# ⚠️ A spawned agent's initial task ${reason}; input paused.`;
+
+    const addedToParent = Boolean(parent && !parent.record.agent.inbox.some((m) => m.id === alertId));
+    init.alerted = true;
+    if (parent && addedToParent) {
+      parent.record.agent.inbox.push({
+        id: alertId,
+        from: visible ? `startup alert for ${this.name}` : 'startup alert',
+        fromId: `${WATCH_SENDER}${a.id}`,
+        text: parentText,
+        at: Date.now(),
+        startupAlert: { childAgentId: a.id, launchedAt: launch, initialId: init.id, kind: 'unconfirmed' },
+      });
+    }
+    try {
+      await this.ctx.store.save();
+    } catch {
+      init.alerted = false;
+      if (parent && addedToParent) parent.record.agent.inbox = parent.record.agent.inbox.filter((m) => m.id !== alertId);
+      return;
+    }
+    if (a.launchedAt !== launch || a.initialTask?.id !== init.id || a.initialTask.state === 'confirmed') {
+      if (parent && addedToParent) {
+        parent.record.agent.inbox = parent.record.agent.inbox.filter((m) => m.id !== alertId);
+        await this.ctx.store.save().catch(() => {});
+      }
+      return;
+    }
+    const childMsg = `⚠️ Initial task ${reason}. Input is paused to avoid duplicate execution — inspect /screen, then /restart the CLI and resend if it was dropped.`;
+    await Promise.allSettled([
+      this.notice(childMsg),
+      ...(parent ? [parent.notice(parentNotice), parent.drain()] : []),
+    ]);
+  }
+
+  private async alertStartupTimeout(alertId: string, launch: number): Promise<void> {
+    const a = this.record.agent;
+    if (a.startupTimeoutAlertedAt === launch) return;
+    const parent = this.parentRoom();
+    const visible = Boolean(parent && this.ctx.canReach(parent, this));
+    const childLabel = visible ? `${this.name} (<#${this.id}>)` : 'A spawned agent';
+    const parentText = `${visible ? this.name : 'A spawned agent'} started, but its terminal has not become ready for input yet; its initial task is still queued. Inspect ${childLabel} via /screen.`;
+    const parentNotice = visible
+      ? `-# ⚠️ **${this.name}** (<#${this.id}>) startup is still waiting for the terminal; initial task remains queued.`
+      : `-# ⚠️ A spawned agent's startup is still waiting for the terminal; initial task remains queued.`;
+
+    const addedToParent = Boolean(parent && !parent.record.agent.inbox.some((m) => m.id === alertId));
+    a.startupTimeoutAlertedAt = launch;
+    if (parent && addedToParent) {
+      parent.record.agent.inbox.push({
+        id: alertId,
+        from: visible ? `startup alert for ${this.name}` : 'startup alert',
+        fromId: `${WATCH_SENDER}${a.id}`,
+        text: parentText,
+        at: Date.now(),
+        startupAlert: { childAgentId: a.id, launchedAt: launch, kind: 'timeout' },
+      });
+    }
+    try {
+      await this.ctx.store.save();
+    } catch {
+      delete a.startupTimeoutAlertedAt;
+      if (parent && addedToParent) parent.record.agent.inbox = parent.record.agent.inbox.filter((m) => m.id !== alertId);
+      this.startupWarning = false;
+      return;
+    }
+    if (a.launchedAt !== launch) return;
+    await Promise.allSettled([
+      this.notice('⚠️ Startup is still waiting for the terminal. Inputs remain queued. Check /screen.'),
+      ...(parent ? [parent.notice(parentNotice), parent.drain()] : []),
+    ]);
+  }
+
+  private parentRoom(): Room | undefined {
+    const parentId = this.record.spawnedBy?.id;
+    if (!parentId) return undefined;
+    const parent = this.ctx.agentRoom(parentId);
+    return parent && parent.record.guildId === this.record.guildId ? parent : undefined;
   }
 
   /**
@@ -623,24 +853,41 @@ export class Room {
   }
 
   /** Type queued agent messages into the agent while it can take input and the loop guard allows. */
-  async drain(): Promise<void> {
+  drain(): Promise<void> {
+    if (this.activeDrain) {
+      this.drainAgain = true;
+      return this.activeDrain;
+    }
+    this.activeDrain = this.runDrain().finally(() => {
+      this.activeDrain = undefined;
+      if (this.drainAgain) {
+        this.drainAgain = false;
+        void this.drain();
+      }
+    });
+    return this.activeDrain;
+  }
+
+  private async runDrain(): Promise<void> {
     const agent = this.record.agent;
     this.expireInputs();
-    if (this.draining || this.startingProcess || agent.inputBlocked) return;
+    if (this.startingProcess || agent.inputBlocked) return;
     if (agent.starting && !this.session.canType) this.startupReady = false;
     if (agent.starting && !this.startupReady) {
       if (agent.status === 'running') void this.afterStart();
       return;
     }
-    this.draining = true; // one loop at a time; attempting protects a message once submission begins
-    try {
-      while (!this.startingProcess && agent.inbox.length && this.session.canType && !agent.inputBlocked && (await this.deliverNext()));
-      if (agent.starting && !agent.inbox.some(m => m.origin) && this.startupReady) {
+    if (agent.awaitingManualRecovery) {
+      if (agent.starting && this.startupReady) {
         agent.starting = false;
         await this.ctx.store.save();
       }
-    } finally {
-      this.draining = false;
+      return;
+    }
+    while (!this.startingProcess && !agent.awaitingManualRecovery && !this.awaitingInitialConfirmation() && agent.inbox.length && this.session.canType && !agent.inputBlocked && (await this.deliverNext()));
+    if (agent.starting && !agent.awaitingManualRecovery && !this.awaitingInitialConfirmation() && !agent.inbox.some(m => m.origin) && this.startupReady) {
+      agent.starting = false;
+      await this.ctx.store.save();
     }
   }
 
@@ -656,15 +903,33 @@ export class Room {
       (!item.userId || !(await this.ctx.maySubmit(this, item.userId, item.text, true)));
     if (agent.inbox[0] !== item) return true;
     if (malformed || denied || hasTerminalControls(item.from) || hasTerminalControls(item.text)) {
+      const wasInitial = item?.origin === 'initial' || item?.origin === 'task';
       if (agent.inbox[0] === item) agent.inbox.shift();
+      const held = wasInitial ? agent.inbox.length : 0;
+      if (held) agent.awaitingManualRecovery = true;
       await this.ctx.store.save();
       if (item?.noticeId) void this.react(item.noticeId, '❌');
       const reason = malformed ? 'invalid message format' : denied ? 'permission denied' : 'terminal control characters';
       this.ctx.log(`${this.name}: skipped an inbox message (${reason})`);
       const id = item?.noticeId;
       const link = id ? ` [message](https://discord.com/channels/${this.record.guildId}/${this.id}/${id})` : ' message';
-      await this.notice(`⚠️ Could not deliver queued${link} (${reason}). Please correct it and resend.`).catch(() => {});
-      return true;
+      const extra = held ? ` ${held} queued message(s) are held — send a message here when ready to resume.` : '';
+      await this.notice(`⚠️ Could not deliver queued${link} (${reason}).${extra} Please correct it and resend.`).catch(() => {});
+      return !wasInitial;
+    }
+    // Cancel stale startup alerts before delivering to a parent whose child already confirmed, drained, or restarted.
+    if (item.startupAlert) {
+      const child = this.ctx.agentRoom(item.startupAlert.childAgentId);
+      const stale = !child ||
+        child.record.agent.launchedAt !== item.startupAlert.launchedAt ||
+        (item.startupAlert.kind === 'timeout'
+          ? !child.record.agent.inbox.some((m) => m.origin === 'initial' || m.origin === 'task')
+          : Boolean(item.startupAlert.initialId && child.record.agent.initialTask?.id === item.startupAlert.initialId && child.record.agent.initialTask?.state === 'confirmed'));
+      if (stale) {
+        if (agent.inbox[0] === item) agent.inbox.shift();
+        await this.ctx.store.save();
+        return true;
+      }
     }
     if (item.origin) {
       try {
@@ -908,7 +1173,7 @@ export class Room {
     return this.record.checkpoints?.find((c) => c.messageIds.includes(messageId));
   }
 
-  /** A control request from an MCP server: act, then answer it. */
+  /** A control request from an MCP server (spawn/stop/read): act, then answer it. */
   private async control(entry: ControlEntry): Promise<void> {
     let reply: ControlReply;
     try {
@@ -918,7 +1183,13 @@ export class Room {
       else if (entry.type === 'watch') text = await this.watch(entry.target, entry.idleMinutes, entry.maxMinutes);
       else if (entry.type === 'spawn-subagent') text = await this.spawnSubagent(entry);
       else if (entry.type === 'message-subagent') text = await this.messageSubagent(entry.target, entry.message);
-      else {
+      else if (entry.type === 'list-readable') {
+        if (!this.hasReaderMcp()) throw new Error('discord-reader MCP is not enabled for this session.');
+        text = this.ctx.listReadableSessions(this);
+      } else if (entry.type === 'read-session') {
+        if (!this.hasReaderMcp()) throw new Error('discord-reader MCP is not enabled for this session.');
+        text = await this.ctx.readPublicSession(this, entry.target, entry.limit, entry.before);
+      } else {
         // From an MCP server started before the relay was updated.
         throw new Error('The relay no longer has this tool. A human can /restart you to get the current ones.');
       }
@@ -927,6 +1198,10 @@ export class Room {
       reply = { ok: false, text: (error as Error).message };
     }
     await this.session.reply(entry.id, reply);
+  }
+
+  private hasReaderMcp(): boolean {
+    return Boolean(this.record.agent.mcps?.some((name) => this.ctx.config.mcps[name]?.builtin === 'discord-reader'));
   }
 
   private async spawn(entry: Extract<ControlEntry, { type: 'spawn' }>): Promise<string> {

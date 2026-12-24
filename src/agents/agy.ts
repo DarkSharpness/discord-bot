@@ -60,13 +60,18 @@ function updateJson(file: string, change: (o: Json) => void): void {
 
 const sh = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 const AGY_GUARD_SCRIPT = fileURLToPath(new URL('../hooks/agy-guard.ts', import.meta.url));
+const MCP_PROXY_SCRIPT = fileURLToPath(new URL('../mcp/proxy.ts', import.meta.url));
 
 /**
- * Register the relay's hooks and MCP server with agy, once, globally (kept
+ * Register the relay's hooks and MCP servers with agy, once, globally (kept
  * current on every launch, e.g. when node moves). Every other entry is left
- * as it is.
+ * as it is. Optional MCPs are env-gated so sessions that did not opt in see no tools.
  */
-export function registerGlobally(hook: string[], mcp: { command: string; args: string[] }): void {
+export function registerGlobally(
+  hook: string[],
+  mcp: { command: string; args: string[] },
+  extraMcps: readonly { name: string; command: string; args: string[]; envGate?: string; selfGated?: boolean }[] = [],
+): void {
   // A plain `sh -c`: for agy sessions not run by the relay, it ends before node starts or stdin is read.
   const command = `[ -z "$RELAY_HOOK_EVENTS" ] || exec ${hook.map(sh).join(' ')} "$RELAY_HOOK_EVENTS"`;
   const guardCommand = `[ -z "$RELAY_HOOK_EVENTS" ] || exec ${sh(hook[0] ?? process.execPath)} ${sh(AGY_GUARD_SCRIPT)}`;
@@ -78,6 +83,18 @@ export function registerGlobally(hook: string[], mcp: { command: string; args: s
   updateJson(join(geminiConfig(), 'mcp_config.json'), (o) => {
     o.mcpServers ??= {};
     o.mcpServers[RELAY] = { command: mcp.command, args: mcp.args, disabled: false };
+    for (const extra of extraMcps) {
+      if (extra.selfGated) {
+        o.mcpServers[extra.name] = { command: extra.command, args: extra.args, disabled: false };
+      } else {
+        const gate = extra.envGate ?? `RELAY_MCP_${extra.name.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
+        o.mcpServers[extra.name] = {
+          command: hook[0] ?? process.execPath,
+          args: [MCP_PROXY_SCRIPT, gate, extra.command, ...extra.args],
+          disabled: false,
+        };
+      }
+    }
   });
 }
 
@@ -238,22 +255,45 @@ export const agy: AgentAdapter = {
   systemPrompt: true,
   attentionHook: false,
 
-  launch({ record, resume, fork, hookArgv, events, mcp, stateDir, instructions }: LaunchRequest): LaunchSpec {
+  /**
+   * Agy 1.6+ renders a static skeleton banner (`? for shortcuts` alone, without
+   * `(Agent Platform)` or a model indicator) while still connecting to the
+   * language server. Only treat the TUI as ready once the bottom status bar
+   * shows a non-loading model/status indicator, or the top banner confirms
+   * `(Agent Platform)` alongside the `? for shortcuts` footer.
+   */
+  isReady(screen: string): boolean {
+    const lines = screen.split('\n').map((l) => l.trimEnd()).filter((l) => l.trim().length > 0);
+    if (!lines.length) return false;
+    const footer = lines.at(-1)!;
+    const m = footer.match(/^\s*\?\s+for\s+shortcuts(?:[ \t]+(.+))?$/);
+    if (!m) return false;
+    const right = m[1]?.trim() ?? '';
+    if (right) {
+      if (/\b(?:connecting|loading|initializing|starting)\b|…|\.{3}$/i.test(right)) return false;
+      return true;
+    }
+    const header = lines.slice(0, 8).join('\n');
+    return /Antigravity CLI\b/.test(header) && /\(Agent Platform\)/.test(header);
+  },
+
+  launch({ record, resume, fork, hookArgv, events, mcp, extraMcps, stateDir, instructions }: LaunchRequest): LaunchSpec {
     if (fork) throw new Error('agy forks must be created through adapter.fork() before launch.');
-    registerGlobally(hookArgv, mcp);
+    registerGlobally(hookArgv, mcp, extraMcps);
     const argv: string[] = [];
     if (resume) argv.push('--conversation', resume);
     if (record.mode && record.mode !== 'bypass') argv.push('--mode', record.mode);
     else argv.push('--dangerously-skip-permissions');
     if (record.model) argv.push('--model', record.model);
     argv.push('--settings', JSON.stringify({ trustedWorkspaces: [record.cwd], queuedMessages: 'queue' }));
+    const extraEnv = Object.assign({}, ...(extraMcps ?? []).map((m) => m.env));
     return {
       argv,
       files: [{ path: join(stateDir, 'instructions.txt'), content: instructions }],
       sessionId: resume,
       transcript: resume ? transcriptOf(resume) : undefined,
       // Read by the global hook and MCP entries (agy passes its environment on).
-      env: { RELAY_HOOK_EVENTS: events, ...mcp.env, RELAY_STATE: stateDir },
+      env: { RELAY_HOOK_EVENTS: events, ...mcp.env, ...extraEnv, RELAY_STATE: stateDir },
     };
   },
 
