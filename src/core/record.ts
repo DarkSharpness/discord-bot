@@ -1,0 +1,70 @@
+// What the relay stores about one agent.
+import type { Cursor, Event, Profile, Request, SessionId, Start, TurnId } from './backend.ts';
+import type { AgentId, Input, InputId, InputState, Origin } from './input.ts';
+
+/** The agent's current process. Absent while it is stopped. */
+export interface Run {
+  id: string;
+  startedAt: number;
+  phase: 'starting' | 'ready' | 'detached';
+  /** The last event handled. Saved together with its effects. */
+  cursor?: Cursor;
+  turn?: TurnId;
+  /** Commands and wake-ups that outlive the last turn, if the CLI tells. */
+  background?: number;
+  /** A menu of the CLI's own that waits for a person. */
+  menu?: string;
+  /** When a turn last started or ended. */
+  activeAt: number;
+  /** The thread was told that this start is slow. */
+  slowNoticed?: boolean;
+  /** The input whose delivery the thread was told is slow. */
+  stalledInput?: InputId;
+}
+
+/** Something to show, in order. It leaves the outbox only after it was shown. */
+export type Display =
+  | Extract<Event, { type: 'text' | 'tool' | 'subagent' | 'compacting' | 'compacted' | 'warning' | 'terminal-input' | 'detached' | 'exited' | 'turn-start' | 'turn-end' | 'request' | 'request-closed' }>
+  | { type: 'input'; id: InputId; origin: Origin; state: InputState; ref?: string }
+  | { type: 'session-changed' }
+  /** Nothing has happened for a while and a person may have to look. */
+  | { type: 'stalled'; what: 'start' | 'input' }
+  | { type: 'menu'; what: string };
+
+export interface AgentRecord {
+  id: AgentId;
+  name: string;
+  /** Name of its backend. */
+  backend: string;
+  cwd: string;
+  model?: string;
+  effort?: string;
+  profile: Profile;
+  /** Optional MCP servers, by their name in the configuration. */
+  mcps: string[];
+  /** How the first process starts. Afterwards `session` is resumed. */
+  start: Start;
+  session?: SessionId;
+  run?: Run;
+  inputs: Input[];
+  requests: Request[];
+  outbox: Display[];
+  /** 'turn-end': after the running turn. 'idle': once it also has nothing left to do. */
+  stopAt?: 'turn-end' | 'idle';
+  unattended?: boolean;
+}
+
+export type Status = 'stopped' | 'starting' | 'idle' | 'working' | 'waiting' | 'detached';
+
+export function statusOf({ run, requests }: AgentRecord): Status {
+  if (!run) return 'stopped';
+  if (requests.length || run.menu) return 'waiting';
+  if (run.phase !== 'ready') return run.phase;
+  return run.turn ? 'working' : 'idle';
+}
+
+export const queuedInputs = (record: AgentRecord): Input[] => record.inputs.filter((i) => i.state.type === 'queued');
+
+export function newRecord(o: Pick<AgentRecord, 'id' | 'name' | 'backend' | 'cwd' | 'profile'> & Partial<AgentRecord>): AgentRecord {
+  return { mcps: [], start: { type: 'new' }, inputs: [], requests: [], outbox: [], ...o };
+}

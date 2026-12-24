@@ -1,0 +1,199 @@
+// The interface between the relay and one agent CLI. Everything vendor-specific
+// stays behind it: outside backends/, no code asks which CLI it talks to.
+import type { Input, InputId } from './input.ts';
+
+export type SessionId = string;
+export type TurnId = string;
+export type RequestId = string;
+/** A place in a session's history that can be forked. */
+export type Point = string;
+/** Position in a session's event stream. Only the backend that made it can read it. */
+export type Cursor = string;
+
+/** What the CLI can do. Differences between CLIs are declared here, never tested by name. */
+export interface Caps {
+  /** An input may be submitted during a turn; it is read after the running tool. */
+  steer: boolean;
+  /** The CLI reports when an input was read, not only when the turn is over. */
+  receipt: boolean;
+  /** Permission prompts can be answered from outside the terminal. */
+  remoteApproval: boolean;
+  /** 'shared': a person can use the TUI at any time. 'borrowed': the agent must be stopped first. */
+  terminal: 'shared' | 'borrowed';
+}
+
+/** What an agent may do. Each backend maps it to its CLI's own modes. */
+export type Profile = 'plan' | 'trusted';
+
+/** An MCP server the CLI starts over stdio. */
+export interface McpServer {
+  name: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  /** Its tools never need a permission prompt. */
+  autoApprove: boolean;
+}
+
+/** One process of an agent. Its directory holds everything needed to find it again. */
+export interface RunRef {
+  id: string;
+  /** Private to this run: journals, generated settings, sockets. */
+  dir: string;
+  /** Held by the process that has the session open, for as long as it lives. */
+  lock: string;
+  /** Name of its tmux session. */
+  tmux: string;
+}
+
+export type Start =
+  | { type: 'new' }
+  | { type: 'resume'; session: SessionId }
+  /** Continue a copy; the original is not touched. `at`: only up to that point. */
+  | { type: 'fork'; session: SessionId; at?: Point };
+
+export interface LaunchSpec {
+  run: RunRef;
+  start: Start;
+  name: string;
+  cwd: string;
+  model?: string;
+  effort?: string;
+  profile: Profile;
+  /** Appended to the CLI's own system prompt. */
+  instructions: string;
+  mcp: McpServer[];
+  /** JSON file listing the sessions native cross-agent messages may reach. */
+  directory: string;
+  /** Nobody is there to answer: the backend declines questions and approvals. */
+  unattended?: boolean;
+}
+
+/** A saved session outside any run. */
+export interface SessionRef {
+  session: SessionId;
+  cwd: string;
+  model?: string;
+}
+
+export type When = 'new-turn' | 'steer';
+
+/** What became of an input, according to the CLI's records. */
+export type Lookup =
+  | { type: 'read'; turn: TurnId }
+  /** Proven not delivered: it may be sent again. */
+  | { type: 'absent' }
+  /** Handed over but not read yet: an event will tell. */
+  | { type: 'pending' }
+  | { type: 'unknown' };
+
+export interface Choice {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+export interface Question {
+  id: string;
+  text: string;
+  options: Choice[];
+  multiple: boolean;
+  freeText: boolean;
+}
+
+/** The agent waits for a person. */
+export type Request = { id: RequestId } & (
+  | { type: 'question'; questions: Question[] }
+  | { type: 'approval'; title: string; detail?: string; choices: Choice[] }
+  | { type: 'plan'; plan: string; choices: Choice[] }
+);
+
+export type Answer =
+  /** Per question: the chosen option ids and, if allowed, free text. */
+  | { type: 'answers'; answers: Record<string, { options: string[]; text?: string }> }
+  | { type: 'choice'; choice: string }
+  | { type: 'dismiss' };
+
+/** A tool call: `summary` is "Name · main argument". */
+export interface Step {
+  summary: string;
+  /** The main argument in full. */
+  detail?: string;
+  /** What the agent says the step does. */
+  description?: string;
+}
+
+export type Outcome = 'answered' | 'interrupted' | 'error';
+
+/**
+ * What happens in a session, in order. A backend reports only what the CLI
+ * reports; a missing fact is left out, never guessed.
+ */
+export type Event =
+  | { type: 'ready'; session: SessionId }
+  | { type: 'input-read'; input: InputId; turn: TurnId }
+  /** Proven not delivered: it goes back to the queue. */
+  | { type: 'input-returned'; input: InputId }
+  | { type: 'input-rejected'; input: InputId; reason: string }
+  /** Text the relay did not send: typed in the terminal, or from another session (`from`). */
+  | { type: 'terminal-input'; text: string; from?: string }
+  | { type: 'turn-start'; turn: TurnId }
+  /** `background`: commands and wake-ups still pending. `point`: where this turn can be forked. */
+  | { type: 'turn-end'; turn: TurnId; outcome: Outcome; background?: number; error?: string; point?: Point }
+  | { type: 'text'; text: string }
+  | { type: 'tool'; step: Step }
+  | { type: 'request'; request: Request }
+  | { type: 'request-closed'; id: RequestId; by: 'terminal' | 'relay' | 'gone' }
+  /** One of the CLI's own subagents. `running` is absent where its end is never reported. */
+  | { type: 'subagent'; id: string; label: string; state: 'started' | 'ended' | 'launched'; steps?: Step[] }
+  /** The CLI waits at a menu that is not a request, e.g. a login. Null: no longer. */
+  | { type: 'menu'; what: string | null }
+  | { type: 'compacting' }
+  | { type: 'compacted'; auto: boolean; tokens?: number }
+  | { type: 'warning'; text: string }
+  /** The process lives, but the relay lost its link into it. */
+  | { type: 'detached'; reason: string }
+  | { type: 'exited'; code: number | null };
+
+export interface Session {
+  /** Rejects only if the input was certainly not handed over. Everything later arrives as an event. */
+  submit(input: Input, when: When): Promise<void>;
+  /** End the running turn and nothing else. */
+  interrupt(): Promise<void>;
+  /** False if the request is already closed. */
+  answer(request: RequestId, answer: Answer): Promise<boolean>;
+  /** Works after the process is gone, too. */
+  lookup(input: InputId): Promise<Lookup>;
+  /** Resolves once the process is gone. */
+  stop(): Promise<void>;
+  /** Everything after `after`, then live. Ends after 'exited', or when `signal` fires. */
+  events(after: Cursor | undefined, signal: AbortSignal): AsyncIterable<{ cursor: Cursor; event: Event }>;
+}
+
+export interface Model {
+  value: string;
+  label: string;
+}
+
+export interface ContextReport {
+  model?: string;
+  used: number;
+  total?: number;
+  categories: { name: string; tokens: number }[];
+  /** Account limits, one line each. */
+  limits: string[];
+}
+
+export interface Backend {
+  readonly name: string;
+  readonly caps: Caps;
+  launch(spec: LaunchSpec): Promise<Session>;
+  /** The session of a run started earlier, also if its process has ended since. */
+  reattach(run: RunRef): Promise<Session>;
+  /** Answer from a read-only copy; the session is not touched. Returns the copy, too. */
+  ask(ref: SessionRef, question: string): Promise<{ text: string; session: SessionId }>;
+  context(ref: SessionRef, run?: RunRef): Promise<ContextReport>;
+  models(): Promise<Model[]>;
+  /** Command that opens the session in the CLI's own TUI, for a 'borrowed' terminal. */
+  terminalCommand?(spec: Omit<LaunchSpec, 'start'>, session: SessionId): Promise<string>;
+}

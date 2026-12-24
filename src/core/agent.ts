@@ -1,0 +1,386 @@
+// One agent: its input queue, its process and everything it reports.
+//
+// Events change the record synchronously, so no lock is needed: whatever awaits
+// must check afterwards that the thing it acted on is still the same.
+import { randomUUID } from 'node:crypto';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { Answer, Backend, Event, LaunchSpec, RunRef, Session } from './backend.ts';
+import { UserError } from './errors.ts';
+import { nextInput, prune, stateAfterTurn, stateAfterVerdict, type Input, type InputId, type InputState, type Verdict } from './input.ts';
+import { queuedInputs, statusOf, type AgentRecord, type Display, type Run, type Status } from './record.ts';
+
+/** How long a start or a delivery may take before the thread is told, once. */
+export const STALL_MS = 60_000;
+
+export interface AgentOptions {
+  record: AgentRecord;
+  backend: Backend;
+  /** The agent's own directory. */
+  dir: string;
+  save(): Promise<void>;
+  /** What each launch gets from the rest of the relay. */
+  launchContext(record: AgentRecord): Pick<LaunchSpec, 'instructions' | 'mcp' | 'directory'>;
+  /** Checked again just before an input is sent: its sender may have lost access. */
+  mayStillPost(input: Input): Promise<boolean>;
+  /** Show one item. If it throws, the item is shown again later. */
+  show(item: Display): Promise<void>;
+  /** Pause before that. */
+  showRetryMs?: number;
+  /** Pid of the process that has the session open, if any. */
+  lockHolder(lock: string): number | undefined;
+  log(message: string): void;
+}
+
+export class Agent {
+  readonly record: AgentRecord;
+  readonly backend: Backend;
+  private readonly o: AgentOptions;
+  private session: Session | undefined;
+  /** Follows the current process; resolves when its end was handled. */
+  private following: Promise<void> = Promise.resolve();
+  private launching: Promise<void> | undefined;
+  private readonly closed = new AbortController();
+  private checking = false;
+  private showing = false;
+  private stallTimer: NodeJS.Timeout | undefined;
+
+  constructor(options: AgentOptions) {
+    this.o = options;
+    this.record = options.record;
+    this.backend = options.backend;
+  }
+
+  get status(): Status {
+    return statusOf(this.record);
+  }
+
+  /** Pick up where an earlier relay process stopped. */
+  async restore(): Promise<void> {
+    const { run } = this.record;
+    void this.drainOutbox();
+    if (!run) return;
+    const session = await this.backend.reattach(this.runRef(run));
+    this.follow(session, run);
+    // The relay may have stopped between storing "sending" and handing the input over.
+    const input = this.sending();
+    if (input) await this.lookUp(session, input);
+  }
+
+  /** Stop following. The agent's process keeps running. */
+  detach(): void {
+    this.closed.abort();
+    clearTimeout(this.stallTimer);
+  }
+
+  // ---- process ------------------------------------------------------------------
+
+  start(): Promise<void> {
+    if (this.record.run) throw new UserError(`${this.record.name} is already running.`);
+    const run: Run = { id: randomUUID(), startedAt: Date.now(), phase: 'starting', activeAt: Date.now() };
+    const ref = this.runRef(run);
+    if (this.o.lockHolder(ref.lock)) throw new UserError(`${this.record.name} is still open in a terminal. Quit it there first.`);
+    this.record.run = run;
+    delete this.record.stopAt;
+    return (this.launching = this.launch(run, ref).finally(() => (this.launching = undefined)));
+  }
+
+  private async launch(run: Run, ref: RunRef): Promise<void> {
+    const { record } = this;
+    try {
+      // Stored first: after a crash the process is found again by its run.
+      await this.changed();
+      // Earlier runs have ended and their journals were read.
+      await rm(join(this.o.dir, 'runs'), { recursive: true, force: true });
+      const start = record.session ? { type: 'resume' as const, session: record.session } : record.start;
+      const { name, cwd, model, effort, profile, unattended } = record;
+      const session = await this.backend.launch({ run: ref, start, name, cwd, model, effort, profile, unattended, ...this.o.launchContext(record) });
+      this.follow(session, run);
+    } catch (error) {
+      record.run = undefined;
+      await this.changed();
+      throw error;
+    }
+  }
+
+  /** Resolves once the process is gone and its end was handled. The queue is kept. */
+  async stop(): Promise<void> {
+    await this.launching?.catch(() => {});
+    if (!this.record.run || !this.session) return;
+    await this.session.stop();
+    await this.following;
+  }
+
+  async restart(changes: Partial<Pick<AgentRecord, 'model' | 'effort' | 'profile'>> = {}): Promise<void> {
+    await this.stop();
+    Object.assign(this.record, changes);
+    await this.start();
+  }
+
+  /** End the running turn and nothing else; the queue goes on with its next input. */
+  async interrupt(): Promise<void> {
+    if (!this.session || !this.record.run?.turn) throw new UserError(`${this.record.name} is not working on anything.`);
+    await this.session.interrupt();
+  }
+
+  /** False if the request was already answered or has gone. */
+  async answer(request: string, answer: Answer): Promise<boolean> {
+    if (!this.session || !this.record.requests.some((r) => r.id === request)) return false;
+    return this.session.answer(request, answer);
+  }
+
+  async stopAt(when: 'turn-end' | 'idle'): Promise<void> {
+    this.record.stopAt = when;
+    await this.changed();
+    this.stopIfDue();
+  }
+
+  private stopIfDue(): void {
+    const { stopAt, run, inputs } = this.record;
+    if (!stopAt || !run || run.phase !== 'ready' || run.turn) return;
+    if (stopAt === 'idle' && (run.background || inputs.some((i) => i.state.type === 'queued' || i.state.type === 'sending'))) return;
+    void this.stop().catch((error: Error) => this.o.log(`${this.record.name}: could not stop: ${error.message}`));
+  }
+
+  /** Its current process. */
+  get ref(): RunRef | undefined {
+    return this.record.run && this.runRef(this.record.run);
+  }
+
+  private runRef(run: Run): RunRef {
+    const { name, id } = this.record;
+    return { id: run.id, dir: join(this.o.dir, 'runs', run.id), lock: join(this.o.dir, 'lock'), tmux: `relay-${name}-${id.slice(0, 6)}` };
+  }
+
+  // ---- input --------------------------------------------------------------------
+
+  /** Queue an input. Resolves once it is stored; false if this id was queued before. */
+  async post(input: Omit<Input, 'state' | 'at'>): Promise<boolean> {
+    const known = this.record.inputs.some((i) => i.id === input.id);
+    if (!known) {
+      const added: Input = { ...input, at: Date.now(), state: { type: 'queued' } };
+      this.record.inputs = prune([...this.record.inputs, added]);
+      this.display(shownInput(added));
+    }
+    await this.changed();
+    return !known;
+  }
+
+  /** Take back an input that was not sent yet. */
+  async recall(id: InputId): Promise<boolean> {
+    const input = this.record.inputs.find((i) => i.id === id);
+    if (input?.state.type !== 'queued') return false;
+    this.setState(input, { type: 'recalled' });
+    await this.changed();
+    return true;
+  }
+
+  /** A person says what became of an unknown input. */
+  async resolve(id: InputId, verdict: Verdict): Promise<boolean> {
+    const input = this.record.inputs.find((i) => i.id === id);
+    if (input?.state.type !== 'unknown') return false;
+    this.setState(input, stateAfterVerdict(verdict));
+    await this.changed();
+    return true;
+  }
+
+  private sending(): Input | undefined {
+    return this.record.inputs.find((i) => i.state.type === 'sending');
+  }
+
+  private setState(input: Input, state: InputState): void {
+    input.state = state;
+    this.display(shownInput(input));
+  }
+
+  /** Send the next input if it may go now. */
+  private async pump(): Promise<void> {
+    const { record, session } = this;
+    const { run } = record;
+    if (this.checking || !session || run?.phase !== 'ready' || record.stopAt === 'turn-end') return;
+    const next = () => nextInput(record.inputs, { busy: !!run.turn, steer: this.backend.caps.steer });
+    const input = next();
+    if (!input) return;
+
+    this.checking = true;
+    const allowed = await this.o.mayStillPost(input).catch(() => false).finally(() => (this.checking = false));
+    if (record.run !== run || next() !== input) return this.pump();
+    if (!allowed) {
+      this.setState(input, { type: 'failed', reason: 'its sender may no longer post here' });
+      return void (await this.changed());
+    }
+
+    const sending: InputState = { type: 'sending', since: Date.now() };
+    this.setState(input, sending);
+    await this.changed();
+    if (record.run !== run || input.state !== sending) return;
+    try {
+      await session.submit(input, run.turn ? 'steer' : 'new-turn');
+    } catch (error) {
+      if (input.state !== sending) return;
+      this.setState(input, { type: 'failed', reason: (error as Error).message });
+      await this.changed();
+    }
+  }
+
+  /** Settle an input that was being sent when the relay or the CLI stopped. */
+  private async lookUp(session: Session, input: Input): Promise<void> {
+    const { state } = input;
+    const found = await session.lookup(input.id).catch(() => ({ type: 'unknown' as const }));
+    if (input.state !== state) return; // an event told meanwhile
+    switch (found.type) {
+      case 'pending': return;
+      case 'read': this.setState(input, found); break;
+      case 'absent': this.setState(input, { type: 'queued' }); break;
+      case 'unknown': this.setState(input, { type: 'unknown' }); break;
+    }
+    await this.changed();
+  }
+
+  // ---- events -------------------------------------------------------------------
+
+  private follow(session: Session, run: Run): void {
+    this.session = session;
+    this.following = this.consume(session, run);
+  }
+
+  private async consume(session: Session, run: Run): Promise<void> {
+    try {
+      for await (const { cursor, event } of session.events(run.cursor, this.closed.signal)) {
+        if (event.type === 'exited') return await this.ended(session, event);
+        this.apply(run, event);
+        run.cursor = cursor;
+        void this.changed();
+      }
+    } catch (error) {
+      this.o.log(`${this.record.name}: event stream failed: ${(error as Error).stack}`);
+      this.apply(run, { type: 'detached', reason: (error as Error).message });
+      await this.changed();
+    }
+  }
+
+  private apply(run: Run, event: Exclude<Event, { type: 'exited' }>): void {
+    const { record } = this;
+    const input = 'input' in event ? record.inputs.find((i) => i.id === event.input) : undefined;
+    switch (event.type) {
+      case 'ready':
+        if (record.session && record.session !== event.session) this.display({ type: 'session-changed' });
+        record.session = event.session;
+        run.phase = 'ready';
+        return;
+      case 'input-read':
+        if (input && ['queued', 'sending', 'unknown'].includes(input.state.type)) this.setState(input, { type: 'read', turn: event.turn });
+        return;
+      case 'input-returned':
+        if (input?.state.type === 'sending') this.setState(input, { type: 'queued' });
+        return;
+      case 'input-rejected':
+        if (input?.state.type === 'sending') this.setState(input, { type: 'failed', reason: event.reason });
+        return;
+      case 'turn-start':
+        run.turn = event.turn;
+        run.activeAt = Date.now();
+        return this.display(event);
+      case 'turn-end':
+        for (const i of record.inputs) if (i.state.type === 'read' && i.state.turn === event.turn) this.setState(i, stateAfterTurn(event.outcome));
+        if (run.turn === event.turn) delete run.turn;
+        run.background = event.background;
+        run.activeAt = Date.now();
+        this.display(event);
+        return this.stopIfDue();
+      case 'request':
+        if (record.requests.some((r) => r.id === event.request.id)) return;
+        record.requests.push(event.request);
+        return this.display(event);
+      case 'request-closed':
+        if (!record.requests.some((r) => r.id === event.id)) return;
+        record.requests = record.requests.filter((r) => r.id !== event.id);
+        return this.display(event);
+      case 'menu':
+        if (event.what === null) return void delete run.menu;
+        run.menu = event.what;
+        return this.display({ type: 'menu', what: event.what });
+      case 'detached':
+        run.phase = 'detached';
+        return this.display(event);
+      default:
+        return this.display(event);
+    }
+  }
+
+  /** The process is gone: settle everything that depended on it, in one step. */
+  private async ended(session: Session, event: Extract<Event, { type: 'exited' }>): Promise<void> {
+    const { record } = this;
+    this.session = undefined;
+    const input = this.sending();
+    // Before anything is stored: after a crash here the whole step is repeated.
+    if (input) await this.lookUp(session, input);
+    for (const i of record.inputs) if (i.state.type === 'read') this.setState(i, { type: 'interrupted' });
+    for (const { id } of record.requests) this.display({ type: 'request-closed', id, by: 'gone' });
+    record.requests = [];
+    record.run = undefined;
+    delete record.stopAt;
+    this.display(event);
+    await this.changed();
+  }
+
+  // ---- display ------------------------------------------------------------------
+
+  private display(item: Display): void {
+    this.record.outbox.push(item);
+    void this.drainOutbox();
+  }
+
+  private async drainOutbox(): Promise<void> {
+    if (this.showing) return;
+    this.showing = true;
+    const { outbox } = this.record;
+    while (outbox.length && !this.closed.signal.aborted) {
+      try {
+        await this.o.show(outbox[0]!);
+        outbox.shift();
+        await this.o.save();
+      } catch (error) {
+        this.o.log(`${this.record.name}: could not show ${outbox[0]?.type}: ${(error as Error).message}`);
+        await new Promise((resolve) => setTimeout(resolve, this.o.showRetryMs ?? 5000).unref());
+      }
+    }
+    this.showing = false;
+  }
+
+  /** Save, then see what the change allows. */
+  private async changed(): Promise<void> {
+    this.watchForStall();
+    const saved = this.o.save();
+    void this.pump().catch((error: Error) => this.o.log(`${this.record.name}: ${error.message}`));
+    await saved;
+  }
+
+  /** A start or a delivery that takes long may wait for a person: say so once, change nothing. */
+  private watchForStall(): void {
+    clearTimeout(this.stallTimer);
+    const { run } = this.record;
+    const input = this.sending();
+    if (!run || this.closed.signal.aborted) return;
+    let since: number | undefined;
+    if (run.phase === 'starting' && !run.slowNoticed) since = run.startedAt;
+    else if (input?.state.type === 'sending' && !run.turn && run.stalledInput !== input.id) since = input.state.since;
+    if (since === undefined) return;
+    this.stallTimer = setTimeout(() => {
+      if (run.phase === 'starting') run.slowNoticed = true;
+      else run.stalledInput = input!.id;
+      this.display({ type: 'stalled', what: run.phase === 'starting' ? 'start' : 'input' });
+      void this.changed();
+    }, Math.max(0, since + STALL_MS - Date.now()));
+    this.stallTimer.unref();
+  }
+
+  /** Number of inputs that wait to be sent. */
+  get queued(): number {
+    return queuedInputs(this.record).length;
+  }
+}
+
+function shownInput({ id, origin, state, ref }: Input): Display {
+  return { type: 'input', id, origin, state, ...(ref !== undefined && { ref }) };
+}

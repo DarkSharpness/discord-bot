@@ -1,6 +1,7 @@
 # Relay rewrite: design
 
-Status: draft for review, 2026-12-24. Nothing here is implemented yet.
+Status: approved 2026-12-24, being implemented on branch `relay-v2`. This document follows the code: where
+building it showed something to be different, the text says what is true now.
 
 Interfaces are written in Rust-like notation because `enum` and `trait` say what is meant most
 directly. The code stays TypeScript.
@@ -68,16 +69,15 @@ host/       processes, locks, journals
 ```rust
 trait Backend {
     fn caps(&self) -> Caps;
-    fn launch(&self, spec: LaunchSpec) -> Result<Session>;   // new | resume(id)
+    fn launch(&self, spec: LaunchSpec) -> Result<Session>;   // spec.start says how
     fn reattach(&self, run: RunRef) -> Result<Session>;      // after a relay restart
-    fn fork(&self, id: SessionId, at: Option<Point>) -> Result<SessionId>;
     fn ask(&self, id: SessionId, question: &str) -> Result<String>;   // side question
     fn context(&self, id: SessionId) -> Result<ContextReport>;
     fn models(&self) -> Vec<Model>;
 }
 
 trait Session {
-    fn submit(&self, input: &Input, when: When);
+    fn submit(&self, input: &Input, when: When) -> Result<()>;   // Err: certainly not handed over
     fn interrupt(&self) -> Result<()>;
     fn answer(&self, request: RequestId, answer: Answer) -> Result<()>;
     fn lookup(&self, input: InputId) -> Lookup;
@@ -85,8 +85,9 @@ trait Session {
     fn events(&self, after: Cursor) -> Stream<(Cursor, Event)>;
 }
 
+enum Start  { New, Resume(SessionId), Fork(SessionId, Option<Point>) }
 enum When   { NewTurn, Steer }          // Steer: after the running tool, interrupts nothing
-enum Lookup { Read, Absent, Unknown }
+enum Lookup { Read(TurnId), Absent, Pending, Unknown }   // Pending: an event will tell
 
 struct Caps {
     steer: bool,             // may submit during a turn
@@ -103,25 +104,32 @@ struct Caps {
 | `remote_approval` | no on accounts with the built-in organization guard (8.1) | yes | yes |
 | `terminal` | shared | shared | borrowed |
 
+A `RunRef` names one process: its directory (journals, settings, sockets), the agent's lock and the tmux
+session. It is stored before the process is started, so a relay that dies in between finds the process again.
+
 Model and mode change through `/restart`, as today, so there is no live setter. The relay's record
 is what a session starts with; a model picked at the terminal lasts until the next restart.
 
 ### Events
 
-One ordered stream per session. The relay stores the cursor of the last event it handled.
+One ordered stream per session. The relay stores the cursor of the last event it handled, in the same write
+as the effects of that event. What has to be shown goes into a stored outbox in that write, too, and leaves
+it once it was shown. So Discord being slow or down never delays an agent, and nothing is lost.
 
 ```rust
 enum Event {
     Ready { session: SessionId },
     InputRead { input: InputId, turn: TurnId },
+    InputReturned { input: InputId },                // proven not delivered: back to the queue
     InputRejected { input: InputId, reason: String },
-    TerminalInput { text: String, turn: TurnId },    // a person typed in the TUI
+    TerminalInput { text: String, from: Option<String> },   // typed in the TUI, or sent by another session
     TurnStart { turn: TurnId },
     TurnEnd { turn: TurnId, outcome: Answered | Interrupted | Error, background: Option<u32> },
     Text { .. }, Tool { .. },
     Request { id: RequestId, kind: Question | Approval | Plan, .. },
     RequestClosed { id: RequestId, by: Terminal | Relay | Gone },
-    Subagent { .. }, Compacting, Compacted { .. },
+    Subagent { .. }, Compacting, Compacted { .. }, Warning { text: String },
+    Menu { what: Option<String> },     // the CLI waits at a menu of its own (section 6)
     Detached { reason: String },       // the process lives, but our link into it is lost
     Exited { code: Option<i32> },
 }
@@ -258,11 +266,19 @@ No relay logic depends on them. They do not apply to Agy.
 
 Discord messages wait meanwhile, by the ordinary rule for a stopped agent.
 
-Two writers on one session lose messages [T], so every process that opens a session, for all three
-CLIs, holds an exclusive lock on it. The command in step 2 is a thin wrapper that takes the lock and
-runs `agy`. While it is held, `/restart` refuses and says that the terminal is still open. The kernel
-releases the lock when the process ends, including after a crash or a lost SSH connection. Commands
-started by the agent must not inherit the lock.
+Two writers on one session lose messages [T], so whatever opens a session, for all three CLIs, holds an
+exclusive kernel lock (`flock`). An agent has exactly one session, so there is one lock per agent.
+
+The lock belongs to a small **keeper** process that runs the CLI as its child: [T]
+
+- The CLI does not inherit the lock, so commands it leaves running cannot keep it.
+- If the keeper is killed, the kernel kills the CLI (parent-death signal). The lock is therefore never free
+  while the CLI still writes.
+- The keeper writes the CLI's exit code to the run's journal. If even the keeper was killed, the free lock
+  tells the relay that the run is over.
+
+The command in step 2 runs `agy` under the same keeper. While it is open, `/restart` refuses and says so. The
+relay sees who holds the lock in `/proc/locks`; it never takes the lock to test it.
 
 What was said at the terminal is not copied to Discord. Agy itself remembers it.
 
@@ -396,7 +412,7 @@ permission profiles, and the guards on native cross-agent messages.
 | 8 | Claude: can plan approval be answered from Discord like a question? Codex and Agy: same question | terminal, or a reply in words |
 | 9 | Claude: does the mod report that the CLI waits at a menu of its own? | only the 60 s notice |
 | 10 | All: does a session created by the old relay resume under the new backend with its full history? Test on copies first | that agent stays on the old code, or starts anew with a summary |
-| 11 | All: is the lock released and not inherited by commands the agent started? | a different lock holder |
+| 11 | ~~All: is the lock released and not inherited by commands the agent started?~~ Yes, with the keeper of section 7. [T] | |
 
 ## 13. Decisions for review
 

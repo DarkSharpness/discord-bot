@@ -1,0 +1,212 @@
+// What every backend must do, whatever CLI is behind it. The same tests run
+// against the fake, against stand-ins that speak a CLI's protocol, and by hand
+// against the real CLIs.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { describe, it } from 'node:test';
+import type { Agent } from '../../src/core/agent.ts';
+import type { Answer, Backend } from '../../src/core/backend.ts';
+import { person, relay, temporary, until, type Relay } from '../support/agent.ts';
+
+export interface Harness {
+  backend: Backend;
+  /** Words that make this CLI do something. */
+  say: {
+    reply(word: string): string;
+    /** Run a tool for `ms`, then say `word`. */
+    work(ms: number, word: string): string;
+    /** Ask one question: red or blue. Then name the choice. */
+    ask(): string;
+  };
+  /** Kill the CLI as a crash would. */
+  crash(agent: Agent): Promise<void>;
+  /** Type in the agent's shared terminal and press Enter. */
+  type?(agent: Agent, text: string): Promise<void>;
+  /** Directory the CLI works in; the test's own if absent. */
+  cwd?: string;
+  close(): Promise<void>;
+}
+
+export interface ContractOptions {
+  /** How long one step may take. */
+  patience?: number;
+  /** Length of the work in which other things happen. */
+  workMs?: number;
+  /** Run only these tests (real CLIs with little quota). */
+  only?: RegExp;
+}
+
+export function contract(name: string, open: () => Promise<Harness>, { patience = 5000, workMs = 300, only }: ContractOptions = {}): void {
+  const test = (title: string, body: (h: Harness, r: Relay) => Promise<void>) =>
+    it(title, { skip: only && !only.test(title) }, async () => {
+      await using tmp = await temporary();
+      const h = await open();
+      const relays: Relay[] = [];
+      try {
+        const r = await relay(h.backend, tmp.dir, { cwd: h.cwd });
+        const restarted = r.restarted.bind(r);
+        r.restarted = async () => {
+          const next = await restarted();
+          relays.push(next);
+          return next;
+        };
+        relays.push(r);
+        await body(h, r);
+      } finally {
+        await relays.at(-1)?.agent.stop();
+        for (const r of relays) r.agent.detach();
+        await h.close();
+      }
+    });
+  const post = async ({ agent }: Relay, text: string) => {
+    const id = randomUUID();
+    await agent.post({ id, origin: person, text, files: [] });
+    return id;
+  };
+  const reaches = (r: Relay, id: string, state: string) => until(() => r.state(id) === state, `input to be ${state}; it is ${r.state(id)}`, patience);
+  const works = (r: Relay) => until(() => r.shown.some((d) => d.type === 'tool'), 'a tool call', patience);
+  const said = (r: Relay, word: string) => r.texts().filter((t) => t.includes(word)).length;
+
+  describe(`${name}: contract`, () => {
+    test('a message posted before the start is read once and answered', async (h, r) => {
+      const id = await post(r, h.say.reply('ALPHA'));
+      assert.equal(r.state(id), 'queued');
+      await r.agent.start();
+      await reaches(r, id, 'done');
+      await until(() => said(r, 'ALPHA') === 1, 'the answer', patience);
+      assert.equal(r.agent.status, 'idle');
+      assert.ok(r.agent.record.session);
+      const states = () => r.shown.flatMap((d) => (d.type === 'input' ? [d.state.type] : []));
+      await until(() => states().at(-1) === 'done', 'the last state to be shown', patience);
+      assert.deepEqual(states(), ['queued', 'sending', 'read', 'done']);
+    });
+
+    test('a message sent during a turn is handled without cutting the tool short', async (h, r) => {
+      await r.agent.start();
+      const first = await post(r, h.say.work(workMs, 'BRAVO'));
+      await works(r);
+      const second = await post(r, h.say.reply('CHARLIE'));
+      await reaches(r, first, 'done');
+      await reaches(r, second, 'done');
+      await until(() => said(r, 'CHARLIE'), 'the second answer', patience);
+      const turns = r.shown.filter((d) => d.type === 'turn-end');
+      assert.ok(turns.every((d) => d.outcome === 'answered'));
+      if (!h.backend.caps.steer) assert.equal(turns.length, 2);
+    });
+
+    test('an interrupt ends the turn only; the queue goes on', async (h, r) => {
+      await r.agent.start();
+      const first = await post(r, h.say.work(patience, 'NEVER'));
+      await works(r);
+      if (h.backend.caps.receipt) await reaches(r, first, 'read');
+      await r.agent.interrupt();
+      await reaches(r, first, 'interrupted');
+      const second = await post(r, h.say.reply('DELTA'));
+      await reaches(r, second, 'done');
+      assert.equal(said(r, 'NEVER'), 0);
+    });
+
+    test('a question is answered from outside the terminal, once', async (h, r) => {
+      await r.agent.start();
+      const id = await post(r, h.say.ask());
+      const request = await until(() => r.agent.record.requests[0], 'the question', patience);
+      assert.equal(request.type, 'question');
+      assert.equal(r.agent.status, 'waiting');
+      const question = request.type === 'question' ? request.questions[0]! : assert.fail();
+      const blue = question.options.find((o) => /blue/i.test(o.label))!;
+      const answer: Answer = { type: 'answers', answers: { [question.id]: { options: [blue.id] } } };
+      assert.equal(await r.agent.answer(request.id, answer), true);
+      await reaches(r, id, 'done');
+      assert.ok(r.texts().some((t) => /blue/i.test(t)));
+      assert.equal(await r.agent.answer(request.id, answer), false);
+      assert.ok(r.shown.some((d) => d.type === 'request-closed' && d.by === 'relay'));
+    });
+
+    test('a relay restart during a turn loses and repeats nothing', async (h, r) => {
+      await r.agent.start();
+      const first = await post(r, h.say.work(workMs, 'ECHO'));
+      await works(r);
+      const next = await r.restarted();
+      await reaches(next, first, 'done');
+      await until(() => said(next, 'ECHO') === 1, 'the answer', patience);
+      const second = await post(next, h.say.reply('FOXTROT'));
+      await reaches(next, second, 'done');
+      assert.equal(said(r, 'ECHO') + said(next, 'ECHO'), 1);
+    });
+
+    test('a crash ends the running turn; the session resumes with waiting messages', async (h, r) => {
+      await r.agent.start();
+      const first = await post(r, h.say.work(patience, 'NEVER'));
+      await works(r);
+      await h.crash(r.agent);
+      await until(() => r.agent.status === 'stopped', 'the end of the process', patience);
+      assert.ok(['interrupted', 'unknown'].includes(r.state(first)!), r.state(first));
+      if (r.state(first) === 'unknown') await r.agent.resolve(first, 'drop');
+      const second = await post(r, h.say.reply('GOLF'));
+      assert.equal(r.state(second), 'queued');
+      const { session } = r.agent.record;
+      await r.agent.start();
+      await reaches(r, second, 'done');
+      assert.equal(r.agent.record.session, session);
+    });
+
+    for (const at of ['sending', 'read'] as const) {
+      test(`a crash while an input is ${at} never leaves it both delivered and queued`, async (h, r) => {
+        if (at === 'read' && !h.backend.caps.receipt) return;
+        await r.agent.start();
+        await until(() => r.agent.status === 'idle', 'the start', patience);
+        const id = await post(r, h.say.reply('HOTEL'));
+        await until(() => r.shown.some((d) => d.type === 'input' && d.id === id && d.state.type === at), at, patience);
+        await h.crash(r.agent);
+        await until(() => r.agent.status === 'stopped', 'the end of the process', patience);
+        const state = r.state(id)!;
+        assert.ok(['queued', 'interrupted', 'unknown', 'done'].includes(state), state);
+        await r.agent.start();
+        if (state === 'unknown') await r.agent.resolve(id, 'again');
+        if (state === 'queued' || state === 'unknown') await reaches(r, id, 'done');
+        else assert.equal(r.state(id), state);
+      });
+    }
+
+    test('a second process on the same session is refused', async (h, r) => {
+      const id = await post(r, h.say.reply('INDIA'));
+      await r.agent.start();
+      await reaches(r, id, 'done');
+      const { name, cwd, profile, session } = r.agent.record;
+      const run = { ...r.agent.ref!, id: 'second', dir: `${r.agent.ref!.dir}-second`, tmux: `${r.agent.ref!.tmux}-second` };
+      await assert.rejects(
+        h.backend.launch({ run, start: { type: 'resume', session: session! }, name, cwd, profile, instructions: '', mcp: [], directory: '' }),
+        /open/,
+      );
+      const second = await post(r, h.say.reply('JULIET'));
+      await reaches(r, second, 'done');
+    });
+
+    test('stopping keeps the queue, and a fork is a session of its own', async (h, r) => {
+      const id = await post(r, h.say.reply('KILO'));
+      await r.agent.start();
+      await reaches(r, id, 'done');
+      await r.agent.stop();
+      assert.equal(r.agent.status, 'stopped');
+      await using tmp = await temporary();
+      const fork = await relay(h.backend, tmp.dir, { cwd: h.cwd, record: { start: { type: 'fork', session: r.agent.record.session! } } });
+      const second = await post(fork, h.say.reply('LIMA'));
+      await fork.agent.start();
+      await reaches(fork, second, 'done');
+      assert.notEqual(fork.agent.record.session, r.agent.record.session);
+      await fork.agent.stop();
+      fork.agent.detach();
+    });
+
+    test('what a person types in a shared terminal is reported', async (h, r) => {
+      if (!h.type) return;
+      await r.agent.start();
+      await until(() => r.agent.status === 'idle', 'the start', patience);
+      const text = h.say.reply('MIKE');
+      await h.type(r.agent, text);
+      await until(() => r.shown.some((d) => d.type === 'terminal-input' && d.text === text), 'the typed text', patience);
+      await until(() => said(r, 'MIKE') === 1, 'the answer', patience);
+      assert.equal(r.agent.record.inputs.length, 0);
+    });
+  });
+}

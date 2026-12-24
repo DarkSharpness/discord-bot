@@ -1,0 +1,66 @@
+// One message on its way to an agent, and the rules for its state.
+import type { Outcome, TurnId } from './backend.ts';
+
+export type InputId = string;
+export type AgentId = string;
+
+export type Origin =
+  | { type: 'person'; user: string }
+  | { type: 'agent'; id: AgentId; name: string }
+  | { type: 'subagent'; id: AgentId; name: string }
+  | { type: 'watch'; id: AgentId; name: string };
+
+export type InputState =
+  | { type: 'queued' }
+  | { type: 'sending'; since: number }
+  | { type: 'read'; turn: TurnId }
+  | { type: 'done' }
+  /** Read, but its turn was cut short. Never sent again. */
+  | { type: 'interrupted' }
+  | { type: 'recalled' }
+  /** Certainly not delivered. */
+  | { type: 'failed'; reason: string }
+  /** May or may not have been delivered. Blocks the queue until a person decides. */
+  | { type: 'unknown' };
+
+export interface Input {
+  id: InputId;
+  origin: Origin;
+  text: string;
+  files: string[];
+  at: number;
+  state: InputState;
+  /** Set by the display layer to find its message again. */
+  ref?: string;
+}
+
+export type Verdict = 'arrived' | 'again' | 'drop';
+
+const SETTLED = new Set<InputState['type']>(['done', 'interrupted', 'recalled', 'failed']);
+export const isSettled = (input: Input): boolean => SETTLED.has(input.state.type);
+
+/** The input to send next, if any may be sent now. */
+export function nextInput(inputs: readonly Input[], now: { busy: boolean; steer: boolean }): Input | undefined {
+  if (now.busy && !now.steer) return undefined;
+  // One at a time, and nothing overtakes an input whose fate is unknown.
+  if (inputs.some((i) => i.state.type === 'sending' || i.state.type === 'unknown')) return undefined;
+  return inputs.find((i) => i.state.type === 'queued');
+}
+
+export function stateAfterTurn(outcome: Outcome): InputState {
+  return outcome === 'answered' ? { type: 'done' } : { type: 'interrupted' };
+}
+
+export function stateAfterVerdict(verdict: Verdict): InputState {
+  switch (verdict) {
+    case 'arrived': return { type: 'done' };
+    case 'again': return { type: 'queued' };
+    case 'drop': return { type: 'recalled' };
+  }
+}
+
+/** Settled inputs are kept for a while, so that a repeated request is recognized. */
+export function prune(inputs: readonly Input[], keep = 200): Input[] {
+  let extra = inputs.filter(isSettled).length - keep;
+  return inputs.filter((i) => !isSettled(i) || extra-- <= 0);
+}

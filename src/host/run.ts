@@ -1,0 +1,72 @@
+// Start, find and stop the process of one run.
+import { mkdir, readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import type { RunRef } from '../core/backend.ts';
+import { UserError } from '../core/errors.ts';
+import { follow, type Entry } from './journal.ts';
+import { eventsFile, pidFile } from './keeper.ts';
+import { locked, lockHolder } from './lock.ts';
+import type { Tmux, Window } from './tmux.ts';
+
+const KEEPER = fileURLToPath(new URL('./keeper.ts', import.meta.url));
+/** Longer than the keeper waits for its CLI. */
+const STOP_MS = 15_000;
+const POLL_MS = 100;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Command line that runs `argv` under a keeper. */
+export const kept = (run: RunRef, argv: string[]): string[] => locked(run.lock, [process.execPath, KEEPER, run.dir, run.lock, ...argv]);
+
+/** Start a run in its own tmux session. `window.command` must take the lock (see `kept`). */
+export async function startRun(tmux: Tmux, run: RunRef, window: Window): Promise<void> {
+  await mkdir(run.dir, { recursive: true, mode: 0o700 });
+  await tmux.open(run.tmux, window);
+  // The keeper holds the lock before it writes its pid. If it cannot get the lock, the window closes.
+  while (!(await pidOf(run))) {
+    if (!(await tmux.has(run.tmux))) {
+      if (await pidOf(run)) return; // it started and ended already: the journal says how
+      if (lockHolder(run.lock)) throw new UserError('Another process has this session open.');
+      throw new Error('The process ended before it could open the session.');
+    }
+    await sleep(POLL_MS);
+  }
+}
+
+async function pidOf(run: RunRef): Promise<number | undefined> {
+  return readFile(pidFile(run.dir), 'utf8').then((text) => Number(text) || undefined, () => undefined);
+}
+
+/** Pid of the run's keeper, if it is still alive. */
+export async function keeperOf(run: RunRef): Promise<number | undefined> {
+  const pid = await pidOf(run);
+  return pid !== undefined && lockHolder(run.lock) === pid ? pid : undefined;
+}
+
+/** Ask the run to end and wait until it has. */
+export async function stopRun(tmux: Tmux, run: RunRef): Promise<void> {
+  const signal = async (name: NodeJS.Signals) => {
+    const pid = await keeperOf(run);
+    if (pid) process.kill(pid, name);
+  };
+  await signal('SIGTERM');
+  for (const deadline = Date.now() + STOP_MS; await keeperOf(run); await sleep(POLL_MS)) {
+    if (Date.now() > deadline) await signal('SIGKILL');
+  }
+  await tmux.kill(run.tmux);
+}
+
+/**
+ * The records of a run's event journal, always ended by an 'exited' record,
+ * even if the keeper was killed before it could write one.
+ */
+export async function* followRun(tmux: Tmux, run: RunRef, offset: number, signal: AbortSignal): AsyncGenerator<Entry> {
+  const finished = async () => ((await pidOf(run)) === undefined ? !(await tmux.has(run.tmux)) : !(await keeperOf(run)));
+  await mkdir(run.dir, { recursive: true, mode: 0o700 });
+  for await (const entry of follow(eventsFile(run.dir), offset, signal, finished)) {
+    yield entry;
+    offset = entry.end;
+    if (entry.record.type === 'exited') return;
+  }
+  if (!signal.aborted) yield { record: { type: 'exited', code: null }, end: offset };
+}
