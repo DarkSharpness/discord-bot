@@ -510,6 +510,7 @@ export class Room {
       normalize(other.text) === normalize(item.text)))) this.ambiguous = true;
     for (const item of items) {
       item.read = true;
+      item.turnSeq = this.session.progress.turnSeq ?? 0;
       item.state = 'working';
       if (!item.userId || item.uncertain || (this.requester && this.requester !== item.userId)) {
         this.ambiguous = true;
@@ -522,8 +523,8 @@ export class Room {
     void this.ctx.store.save();
   }
 
-  private async settle(done: boolean, all = !done): Promise<void> {
-    const settled = this.inFlight.filter(t => all || t.read);
+  private async settle(done: boolean, all = !done, seq = this.session.progress.turnSeq ?? 0): Promise<void> {
+    const settled = this.inFlight.filter(t => all || (t.read && (t.turnSeq ?? 0) === seq));
     if (!settled.length) return;
     this.inFlight = this.inFlight.filter(t => !settled.includes(t));
     await Promise.all(settled.filter(t => !t.silent).map(t => this.react(t.id, done && t.read ? DONE : '❓')));
@@ -753,15 +754,32 @@ export class Room {
         this.ambiguous = false;
         void this.settle(false, false);
       },
-      turnEnded: (confirmed = true) => {
+      priorInputs: (seq, confirmed) => { void this.settle(confirmed, false, seq); },
+      turnAdvanced: () => {
+        // A later prompt is already running. Never kill it or release the queue for an earlier Stop.
+        this.requester = undefined;
+        this.ambiguous = false;
+        this.turnMessages = [];
+        this.stopAfterTurn = false;
+      },
+      turnEnded: (confirmed = true, advancing = false) => {
         if (this.compactNotice) void this.endCompacting('-# 🗜️ Compaction did not finish.').catch(() => {});
         this.requester = undefined;
         this.ambiguous = false;
         if (confirmed) this.checkpoint();
         else this.turnMessages = [];
+        if (advancing) {
+          this.stopAfterTurn = false;
+          void this.settle(confirmed, false);
+          return;
+        }
         if (this.stopAfterTurn) {
           this.stopAfterTurn = false;
-          void this.settle(confirmed, false).then(() => this.session.kill());
+          const launch = this.session.progress;
+          const next = (launch.turnSeq ?? 0) + 1;
+          void this.settle(confirmed, false).then(() => {
+            if (launch === this.session.progress && launch.turnSeq === next && !this.session.busy) return this.session.kill();
+          });
           return;
         }
         void this.settle(confirmed, false).then(() => this.drain());

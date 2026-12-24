@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -436,4 +436,195 @@ test('a withdrawn long message cannot displace the next queued item during file 
   await room.drain();
   assert.equal(sent.length, 1);
   assert.match(sent[0]!, /survivor/);
+});
+
+/** Replay the two append-only streams independently, with no CLI or Discord calls. */
+async function boundary(t: TestContext, kind: string, same = false) {
+  const { room, record, dir, session } = await fixture(t, kind);
+  const file = record.agent.transcript = join(dir, 'turns.jsonl');
+  const hooks = join(session.stateDir, 'events.jsonl');
+  await mkdir(session.stateDir, { recursive: true });
+  const reactions: string[] = [];
+  room['react'] = async (id, emoji) => { reactions.push(id + emoji); };
+  room['updateTyping'] = () => {};
+  room.drain = async () => {};
+  for (const id of ['A', 'B']) {
+    record.inFlight ??= [];
+    record.inFlight.push({ id, userId: id, text: same ? 'ok' : id, read: false, state: 'waiting' });
+  }
+  const transcript = async (...rows: unknown[]) => {
+    await appendFile(file, lines(...rows));
+    await session['pollTranscript']();
+  };
+  const events = async (...rows: unknown[]) => {
+    await appendFile(hooks, lines(...rows));
+    await session['pollEvents']();
+  };
+  return { transcript, events, room, record, session, reactions };
+}
+
+const second = Date.parse('2026-12-24T00:00:25Z');
+const agyInput = (step_index: number, text: string) => ({
+  type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>\n' + text + '\n</USER_REQUEST>',
+  step_index, created_at: new Date(second).toISOString(),
+});
+const startAgy = (step: number, lastUserInput: string) => ({
+  hookEventName: 'PreInvocation', invocationNum: 0, initialNumSteps: step + 1, lastUserInput, relay_received_at: second + 175,
+});
+const stopAgy = (lastUserInput: string) => ({ hookEventName: 'Stop', lastUserInput, relay_received_at: second + 26 });
+
+for (const order of ['transcript first', 'hooks first', 'stop first', 'both transcripts first', 'both hooks first']) {
+  for (const same of [false, true]) test('Agy consecutive turns: ' + order + (same ? ', identical prompts' : ''), async t => {
+    const { transcript, events, session, room, reactions } = await boundary(t, 'agy', same);
+    const a = same ? 'ok' : 'A', b = same ? 'ok' : 'B';
+    if (order === 'both hooks first') await events(startAgy(0, a), stopAgy(a), startAgy(33, b), stopAgy(b));
+    if (order === 'both transcripts first') await transcript(agyInput(0, a), agyInput(33, b));
+    else await transcript(agyInput(0, a));
+    if (order.startsWith('both')) {
+      if (order === 'both hooks first') await transcript(agyInput(33, b));
+      else await events(startAgy(0, a), stopAgy(a), startAgy(33, b), stopAgy(b));
+    } else {
+      await events(startAgy(0, a));
+      if (order === 'transcript first') await transcript(agyInput(33, b));
+      if (order === 'stop first') await events(stopAgy(a));
+      else await events(stopAgy(a), startAgy(33, b));
+      if (order !== 'transcript first') await transcript(agyInput(33, b));
+      if (order === 'stop first') await events(startAgy(33, b));
+      assert.equal(session.busy, true);
+      assert.equal(room['requester'], 'B');
+      assert.equal(room['ambiguous'], false);
+      assert.deepEqual(reactions.filter(x => x.startsWith('B')), ['B👀']);
+      await events(stopAgy(b));
+    }
+    session['finishTurn'](true);
+    for (const id of ['A', 'B']) assert.deepEqual(reactions.filter(x => x.startsWith(id)), [id + '👀', id + '✅']);
+    assert.equal(session.busy, false);
+  });
+}
+
+test('Claude delayed Stop cannot consume the next input even when its Start arrives another poll later', async t => {
+  const { transcript, events, session, room, reactions } = await boundary(t, 'claude');
+  const prompt = (content: string) => ({ type: 'user', timestamp: new Date(second).toISOString(), message: { content } });
+  const end = (uuid: string) => ({ type: 'assistant', uuid, message: { stop_reason: 'end_turn', content: [] } });
+  await transcript(prompt('A'), end('a'), prompt('B'));
+  await events({ hook_event_name: 'Stop', relay_received_at: second + 30 });
+  session['finishTurn'](true);
+  await events({ hook_event_name: 'UserPromptSubmit', relay_received_at: second + 50 });
+  assert.equal(room['requester'], 'B');
+  assert.deepEqual(reactions, ['A👀', 'A✅', 'B👀']);
+  await transcript(end('b'));
+  session['finishTurn'](true);
+  assert.equal(reactions.at(-1), 'B✅');
+});
+
+test('Codex ignores an old completion while a different turn is active', async t => {
+  const { transcript, session, reactions, room } = await boundary(t, 'codex');
+  const prompt = (text: string) => ({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } });
+  await transcript(turn('task_started', 'a'), prompt('A'), turn('task_complete', 'a'), turn('task_started', 'b'), prompt('B'), turn('task_complete', 'a'));
+  session['finishTurn'](true);
+  assert.equal(room['requester'], 'B');
+  assert.equal(session.busy, true);
+  await transcript(turn('task_complete', 'b'));
+  session['finishTurn'](true);
+  assert.deepEqual(reactions, ['A👀', 'A✅', 'B👀', 'B✅']);
+});
+
+test('Agy pending receipts survive a reload without restoring authority or replaying inputs', async t => {
+  const { room, record, transcript, events, session } = await boundary(t, 'agy');
+  await transcript(agyInput(0, 'A'));
+  await events(startAgy(0, 'A'));
+  await transcript(agyInput(33, 'B'));
+  const restored = new Room(JSON.parse(JSON.stringify(record)), room['ctx']);
+  const reactions: string[] = [];
+  restored['react'] = async (id, emoji) => { reactions.push(id + emoji); };
+  restored['updateTyping'] = () => {};
+  restored.drain = async () => {};
+  const file = join(session.stateDir, 'events.jsonl');
+  await appendFile(file, lines(stopAgy('A'), startAgy(33, 'B')));
+  await restored.session['pollEvents']();
+  assert.equal(restored['requester'], undefined);
+  assert.deepEqual(reactions, ['A✅']);
+  assert.equal(restored.session.busy, true);
+  await appendFile(file, lines(stopAgy('B')));
+  await restored.session['pollEvents']();
+  restored.session['finishTurn'](true);
+  assert.deepEqual(reactions, ['A✅', 'B✅']);
+});
+
+test('Agy advancing during the flush delay cannot release the queue or stop the new invocation', async t => {
+  const { room, session, transcript, events, reactions } = await boundary(t, 'agy');
+  const effects: string[] = [];
+  room.drain = async () => { effects.push('drain'); };
+  session.kill = async () => { effects.push('kill'); };
+  await transcript(agyInput(0, 'A'));
+  room['stopAfterTurn'] = true;
+  await events(startAgy(0, 'A'), stopAgy('A'), startAgy(33, 'B'));
+  session['finishTurn'](true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(effects, []);
+  assert.equal(session.busy, true);
+  assert.equal(room['requester'], undefined);
+  assert.deepEqual(reactions, ['A👀', 'A✅']);
+  await transcript(agyInput(33, 'B'));
+  await events(stopAgy('A'));
+  session['finishTurn'](true);
+  assert.equal(room['requester'], 'B');
+  assert.equal(session.busy, true);
+  assert.deepEqual(reactions, ['A👀', 'A✅', 'B👀']);
+});
+
+test('Agy never confirms a different input on a mismatched Stop', async t => {
+  const { transcript, events, session, reactions } = await boundary(t, 'agy');
+  await transcript(agyInput(0, 'A'));
+  await events(startAgy(0, 'A'), stopAgy('other'));
+  session['finishTurn'](true);
+  assert.equal(session.busy, true);
+  assert.deepEqual(reactions, ['A👀']);
+  await events(stopAgy('A'));
+  session['finishTurn'](true);
+  assert.deepEqual(reactions, ['A👀', 'A✅']);
+});
+
+test('Claude hook-only completion still settles a turn when there is no native end', async t => {
+  const { transcript, events, session, reactions } = await boundary(t, 'claude');
+  await transcript({ type: 'user', message: { content: 'A' } });
+  await events({ hook_event_name: 'Stop' });
+  session['finishTurn'](true);
+  assert.deepEqual(reactions, ['A👀', 'A✅']);
+});
+
+test('Agy receipts are invariant under every interleaving of two turns and flush timers', async () => {
+  // Keep each file in order. A/B are transcript prompts and 0..3 are start/stop hooks.
+  function* merge(a: string, b: string): Generator<string> {
+    if (!a || !b) { yield a + b; return; }
+    for (const rest of merge(a.slice(1), b)) yield a[0]! + rest;
+    for (const rest of merge(a, b.slice(1))) yield b[0]! + rest;
+  }
+  for (const order of merge('AB', '0123')) for (const same of [true, false]) {
+    // Five gaps between six records. In each gap the timer may or may not expire.
+    for (let mask = 0; mask < 32; mask++) {
+      const record = Room.newRecord({ channelId: 't', guildId: 'g', name: 'demo', kind: 'agy', cwd: tmpdir() });
+      const room = new Room(record, {
+        config: { dataDir: tmpdir(), agents: {} }, store: { save: async () => {} }, directoryFile: () => '',
+      } as unknown as RelayContext);
+      const { session } = room;
+      const reactions: string[] = [];
+      room['updateTyping'] = () => {};
+      room.drain = async () => {};
+      room['react'] = async (id, emoji) => { reactions.push(id + emoji); };
+      record.inFlight = ['A', 'B'].map(id => ({ id, text: same ? 'ok' : id, read: false, agent: true, state: 'waiting' }));
+      for (const [i, event] of [...order].entries()) {
+        const step = 'A01'.includes(event) ? 0 : 33;
+        const input = same ? 'ok' : step === 0 ? 'A' : 'B';
+        if ('AB'.includes(event)) await session['onItem']({ type: 'prompt', text: input, step });
+        else await session['onSignal']('02'.includes(event) ? { type: 'turn-start', step, input } : { type: 'turn-end', input }, 0);
+        if (mask & (1 << i)) session['finishTurn'](true);
+      }
+      session['finishTurn'](true);
+      const context = JSON.stringify({ order, same, mask });
+      for (const id of ['A', 'B']) assert.deepEqual(reactions.filter(x => x.startsWith(id)), [id + '👀', id + '✅'], context);
+      assert.equal(session.busy, false, context);
+      assert.deepEqual(session.progress.agyTurns, [], context);
+    }
+  }
 });

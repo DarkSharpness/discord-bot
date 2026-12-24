@@ -14,7 +14,7 @@ export type TranscriptItem =
   /** A message from another agent arrived natively (e.g. a Claude cross-session message). */
   | { type: 'received'; from: string; text: string }
   /** A user prompt as recorded by the agent (may have been typed in the terminal). */
-  | { type: 'prompt'; text: string }
+  | { type: 'prompt'; text: string; step?: number }
   | { type: 'error'; text: string }
   /** The conversation was summarized to free context. `tokens`: its size before. */
   | { type: 'compacted'; auto: boolean; tokens?: number; ms?: number }
@@ -27,9 +27,9 @@ export type TranscriptItem =
 /** Normalized lifecycle signal from an agent's hook. */
 export type HookSignal =
   | { type: 'session'; sessionId: string; transcript: string; source: string }
-  | { type: 'turn-start' }
+  | { type: 'turn-start'; step?: number; input?: string }
   /** `background` / `timers`: commands still running and wake-ups scheduled, if the CLI tells. */
-  | { type: 'turn-end'; background?: number; timers?: number }
+  | { type: 'turn-end'; input?: string; background?: number; timers?: number }
   /** The agent started summarizing its conversation (the transcript records the end). */
   | { type: 'compacting'; auto: boolean }
   /** The agent is blocked on the user (permission dialog, question, ...). */

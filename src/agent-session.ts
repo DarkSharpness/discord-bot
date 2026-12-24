@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { access, constants, mkdir, rename, stat, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,7 +38,10 @@ export interface AgentSink {
   error(text: string): Promise<void>;
   busy(busy: boolean): void;
   /** The agent finished a turn and is waiting for input. */
-  turnEnded(confirmed?: boolean): void;
+  turnEnded(confirmed?: boolean, advancing?: boolean): void;
+  /** A later prompt is already active but an earlier Agy receipt is still outstanding. */
+  turnAdvanced?(): void;
+  priorInputs?(seq: number, confirmed: boolean): void;
   /** Discard unassignable reply IDs without declaring a successful turn. */
   discardTurn?(): void;
   processChanged?(): void;
@@ -770,7 +773,8 @@ export class AgentSession {
         if (!signals) return;
         for (const signal of [signals].flat()) {
           // A hook can trail an entire subsequent prompt in the transcript.
-          if (signal.type === 'turn-end' && receivedAt < this.progress.lastPromptAt) continue;
+          if (signal.type === 'turn-end' && this.adapter.kind !== 'agy' && !this.progress.claudeStops &&
+            receivedAt < this.progress.lastPromptAt) continue;
           // The transcript is polled first, so this compaction may be over already.
           if (signal.type === 'compacting' && receivedAt <= this.compactedAt) continue;
           await this.onSignal(signal, Date.now() - receivedAt);
@@ -784,6 +788,9 @@ export class AgentSession {
 
   private async onSignal(signal: HookSignal, age: number): Promise<void> {
     const r = this.record;
+    if (this.adapter.kind === 'agy' && (signal.type === 'turn-start' || signal.type === 'turn-end')) {
+      return this.agyBoundary(signal);
+    }
     switch (signal.type) {
       case 'session': {
         if (signal.transcript === r.transcript) return; // e.g. compaction
@@ -810,18 +817,24 @@ export class AgentSession {
         return;
       }
       case 'turn-start':
-        // Claude transcript boundaries take precedence over delayed hooks.
-        if (this.adapter.inputQueue && this.progress.turnEndAt && this.progress.lastPoint) return;
-        if (this.progress.turnEndAt) {
-          // Hook streams can lag a full transcript batch. A Stop followed by
-          // a Start in one poll cannot certify what we have just displayed.
-          this.progress.turnConfirmed = false;
-          this.finishTurn(true);
+        // A delayed UserPromptSubmit must never flush a newer input. The transcript
+        // owns Claude's boundaries, including prompts absorbed during tool use.
+        if (this.progress.claudeStops) return;
+        if (this.progress.turnEndAt && !this.progress.hookEnd) this.finishTurn(true, true);
+        if (this.progress.hookEnd) {
+          this.progress.turnEndAt = 0;
+          this.progress.hookEnd = false;
         }
         this.progress.freshTurn = true;
         return this.setBusy(true);
       case 'turn-end':
-        this.progress.turnEndAt = Date.now() + 1000;
+        if (this.progress.claudeStops) {
+          this.progress.claudeStops--;
+          if (!this.progress.turnEndAt || this.progress.claudeStops) return;
+        } else if (this.busy && !this.progress.turnEndAt) {
+          this.progress.hookEnd = true;
+          this.progress.turnEndAt = Date.now() + 1000;
+        }
         this.progress.background = signal.background;
         this.progress.timers = signal.timers;
         return;
@@ -1049,6 +1062,9 @@ export class AgentSession {
           await this.deliveryIssue({ stream: 'transcript', offset: r.transcriptOffset, at: Date.now(), failed: true });
           continue;
         }
+        // A replayed Codex completion must not replace another turn's checkpoint or arm its end timer.
+        if (this.adapter.kind === 'codex' && items.some(i => i.type === 'turn-end' &&
+          this.progress.turnId && i.id !== this.progress.turnId)) continue;
         if (!items.length && !point) continue;
         await this.consume('transcript', ends[index]!, async () => {
           if (point || items.some(item => item.type === 'turn-end')) this.progress.lastPoint = point;
@@ -1101,7 +1117,8 @@ export class AgentSession {
       case 'prompt': {
         // Hooks can trail the transcript. A new prompt is a hard boundary
         // when an end is pending, even inside the one-second flush window.
-        if (this.progress.turnEndAt) this.finishTurn(true);
+        if (this.adapter.kind === 'agy') this.agyBoundary(item);
+        else if (this.progress.turnEndAt) this.finishTurn(true, true);
         // A Claude tool call is an intermediate assistant record, not a turn boundary.
         // Preserve the requester and replies until a native end or Stop hook arrives.
         if (this.adapter.inputQueue) this.progress.lastPoint = undefined;
@@ -1121,35 +1138,136 @@ export class AgentSession {
       }
       case 'queue':
         if (item.op === 'enqueue') this.sink.inputState(item.text, 'queued');
-        else if (item.op === 'remove') this.sink.inputState(item.text, 'absorbed'); // read mid-turn
+        else if (item.op === 'remove') {
+          if (this.progress.turnEndAt) this.finishTurn(true, true);
+          this.sink.inputState(item.text, 'absorbed');
+        }
         else if (item.op === 'popAll') this.popped.push(item.text);
         return;
       case 'question':
         await sleep(800);
         return this.reportAttention(`@${this.record.handle} is asking a question`);
       case 'turn-start':
-        if (this.progress.turnEndAt) this.finishTurn(true);
-        else if (!item.id || item.id !== this.progress.turnId) this.sink.discardTurn?.();
+        if (this.progress.turnEndAt) this.finishTurn(true, true);
+        else if (!item.id || item.id !== this.progress.turnId) {
+          this.sink.discardTurn?.();
+          this.advanceTurn();
+        }
         this.progress.lastPoint = undefined;
         this.progress.turnId = item.id;
         this.progress.freshTurn = true;
         return this.setBusy(true);
       case 'turn-end':
-        this.progress.turnConfirmed = !item.aborted && (!this.progress.turnId || item.id === this.progress.turnId);
-        if (this.adapter.kind === 'codex' && (!item.id || !this.progress.turnId || !this.progress.turnConfirmed)) this.progress.lastPoint = undefined;
+        if (this.adapter.kind === 'claude' && !this.progress.hookEnd) {
+          this.progress.claudeStops = (this.progress.claudeStops ?? 0) + 1;
+        }
+        this.progress.hookEnd = false;
+        this.progress.turnConfirmed = !item.aborted && (this.adapter.kind !== 'codex' || (!!item.id && item.id === this.progress.turnId));
+        if (!this.progress.turnConfirmed) this.progress.lastPoint = undefined;
         this.progress.turnEndAt = Date.now() + 1000;
         return;
     }
   }
 
-  private finishTurn(force = false): void {
+  /**
+   * Join Agy USER_INPUT and PreInvocation(0)/Stop in either arrival order.
+   * Step positions distinguish repeated inputs. Stop has no step, so pair it
+   * with its open invocation, checking lastUserInput without persisting text.
+   */
+  private agyBoundary(event: Extract<HookSignal, { type: 'turn-start' | 'turn-end' }> | Extract<TranscriptItem, { type: 'prompt' }>): void {
+    const p = this.progress;
+    const legacy = !p.agyTurns && this.busy;
+    const turns = p.agyTurns ??= [];
+    const input = event.type === 'prompt' ? event.text : event.input;
+    const key = input ? createHash('sha256').update(normalize(input)).digest('hex') : undefined;
+    const step = event.type === 'turn-end' ? undefined : event.step;
+    const matches = (t: typeof turns[number]) =>
+      (step === undefined || t.step === undefined || t.step === step) && (!key || !t.key || key === t.key);
+    const seq = p.turnSeq ?? 0;
+    const current = turns.find(t => t.seq === seq);
+    if (event.type === 'prompt') {
+      if (legacy) {
+        // No identity was saved by an older relay. Never attach its read inputs to this prompt.
+        if (p.turnEndAt) this.finishTurn(true, true);
+        else {
+          this.sink.discardTurn?.();
+          this.advanceTurn();
+        }
+      } else if (current) {
+        if (current.stopped) {
+          this.finishTurn(true, true);
+        } else {
+          // The old Stop may still be in the other log. Keep its messages
+          // addressable, but do not transfer the previous author's authority.
+          this.sink.turnAdvanced?.();
+          this.advanceTurn();
+        }
+      }
+      const pending = turns.find(t => t.seq === undefined && matches(t));
+      const turn = pending ?? { step, key };
+      if (!pending) turns.push(turn);
+      turn.seq = p.turnSeq ?? 0;
+      turn.step ??= step;
+      turn.key ??= key;
+      p.turnEndAt = turn.stopped ? Date.now() + 1000 : 0;
+      p.freshTurn = true;
+    } else if (event.type === 'turn-start') {
+      const pending = turns.find(t => !t.started && !t.stopped && matches(t));
+      if (pending) {
+        pending.started = true;
+        if (pending.seq !== seq) return; // the transcript is already further ahead
+      } else {
+        if (turns.some(t => t.started && !t.stopped && step !== undefined && t.step === step)) return;
+        if (current?.stopped) this.finishTurn(true, true);
+        else if (current && step !== undefined && current.step !== undefined && step > current.step) {
+          this.sink.turnAdvanced?.();
+          this.advanceTurn();
+        }
+        turns.push({ step, key, started: true });
+        if (!current || current.stopped) p.turnEndAt = 0;
+      }
+      this.setBusy(true);
+    } else {
+      const turn = turns.find(t => t.started && !t.stopped && matches(t))
+        ?? turns.find(t => !t.stopped && matches(t));
+      if (turn) {
+        turn.stopped = true;
+        if (turn.seq !== undefined && turn.seq !== seq) {
+          this.sink.priorInputs?.(turn.seq, true);
+          turns.splice(turns.indexOf(turn), 1);
+        } else if (turn.seq === seq || (!current && !turns.some(t => t.started && !t.stopped && t.seq === undefined))) {
+          p.turnEndAt = Date.now() + 1000;
+        }
+      } else if (!current && this.busy && !turns.length) {
+        // A relay upgraded mid-turn has no saved join information.
+        p.turnEndAt = Date.now() + 1000;
+      }
+    }
+    // Bound unmatched history when a CLI omits a hook or a background
+    // invocation never writes a USER_INPUT.
+    while (turns.length > 64) {
+      const stale = turns.shift()!;
+      if (stale.seq !== undefined) this.sink.priorInputs?.(stale.seq, false);
+    }
+  }
+
+  private advanceTurn(): void {
+    this.progress.turnSeq = (this.progress.turnSeq ?? 0) + 1;
+    this.progress.hookEnd = false;
+  }
+
+  private finishTurn(force = false, advancing = false): void {
     if (!this.progress.turnEndAt || (!force && Date.now() < this.progress.turnEndAt)) return;
     this.progress.turnEndAt = 0;
     this.reportedMenu = null;
     this.menuView = undefined;
     this.progress.awaitingAnswer = false;
-    this.setBusy(false);
-    this.sink.turnEnded(this.progress.turnConfirmed);
+    if (!advancing) this.setBusy(false);
+    const turns = this.progress.agyTurns;
+    const active = turns?.findIndex(t => t.seq === (this.progress.turnSeq ?? 0)) ?? -1;
+    if (turns && active >= 0) turns.splice(active, 1);
+    this.sink.turnEnded(this.progress.turnConfirmed, advancing);
+    this.advanceTurn();
     this.progress.turnConfirmed = true;
     this.progress.lastPoint = undefined;
     this.progress.turnId = undefined;

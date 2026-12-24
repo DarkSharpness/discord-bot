@@ -274,10 +274,14 @@ export const agy: AgentAdapter = {
     if (typeof p?.conversationId === 'string' && typeof p.transcriptPath === 'string') {
       signals.push({ type: 'session', sessionId: p.conversationId, transcript: p.transcriptPath, source: 'startup' });
     }
-    if (p?.hookEventName === 'PreInvocation' && p.invocationNum === 0) signals.push({ type: 'turn-start' });
+    const input = typeof p?.lastUserInput === 'string' ? { input: p.lastUserInput } : {};
+    if (p?.hookEventName === 'PreInvocation' && p.invocationNum === 0) {
+      signals.push({ type: 'turn-start', ...input,
+        ...(Number.isSafeInteger(p.initialNumSteps) && p.initialNumSteps > 0 && { step: p.initialNumSteps - 1 }) });
+    }
     // Treat every main-conversation Stop as turn-end: fullyIdle is false whenever background tasks,
     // subagents, or timers are still active, even though the agent's current turn has finished.
-    if (p?.hookEventName === 'Stop') signals.push({ type: 'turn-end' });
+    if (p?.hookEventName === 'Stop') signals.push({ type: 'turn-end', ...input });
     return signals.length ? signals : null;
   },
 
@@ -293,7 +297,7 @@ export const agy: AgentAdapter = {
     if (!o || o.status !== 'DONE') return [];
     if (o.type === 'USER_INPUT' && typeof o.content === 'string') {
       const text = userRequest(o.content);
-      return text ? [{ type: 'prompt', text }] : [];
+      return text ? [{ type: 'prompt', text, ...(Number.isSafeInteger(o.step_index) && { step: o.step_index }) }] : [];
     }
     if (o.type !== 'PLANNER_RESPONSE') return [];
     const items: TranscriptItem[] = [];

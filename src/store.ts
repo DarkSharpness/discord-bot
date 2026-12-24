@@ -36,6 +36,13 @@ export interface SessionProgress {
   awaitingAnswer: boolean;
   turnEndAt: number;
   turnId?: string;
+  /** Local ordinal of the turn reading inputs, scoped to this launch. */
+  turnSeq?: number;
+  /** Native Claude ends whose Stop hooks have not been consumed yet. */
+  claudeStops?: number;
+  hookEnd?: boolean;
+  /** Join Agy's independent transcript and hook cursors across relay restarts. */
+  agyTurns?: { step?: number; key?: string; seq?: number; started?: boolean; stopped?: boolean }[];
   lastPoint?: string;
   turnConfirmed: boolean;
   lastPromptAt: number;
@@ -157,6 +164,7 @@ export interface TrackedMessage {
   state: 'waiting' | 'working';
   /** The transcript showed the agent reading it. */
   read: boolean;
+  turnSeq?: number;
   userId?: string;
   sentAt?: number;
   /** Synthetic initial prompts don't have a Discord message to react to. */
