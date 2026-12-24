@@ -558,6 +558,15 @@ describe('wide tables', { concurrency: 4, skip: !(await hasFont()) }, () => {
     assert.match((await next.press(second, 'bob', 'Show text')).replies[0]!, /\| Second \|/);
   });
 
+  test('and formulas, too', async (d) => {
+    const { room, agent } = await d.agent('one');
+    d.processOf(agent).emit({ type: 'text', text: 'For $x_i$:\n$$\\frac{a}{b}$$\nDone' });
+    const formula = await shows(room, /\nFor xᵢ:$/);
+    assert.deepEqual(formula.files, ['formula.png']);
+    assert.match((await d.press(formula, 'bob', 'Show text')).replies[0]!, /```latex\n\$\$\\frac\{a\}\{b\}\$\$\n```/);
+    await shows(room, /\nDone$/);
+  });
+
   test('are posted as text if Discord refuses the image, and hold up nothing', async (d) => {
     const { room, agent } = await d.agent('one');
     const send = room.send.bind(room);

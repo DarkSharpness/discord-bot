@@ -83,7 +83,7 @@ const NEW_PAGES: Partial<typeof PAGES> = {
 5. agent 停着时也能发消息，会排队，恢复后依次送达。agent 之间的长消息（📤 📨）折叠成一行标题，点 **Show message** 看全文。
 6. **工具调用**折叠成一行，点 **Show N steps** 看步骤和完整参数。
 7. **提问、权限、计划确认**直接显示为按钮，也可以自己写答案；终端和 Discord 谁先答算谁的。约 10 分钟没人答会提醒一次。
-8. 附件会存到本地交给它；它回复里的图片和长文会自动上传、分段；宽表格画成图片，点 **Show text** 看原文。
+8. 附件会存到本地交给它；它回复里的图片和长文会自动上传、分段；宽表格和公式画成图片，点 **Show text** 看原文。
 9. \`@bot /compact\` 压缩上下文。/clear、/reset、/new、/resume、/rewind 已禁用，新会话请在频道里用 Discord 的 /new。`,
 
   manage: () => `**管理 agent**

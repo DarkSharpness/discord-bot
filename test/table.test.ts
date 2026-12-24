@@ -2,14 +2,16 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import sharp from 'sharp';
 import { convertTables, displayWidth } from '../src/format/markdown.ts';
+import { illustrate, type IllustrateOptions } from '../src/format/illustrate.ts';
 import { drawTable, hasFont, measure, Unreadable } from '../src/format/picture.ts';
-import { renderReply } from '../src/format/render.ts';
-import { layOut, lineWidth, pieces, wrap, type Line } from '../src/format/table.ts';
+import { renderReply, type OutMessage } from '../src/format/render.ts';
+import { layOut, pieces, wrap, type Line } from '../src/format/table.ts';
+import { typeset } from '../src/format/typeset.ts';
 
 const textOf = (line: Line) => line.map((p) => p.chars.join('') + ' '.repeat(p.gap)).join('').trimEnd();
 const wrapped = (text: string, width: number) => wrap(pieces(text, displayWidth), width, displayWidth).map(textOf);
 const laidOut = (rows: string[][], ...rooms: number[]) => {
-  const layout = layOut(rows.map((row) => row.map((cell) => pieces(cell, displayWidth))), rooms, displayWidth);
+  const layout = layOut(rows.map((row) => row.map((cell) => pieces(cell, displayWidth))), { rooms, measure: displayWidth });
   return layout && { columns: layout.columns, cells: layout.cells.map((row) => row.map((lines) => lines.map(textOf))) };
 };
 
@@ -64,42 +66,90 @@ test('a wider image is used only to keep words whole, and there is an end to col
 const wide = `| Name | Text |\n|---|---|\n| a | ${'long '.repeat(12)}|`;
 const small = '| a | b |\n|---|---|\n| 1 | 2 |';
 const options = { cwd: '/', maxParts: 4, maxUploadBytes: 1e6 };
-const picture = async (rows: string[][]) => ({ attachment: Buffer.from(rows[0]![0]!), name: 'table.png' });
+const drawn = { skip: !(await hasFont()) };
+const logged: string[] = [];
+const pictures = (o: Partial<IllustrateOptions> = {}) => ({ ...options, illustrate: (text: string) => illustrate(text, { maxBytes: 1e6, log: (message) => logged.push(message), ...o }) });
+const outline = (messages: OutMessage[]) => messages.map((m) => [m.content, ...m.files.map((f) => f.name)]);
 
-test('a wide table is a picture at its place; a small one stays a block', async () => {
-  const text = `Before\n\n${small}\n\n${wide}\n\nBetween\n${wide}\n\n${wide.replace('Name', 'Next')}\nAfter`;
-  const parts = await renderReply(text, { ...options, header: '-# from', picture });
-  assert.deepEqual(parts.map((p) => [p.content, p.files.map((f) => String(f.attachment)), p.source !== undefined]), [
-    [`-# from\nBefore\n\n${convertTables(small)}`, ['Name'], true],
-    ['Between', ['Name'], true],
-    ['', ['Next'], true],
-    ['After', [], false],
-  ]);
-  assert.equal(parts[0]!.source, wide);
+test('a wide table is a picture at its place; a small one stays a block', drawn, async () => {
+  const text = `Before\n\n${small}\n\n${wide}\n\nBetween\n${wide}\n\n${wide}\nAfter`;
+  const parts = await renderReply(text, { ...pictures(), header: '-# from' });
+  assert.deepEqual(outline(parts), [[`-# from\nBefore\n\n${convertTables(small)}`, 'table.png'], ['Between', 'table.png'], ['', 'table.png'], ['After']]);
+  assert.equal(parts[0]!.picture!.source, `\`\`\`\n${wide}\n\`\`\``);
+  assert.equal(parts[0]!.picture!.plain, convertTables(wide));
 });
 
-test('without pictures, or if one cannot be made, tables are blocks', async () => {
+test('without pictures, or if there is no room for one, tables are blocks', async () => {
   const text = `Before\n${wide}\nAfter`;
-  const plain = await renderReply(text, options);
-  assert.deepEqual(plain, [{ content: `Before\n${convertTables(wide)}\nAfter`, files: [] }]);
-  assert.deepEqual(await renderReply(text, { ...options, picture: async () => undefined }), plain);
-  assert.deepEqual(await renderReply(`\`\`\`\n${wide}\n\`\`\``, { ...options, picture }), [{ content: `\`\`\`\n${wide}\n\`\`\``, files: [] }]);
+  const plain = [{ content: `Before\n${convertTables(wide)}\nAfter`, files: [] }];
+  assert.deepEqual(await renderReply(text, options), plain);
+  assert.deepEqual(await renderReply(text, pictures({ maxBytes: 10 })), plain);
+  assert.deepEqual(outline(await renderReply(`\`\`\`\n${wide}\n\`\`\``, pictures())), [[`\`\`\`\n${wide}\n\`\`\``]]);
 });
 
 test('a reply with too much text is a preview and a file, tables included', async () => {
-  const parts = await renderReply(`${'word '.repeat(2000)}\n${wide}`, { ...options, picture });
+  const parts = await renderReply(`${'word '.repeat(2000)}\n${wide}`, pictures());
   assert.equal(parts.length, 1);
   assert.ok(String(parts[0]!.files[0]!.attachment).endsWith(wide));
 });
 
-test('drawn: measured widths, escaped text, limits', { skip: !(await hasFont()) }, async () => {
+test('drawn: measured widths, escaped text, pages, limits', drawn, async () => {
   const width = await measure(['a中→α💤']);
   assert.deepEqual(['a', '中', '→', '💤'].map((c) => Math.round(width(c) * 10) / 10), [1, 2, 2, 2]);
   assert.ok(width('α') > 1.05); // another font
-  assert.ok(lineWidth(pieces('→→', width)) > 3.9);
-  const png = await sharp(await drawTable([['<b>&"', 'x\u0000\u0008'], ['</text><image href="file:///etc/passwd"/>', '✅ ok'], ['only one']])).metadata();
-  assert.equal(png.format, 'png');
-  assert.ok(png.width! <= 1500 && png.height! > 150);
-  await assert.rejects(drawTable([Array(20).fill('0123456789')]), Unreadable);
-  await assert.rejects(drawTable(Array.from({ length: 200 }, () => ['a', 'b'])), Unreadable);
+  const cells = (rows: string[][]) => rows.map((row) => row.map((cell) => [cell]));
+  const [png, ...more] = await drawTable(cells([['<b>&"', 'x\u0000\u0008\uE000'], ['</text><image href="file:///etc/passwd"/>', '✅ ok'], ['only one']]));
+  const { format, width: w, height: h } = await sharp(png).metadata();
+  assert.deepEqual([format, w! <= 1500, h! > 150, more.length], ['png', true, true, 0]);
+  const rows = (n: number) => cells(Array.from({ length: n }, (_, i) => [`${i}`, 'b']));
+  assert.equal((await drawTable(rows(100))).length, 3);
+  await assert.rejects(drawTable(rows(400)), Unreadable);
+  await assert.rejects(drawTable(cells([Array(20).fill('0123456789')])), Unreadable);
+  await assert.rejects(drawTable(cells([['a'], ['word '.repeat(2000)]])), Unreadable);
+});
+
+// ---- formulas ------------------------------------------------------------------------
+
+test('formulas in a line become Unicode, or code if that cannot say everything', async () => {
+  const text = 'With $x_i^2 \\le \\alpha$, \\(\\frac{a}{b}\\) and $\\nonsense$; $5 or `$y$`, $a*b*c$.';
+  assert.deepEqual(outline(await renderReply(text, pictures())), [['With xᵢ² ≤ α, `\\frac{a}{b}` and $\\nonsense$; $5 or `$y$`, a ∗ b ∗ c.']]);
+});
+
+test('display formulas are images, neighbours in one; what cannot be drawn stays as it is', async () => {
+  const parts = await renderReply('First\n$$\nE = mc^2\n$$\n\n\\[x_i\\]\nthen $$y$$ after\n$$\\nonsense$$', pictures());
+  assert.deepEqual(outline(parts), [['First', 'formula.png'], ['then', 'formula.png'], ['after\n$$\\nonsense$$']]);
+  assert.equal(parts[0]!.picture!.source, '```latex\n$$\nE = mc^2\n$$\n\n\\[x_i\\]\n```');
+  const wide = Array.from({ length: 60 }, (_, i) => `x_{${i}}`).join('+');
+  assert.deepEqual(outline(await renderReply(`a\n$$${wide}$$\nb`, pictures())), [[`a\n\n\`\`\`latex\n$$${wide}$$\n\`\`\`\n\nb`]]);
+});
+
+test('a table with a formula that needs drawing is an image, however small', drawn, async () => {
+  const table = (cell: string) => `| a | b |\n|---|---|\n| ${cell} | $ |`;
+  assert.deepEqual(outline(await renderReply(table('$x_i$'), pictures())), [[convertTables(table('xᵢ'))]]);
+  const [message] = await renderReply(table('$\\frac{1}{2}$'), pictures());
+  assert.deepEqual(outline([message!]), [['', 'table.png']]);
+  assert.match(message!.picture!.plain, /\$\\frac\{1\}\{2\}\$/);
+});
+
+test('if the typesetter fails, formulas stay as they are', async () => {
+  const text = 'a $x_i$\n$$y$$\nb';
+  assert.deepEqual(outline(await renderReply(text, pictures({ typeset: async () => { throw new Error('too slow'); } }))), [[text]]);
+  assert.match(logged.join(), /not typeset: too slow/);
+});
+
+test('the typesetter allows no macros, links or files', async () => {
+  const bad = ['\\def\\a{\\a\\a}\\a', '\\href{file:///etc/passwd}{x}', '\\require{html}', '\\input{x}', '\\newcommand{\\a}{b}', '\\frac{1}{'];
+  const results = await typeset([...bad, 'x<y \\text{<image href="x"/>}'].map((tex) => ({ tex, display: true, source: tex })));
+  assert.deepEqual(results.slice(0, -1), bad.map(() => null));
+  assert.doesNotMatch(results.at(-1)?.shapes ?? '', /<image/);
+});
+
+test('what has a plain form', async () => {
+  const cases = Object.entries({
+    'x_{i+1}': 'xᵢ₊₁', 'n\\log n': 'n log n', 'O(n^2)': 'O(n²)', "f'(x)": 'f′(x)', '10^{-6}': '10⁻⁶', '90^\\circ': '90°', 'x \\in \\mathbb{R}^n': 'x ∈ ℝⁿ',
+    '\\mathcal{L}(\\theta)': 'ℒ(θ)', '\\sum_{i=1}^n x_i': '∑ᵢ₌₁ⁿ xᵢ', 'a=-1': 'a = −1', '\\text{if } a': 'if a', '\\sqrt2': '√2', '(a+b)^2': '(a + b)²',
+    '{ab}^2': undefined, 'x^{2^n}': undefined, 'x_y': undefined, '\\hat x': undefined, '\\sqrt{x+1}': undefined, '\\frac12': undefined, 'a \\\\ b': undefined,
+  });
+  const results = await typeset(cases.map(([tex]) => ({ tex, display: false, source: tex })));
+  assert.deepEqual(cases.map(([tex], i) => [tex, results[i]?.plain]), cases);
 });

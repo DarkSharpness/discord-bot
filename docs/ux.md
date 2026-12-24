@@ -1,6 +1,6 @@
 # Display improvements for the rewritten relay
 
-Improvements on top of the rewrite ([design](design.md)). 1, 3 and 4 are built; 2 is postponed.
+Improvements on top of the rewrite ([design](design.md)). 1, 3, 4 and 5 are built; 2 is postponed.
 Numbers are starting points and should be settings or constants that are easy to change.
 
 Two rules apply to all of them: folding hides text only in Discord, never from an agent, and whatever is
@@ -56,8 +56,9 @@ Tables become monospace blocks, which wrap and become unreadable on a phone when
   the text.
 - A message can hold text and a picture below it. So the text before a table and its image are one message.
 - At most six images per reply; further tables stay blocks. The limit on the length of a reply counts only its text.
-- With too many columns, or more than 3200 units tall, the image would be unreadable: the table is attached as
-  `table.md` instead, with the same button.
+- A tall table goes on in a second, third and fourth image of the same message, each with the head of the table.
+- With too many columns or rows even for that, the images would be unreadable: the table is attached as `table.md`
+  instead, with the same button.
 - If the font is missing, drawing fails, or Discord refuses the file, the table is a monospace block.
 - After a failed post, an image that has no text above it cannot be recognized in the thread and may be posted twice.
 
@@ -71,3 +72,28 @@ Layout (`format/table.ts`, drawn by `format/picture.ts`):
   wide as a CJK character, and Greek letters come from another font. Such characters are measured once.
 - Emoji are drawn in color by the text renderer and put into the SVG as data, because the SVG renderer draws the
   font in one color. The SVG refers to nothing outside.
+
+### 5. Formulas (built)
+
+Discord shows LaTeX as it is written. Formulas are recognized by fixed rules (`format/formulas.ts`), without a guess
+at what they mean:
+
+- `$$…$$` and `\[…\]` stand alone; `\(…\)` and `$…$` are part of a line.
+- `$…$` follows Pandoc's rule: no space inside the dollars, no digit after them. In addition no letter, `_`, `{`, `(`
+  or `$` may follow, because `$HOME/$USER` would lose its dollars otherwise. `\$` is a dollar.
+- Never in code spans or code blocks, and never across a blank line. The longest formula has 2000 characters.
+- What MathJax cannot read stays as it was written.
+
+How they are shown:
+
+- A formula that stands alone becomes an image at its place, neighbouring ones a single image, with **Show text** for
+  the LaTeX. One that is too wide is made smaller, down to 60 %; beyond that it is shown as a code block.
+- A formula in a line is written in Unicode if that says everything (`x_i^2 \le \alpha` → xᵢ² ≤ α), else its LaTeX is
+  shown as code. It is never converted in part (`format/plain-math.ts`).
+- In a table that is an image, formulas are drawn in its cells. A table with a formula that has no Unicode form is an
+  image whatever its width.
+- The rules for images of tables apply: six per reply, and text whenever something fails.
+
+MathJax runs in a process of its own (`format/typeset-worker.ts`), started only when a reply has a formula, for at
+most 8 seconds: an expensive formula cannot stall the relay. It has only the packages `base` and `ams`, so a formula
+cannot load files, make links or define macros, and its output is refused if it contains anything but shapes.

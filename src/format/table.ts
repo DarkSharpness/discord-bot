@@ -1,5 +1,6 @@
 // How a table fits into an image: where its cells break, and how wide its
 // columns are. Widths are counted in half-width characters, heights in lines.
+import { displayWidth } from './markdown.ts';
 
 /** What stays together on a line: a word, a part of a path, one CJK character with its punctuation. */
 export interface Piece {
@@ -18,16 +19,17 @@ const SHORT = 12;
 
 const CLOSING = /^[,.;:!?%)\]}»”’、。，．；：！？）】」』〉》〕…]/u;
 const OPENING = /^[([{«“‘（【「『〈《〔]/u;
+const isWide = (char: string) => displayWidth(char) >= 2;
 const isSpace = (char: string | undefined) => char === undefined || /^\s/.test(char);
 
 /** Whether a line may end after `a`. `before` is the character before it. */
-function mayBreak(before: string | undefined, a: string, b: string, measure: Measure): boolean {
+function mayBreak(before: string | undefined, a: string, b: string): boolean {
   if (isSpace(b) || CLOSING.test(b)) return false;
   if (isSpace(a)) return true;
   if (OPENING.test(a)) return false;
   // After a slash within a path. One that begins a word stays with it, as in "/compact".
-  if (a === '/') return b !== '/' && !isSpace(before) && measure(before!) < 2;
-  return measure(a) >= 2 || measure(b) >= 2;
+  if (a === '/') return b !== '/' && !isSpace(before) && !isWide(before!);
+  return isWide(a) || isWide(b);
 }
 
 const sum = (list: readonly number[]) => list.reduce((a, b) => a + b, 0);
@@ -44,7 +46,7 @@ export function pieces(text: string, measure: Measure): Piece[] {
   const out: Piece[] = [];
   let start = 0;
   for (let i = 1; i <= chars.length; i++) {
-    if (i < chars.length && !mayBreak(chars[i - 2], chars[i - 1]!, chars[i]!, measure)) continue;
+    if (i < chars.length && !mayBreak(chars[i - 2], chars[i - 1]!, chars[i]!)) continue;
     out.push(piece(chars.slice(start, i), measure));
     start = i;
   }
@@ -83,16 +85,25 @@ export interface Layout {
   cells: Line[][][];
 }
 
+export interface LayoutOptions {
+  /** Widths to try for all columns together, narrowest first. */
+  rooms: readonly number[];
+  measure: Measure;
+  /** Height of a line with something tall in it. */
+  lineHeight?: (line: Line) => number;
+}
+
 /**
  * Lay out a table in the first of these widths in which no word has to be cut, else in the last.
  * Undefined if it has too many columns even for that.
  */
-export function layOut(rows: readonly (readonly Piece[])[][], rooms: readonly number[], measure: Measure): Layout | undefined {
+export function layOut(rows: readonly (readonly Piece[])[][], { rooms, measure, lineHeight = () => 1 }: LayoutOptions): Layout | undefined {
   const indexes = rows[0]!.map((_, i) => i);
   const widest = (of: (cell: Line) => number) => indexes.map((i) => Math.max(1, ...rows.map((row) => of(row[i] as Line))));
   const full = widest(lineWidth);
   const uncut = widest((cell) => (lineWidth(cell) <= SHORT ? lineWidth(cell) : Math.max(...cell.map((p) => p.width))));
-  const least = uncut.map((width) => Math.min(width, SHORT));
+  // A single character cannot be cut, and some are wide: formulas.
+  const least = widest((cell) => (lineWidth(cell) <= SHORT ? lineWidth(cell) : Math.max(...cell.flatMap((p) => [Math.min(p.width, SHORT), ...p.chars.map(measure)]))));
 
   const memo = new Map<string, Line[][]>();
   const wrapped = (i: number, width: number): Line[][] => {
@@ -101,9 +112,14 @@ export function layOut(rows: readonly (readonly Piece[])[][], rooms: readonly nu
     if (!cells) memo.set(key, (cells = rows.map((row) => wrap(row[i]!, width, measure))));
     return cells;
   };
+  const heights = new Map<Line[], number>();
+  const heightOf = (cell: Line[]): number => {
+    if (!heights.has(cell)) heights.set(cell, sum(cell.map(lineHeight)));
+    return heights.get(cell)!;
+  };
   const height = (columns: readonly number[]): number => {
     const cells = columns.map((width, i) => wrapped(i, width));
-    return sum(rows.map((_, r) => Math.max(...cells.map((column) => column[r]!.length))));
+    return sum(rows.map((_, r) => Math.max(...cells.map((column) => heightOf(column[r]!)))));
   };
   /** Take width away where it costs the fewest lines, and of those from the widest column. */
   const shrink = (from: readonly number[], floor: readonly number[], room: number): number[] => {

@@ -8,8 +8,8 @@ import type { Document } from '../core/document.ts';
 import type { Input, InputId, InputState } from '../core/input.ts';
 import type { Display } from '../core/record.ts';
 import { countSteps } from '../format/activity.ts';
-import { drawTable, hasFont, Unreadable } from '../format/picture.ts';
-import { renderReply, type OutFile, type RenderOptions } from '../format/render.ts';
+import { illustrate } from '../format/illustrate.ts';
+import { renderReply, type RenderOptions } from '../format/render.ts';
 import { Activity, StepFile } from './activity.ts';
 import { isHopeless, isRefused, type Chat } from './chat.ts';
 import { withinRoots } from './files.ts';
@@ -199,27 +199,13 @@ export class AgentThread {
       // The relay's token lives in its data directory.
       allowEmbed: async (path) => embeds && !(await withinRoots(path, [config.dataDir], [])),
     };
-    const messages = await renderReply(text, { ...options, picture: (rows, source) => this.picture(rows, source) });
-    return Promise.all(messages.map(async ({ content, files, source }): Promise<Part> => {
-      if (source === undefined) return { content, files };
-      return {
-        content, files,
-        components: await textButton(this.messagesDir, `\`\`\`\n${source.replaceAll('```', 'ˋˋˋ')}\n\`\`\``, 'Show text'),
-        text: async () => [...(content ? [{ content }] : []), ...(await renderReply(source, { ...options, header: undefined }))],
-      };
+    const log = (message: string) => this.o.log(`${this.agent.record.name}: ${message}`);
+    const messages = await renderReply(text, { ...options, illustrate: (body) => illustrate(body, { maxBytes: config.maxUploadBytes, log }) });
+    return Promise.all(messages.map(async ({ content, files, picture }): Promise<Part> => !picture ? { content, files } : {
+      content, files,
+      components: await textButton(this.messagesDir, picture.source, 'Show text'),
+      text: async () => [...(content ? [{ content }] : []), ...(await renderReply(picture.plain, { ...options, header: undefined }))],
     }));
-  }
-
-  private async picture(rows: string[][], source: string): Promise<OutFile | undefined> {
-    try {
-      if (!(await hasFont())) return undefined;
-      const png = await drawTable(rows);
-      return png.length <= this.o.config.maxUploadBytes ? { attachment: png, name: 'table.png' } : undefined;
-    } catch (error) {
-      if (error instanceof Unreadable) return { attachment: Buffer.from(source), name: 'table.md' };
-      this.o.log(`${this.agent.record.name}: table not drawn: ${(error as Error).message}`);
-      return undefined;
-    }
   }
 
   /** A message between agents. Long ones are folded. */

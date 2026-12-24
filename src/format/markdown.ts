@@ -9,7 +9,7 @@ interface Fence {
 }
 
 /** Walk lines, reporting whether each one is inside a fenced code block. */
-function* fencedLines(text: string): Generator<{ line: string; fenced: boolean }> {
+export function* fencedLines(text: string): Generator<{ line: string; fenced: boolean }> {
   let fence: Fence | null = null;
   for (const line of text.split('\n')) {
     const m = line.match(FENCE);
@@ -78,6 +78,9 @@ const isSeparator = (cells: string[] | null) => !!cells?.length && cells.every((
 /** A cell without its Markdown. */
 export const plainCell = (s: string) => s.replace(/\*\*|__|`/g, '').replace(/<br\s*\/?>/gi, ' ');
 
+/** A table as an aligned monospace block. */
+export const tableBlock = (rows: string[][]): string => renderTable(rows).join('\n');
+
 function renderTable(rows: string[][]): string[] {
   const columns = Math.max(...rows.map((r) => r.length));
   const cells = rows.map((r) => Array.from({ length: columns }, (_, i) => plainCell(r[i] ?? '')));
@@ -119,7 +122,7 @@ export function blocks(text: string): Block[] {
 
 /** Replace pipe tables outside code fences with aligned monospace blocks. */
 export const convertTables = (text: string): string =>
-  blocks(text).map(({ source, rows }) => (rows ? renderTable(rows).join('\n') : source)).join('\n');
+  blocks(text).map(({ source, rows }) => (rows ? tableBlock(rows) : source)).join('\n');
 
 /** Malformed escapes in model output must stay literal, never trigger an upload. */
 export function decodeLocalPath(raw: string): string | null {
