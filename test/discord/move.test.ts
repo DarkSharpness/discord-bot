@@ -7,8 +7,9 @@ import { it } from 'node:test';
 import type { Attachment, Guild } from 'discord.js';
 import { FakeBackend, FakeMachine } from '../../src/backends/fake/fake.ts';
 import { loadDefaults, type Config } from '../../src/config.ts';
+import { Document } from '../../src/core/document.ts';
 import { Relay } from '../../src/discord/bot.ts';
-import { convert, gone, losses, obstacle } from '../../src/discord/move.ts';
+import { convert, gone, isToStart, losses, markToStart, obstacle, saveOld } from '../../src/discord/move.ts';
 import { Room } from '../../src/discord/room.ts';
 import type { RoomRecord } from '../../src/store.ts';
 import { temporary, until } from '../support/agent.ts';
@@ -52,6 +53,43 @@ it('notices when the old process does not go away', async () => {
   await assert.rejects(gone([child.pid!], 200), new RegExp(`still there \\(pid ${child.pid}\\)`));
   child.kill();
   await gone([child.pid!]);
+});
+
+it('starts what was moved while the relay was not running, without a word', async () => {
+  await using tmp = await temporary();
+  const config: Config = { ...(await loadDefaults()), dataDir: join(tmp.dir, 'data'), token: '', owners: [], agentIdentities: false };
+  const client = new FakeClient();
+  const parent = new FakeChannel(new FakeGuild(client, 'Home'), 'general');
+  const rooms = ['one', 'two'].map((name, i) => new FakeThread(parent, name, 11 + i));
+  const dirs: string[] = [];
+  for (const [i, room] of rooms.entries()) {
+    const old = oldRoom({ channel: room.id, guild: room.guildId });
+    Object.assign(old.agent, { handle: room.name, inbox: [] });
+    const { agent, thread } = convert(old);
+    const dir = join(config.dataDir, 'fleet', agent.id);
+    dirs.push(dir);
+    await saveOld(dir, old);
+    await new Document(join(dir, 'thread.json'), thread).save();
+    await new Document(join(dir, 'agent.json'), agent).save();
+    if (i === 0) await markToStart(dir); // the other one had been stopped before
+  }
+  const relay = new Relay(config);
+  Object.assign(relay.client, { channels: client.channels, guilds: client.guilds, user: client.user });
+  const service = relay['rewritten'];
+  const machine = new FakeMachine();
+  (service['o'].backends as Map<string, unknown>).set('claude', new FakeBackend(machine));
+  try {
+    await service.load();
+    await service.start();
+    await until(() => !isToStart(dirs[0]!), 'the start');
+    const [one, two] = rooms.map((room) => service.threads.in(room.id)!.agent);
+    await until(() => one!.record.run?.phase === 'ready', 'the agent');
+    assert.deepEqual([one!.record.session, two!.record.run, machine.processes.size], ['S', undefined, 1]);
+    assert.deepEqual(rooms.map((room) => room.log.length), [0, 0]);
+  } finally {
+    await Promise.all(service.threads.all.map((t) => t.agent.stop()));
+    service.stop();
+  }
 });
 
 it('/move takes an agent over and gives it back; /new follows the setting', async () => {

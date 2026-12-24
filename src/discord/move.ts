@@ -2,7 +2,7 @@
 // conversation belongs to the CLI: the old process ends, and the new one resumes
 // the same session. This file goes away together with the old code.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, rm, writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Profile } from '../core/backend.ts';
 import { UserError } from '../core/errors.ts';
@@ -21,6 +21,13 @@ export const saveOld = async (dir: string, old: RoomRecord): Promise<void> => {
 };
 
 export const wasMoved = (dir: string): boolean => existsSync(join(dir, OLD));
+
+/** Marks an agent that was moved while the relay was not running, and whose process has to be started. */
+const START = 'start';
+
+export const markToStart = (dir: string): Promise<void> => writeFile(join(dir, START), '', { mode: 0o600 });
+export const isToStart = (dir: string): boolean => existsSync(join(dir, START));
+export const unmarkToStart = (dir: string): Promise<void> => rm(join(dir, START), { force: true });
 
 /** What keeps an agent from being moved now. */
 export function obstacle(room: { record: RoomRecord; state: string }, runningSubagents: number): string | undefined {

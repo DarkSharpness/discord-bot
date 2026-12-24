@@ -25,7 +25,7 @@ import type { Context } from './commands/context.ts';
 import { forkHere } from './commands/create.ts';
 import { COMMANDS, component } from './commands/index.ts';
 import { listAgents } from './commands/look.ts';
-import { convert, revert, saveOld, wasMoved } from './move.ts';
+import { convert, isToStart, revert, saveOld, unmarkToStart, wasMoved } from './move.ts';
 import { Folders } from './folders.ts';
 import { forAgent, stripBotMention } from './routing.ts';
 import type { ServerSettings } from './settings.ts';
@@ -57,6 +57,7 @@ export class Service {
   private readonly host: DiscordToolHost;
   private readonly calls: ToolCalls;
   private supervisor: Supervisor | undefined;
+  private stopped = false;
   private directoryTimer: NodeJS.Timeout | undefined;
   private reminderTimer: NodeJS.Timeout | undefined;
   private silenceTimer: NodeJS.Timeout | undefined;
@@ -95,8 +96,27 @@ export class Service {
   async moveHere(old: RoomRecord, profile?: Profile): Promise<void> {
     const { agent, thread } = convert(old, profile);
     await saveOld(this.c.fleet.dirOf(agent.id), old);
-    const moved = await this.c.threads.adopt(agent, thread);
-    await moved.agent.start().catch((error: Error) => moved.notice(`⚠️ **${agent.name}** did not start: ${discreet(error.message)}\nUse /restart to try again.`));
+    await this.startMoved(await this.c.threads.adopt(agent, thread));
+  }
+
+  private async startMoved(thread: AgentThread): Promise<void> {
+    const { agent } = thread;
+    await agent.start().catch((error: Error) => thread.notice(`⚠️ **${agent.record.name}** did not start: ${discreet(error.message)}\nUse /restart to try again.`));
+  }
+
+  /** Start the agents that were moved while the relay was not running, one after the other. */
+  private async startMarked(): Promise<void> {
+    for (const thread of this.c.threads.all) {
+      const { record } = thread.agent;
+      const dir = this.c.fleet.dirOf(record.id);
+      if (this.stopped || !isToStart(dir)) continue;
+      try {
+        if (!record.run) await this.startMoved(thread);
+        await unmarkToStart(dir);
+      } catch (error) {
+        this.o.log(`${record.name} could not be started: ${(error as Error).message}`);
+      }
+    }
   }
 
   get count(): number {
@@ -137,6 +157,7 @@ export class Service {
     this.directoryTimer = setInterval(() => this.writeDirectories(), DIRECTORY_MS).unref();
     this.reminderTimer = setInterval(() => void this.remind(Date.now()), REMINDER_MS).unref();
     for (const thread of this.c.threads.all) void thread.tidy();
+    void this.startMarked();
     this.silenceTimer = setInterval(() => this.lookAtSilence(Date.now()), SILENCE_MS).unref();
   }
 
@@ -153,6 +174,7 @@ export class Service {
 
   /** Leave all agents to themselves; their processes go on. */
   stop(): void {
+    this.stopped = true;
     clearInterval(this.directoryTimer);
     clearInterval(this.reminderTimer);
     clearInterval(this.silenceTimer);
