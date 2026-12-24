@@ -65,6 +65,8 @@ it('/move takes an agent over and gives it back; /new follows the setting', asyn
   (relay['rewritten']['o'].backends as Map<string, unknown>).set('claude', new FakeBackend(machine));
   const record = oldRoom({ channel: room.id, guild: room.guildId });
   record.agent.inbox.pop();
+  // Many turns: the first one, U, must still be there at the end.
+  for (let n = 0; n < 120; n++) record.checkpoints!.push({ messageIds: [`m${n}`], sessionId: 'S', uuid: `U${n}`, at: 1 });
   relay['store'].data.rooms[room.id] = record;
   relay.rooms.set(room.id, new Room(record, relay['ctx']));
   const use = async (user: string, command: string, options = {}) => {

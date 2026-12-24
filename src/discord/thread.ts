@@ -84,7 +84,7 @@ const REACTION: Record<InputState['type'], string[]> = {
 
 const TYPING_MS = 8000;
 const KEEP_POSTED = 300;
-const KEEP_POINTS = 100;
+const KEEP_POINTS = 200;
 const KEEP_SUBAGENTS = 20;
 
 export class AgentThread {
