@@ -19,8 +19,8 @@ export interface OutMessage {
 /** Files that say something better than text. */
 export interface Picture {
   files: OutFile[];
-  /** What the author wrote, as a code block. */
-  source: string;
+  /** What the author wrote, as a Markdown file. */
+  source: { name: string; text: string };
   /** What to post if the files cannot be. */
   plain: string;
 }

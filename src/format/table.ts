@@ -91,13 +91,18 @@ export interface LayoutOptions {
   measure: Measure;
   /** Height of a line with something tall in it. */
   lineHeight?: (line: Line) => number;
+  /** What a row is higher than its lines. */
+  rowPadding?: number;
 }
 
+/** A wider image is smaller on a phone. It has to be this much lower to be worth it. */
+const WORTH_IT = 0.75;
+
 /**
- * Lay out a table in the first of these widths in which no word has to be cut, else in the last.
- * Undefined if it has too many columns even for that.
+ * Lay out a table in the narrowest of these widths, or in a wider one in which no word has to be cut or
+ * which makes it much lower. Undefined if it has too many columns even for the widest.
  */
-export function layOut(rows: readonly (readonly Piece[])[][], { rooms, measure, lineHeight = () => 1 }: LayoutOptions): Layout | undefined {
+export function layOut(rows: readonly (readonly Piece[])[][], { rooms, measure, lineHeight = () => 1, rowPadding = 0 }: LayoutOptions): Layout | undefined {
   const indexes = rows[0]!.map((_, i) => i);
   const widest = (of: (cell: Line) => number) => indexes.map((i) => Math.max(1, ...rows.map((row) => of(row[i] as Line))));
   const full = widest(lineWidth);
@@ -119,7 +124,7 @@ export function layOut(rows: readonly (readonly Piece[])[][], { rooms, measure, 
   };
   const height = (columns: readonly number[]): number => {
     const cells = columns.map((width, i) => wrapped(i, width));
-    return sum(rows.map((_, r) => Math.max(...cells.map((column) => heightOf(column[r]!)))));
+    return sum(rows.map((_, r) => Math.max(...cells.map((column) => heightOf(column[r]!))) + rowPadding));
   };
   /** Take width away where it costs the fewest lines, and of those from the widest column. */
   const shrink = (from: readonly number[], floor: readonly number[], room: number): number[] => {
@@ -147,9 +152,14 @@ export function layOut(rows: readonly (readonly Piece[])[][], { rooms, measure, 
     }
   };
 
-  const last = rooms.at(-1)!;
-  const room = rooms.find((r) => sum(uncut) <= r);
-  if (room === undefined && sum(least) > last) return undefined;
-  const columns = room === undefined ? settle(shrink(uncut, least, last), last) : settle(shrink(full, uncut, room), room);
+  let best: { columns: number[]; whole: boolean } | undefined;
+  for (const room of rooms) {
+    if (sum(least) > room) continue;
+    const whole = sum(uncut) <= room;
+    const columns = settle(whole ? shrink(full, uncut, room) : shrink(uncut, least, room), room);
+    if (!best || (whole && !best.whole) || height(columns) <= WORTH_IT * height(best.columns)) best = { columns, whole };
+  }
+  if (!best) return undefined;
+  const { columns } = best;
   return { columns, cells: rows.map((_, r) => columns.map((width, i) => wrapped(i, width)[r]!)) };
 }

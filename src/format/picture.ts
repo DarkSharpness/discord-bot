@@ -16,8 +16,8 @@ const LINE = 36;
 const BASE = 27;
 const PAD_X = 14;
 const PAD_Y = 12;
-/** Fits a phone. The others are for tables in which a word would be cut otherwise. */
-const WIDTHS = [800, 900, 1000];
+/** The first fits a phone, the others are for tables that gain much by them (see layOut). */
+const WIDTHS = [800, 1000, 1200];
 /** A taller table goes on in another image, up to so many. */
 const PAGE_HEIGHT = 2400;
 const MAX_PAGES = 4;
@@ -160,7 +160,7 @@ export async function drawTable(rows: readonly (readonly Cell[])[]): Promise<Buf
   };
   const lineHeight = (line: Line) => extent(line).up + extent(line).down;
   const layout = layOut(texts.map((row) => row.map((text) => pieces(text, width))), {
-    rooms: WIDTHS.map((w) => (w - count * 2 * PAD_X) / HALF), measure: width, lineHeight: (line) => lineHeight(line) / LINE,
+    rooms: WIDTHS.map((w) => (w - count * 2 * PAD_X) / HALF), measure: width, lineHeight: (line) => lineHeight(line) / LINE, rowPadding: 2 * PAD_Y / LINE,
   });
   if (!layout) throw new Unreadable('too many columns');
 

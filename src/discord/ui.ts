@@ -10,7 +10,7 @@ export type Row = ActionRowBuilder<MessageActionRowComponentBuilder>;
 export type Action =
   | 'answer' | 'pick' | 'write' // a question, see requests.ts
   | 'resolve' // an input whose fate is unknown
-  | 'message' // a text behind a button, see folded.ts
+  | 'message' | 'source' // a text behind a button, see folded.ts
   | 'steps' | 'subagents' | 'stop-subagent'
   | 'screen' | 'key'
   | 'look' // opens the screen from a notice

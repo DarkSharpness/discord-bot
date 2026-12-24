@@ -55,9 +55,10 @@ The message with the buttons scrolls away when people go on talking, while the a
 Tables become monospace blocks, which wrap and become unreadable on a phone when they are wide.
 
 - Up to 45 columns wide: a monospace block, as before.
-- Wider: a PNG at the table's place, with a **Show text** button that opens the table as it was written, privately
-  and in pages. It uses the same files as folded messages, so it works after a restart, and `read_session` returns
-  the text.
+- Wider: a PNG at the table's place, with a **Show text** button that answers privately with the table as it was
+  written, in a file `table.md`. Discord's desktop client renders tables and formulas in such files, the phone shows
+  the text. It uses the same files as folded messages, so it works after a restart, and `read_session` returns the
+  text.
 - A message can hold text and a picture below it. So the text before a table and its image are one message.
 - At most six images per reply; further tables stay blocks. The limit on the length of a reply counts only its text.
 - A tall table goes on in a second, third and fourth image of the same message, each with the head of the table.
@@ -68,7 +69,8 @@ Tables become monospace blocks, which wrap and become unreadable on a phone when
 
 Layout (`format/table.ts`, drawn by `format/picture.ts`):
 
-- 26 units tall text in an image up to 800 units wide, and up to 1000 only if a word would be cut otherwise.
+- 26 units tall text in an image up to 800 units wide. It becomes up to 1000 and then up to 1200 units wide if that
+  keeps words whole or makes it at least a quarter lower.
 - Lines break at spaces, after a slash within a path, and between CJK characters. A slash that begins a word stays
   with it. Closing punctuation never begins a line. Cells up to 12 columns wide are never broken.
 - Columns start at their full width. Width is taken away where it costs the fewest lines.
@@ -91,7 +93,8 @@ at what they mean:
 How they are shown:
 
 - A formula that stands alone becomes an image at its place, neighbouring ones a single image, with **Show text** for
-  the LaTeX. One that is too wide is made smaller, down to 60 %; beyond that it is shown as a code block.
+  the LaTeX as `formula.md`. In these files and in `table.md`, `\(…\)` and `\[…\]` are written with dollars, the only
+  delimiters that Discord's client is known to read. One that is too wide is made smaller, down to 60 %; beyond that it is shown as a code block.
 - A formula in a line is written in Unicode if that says everything (`x_i^2 \le \alpha` → xᵢ² ≤ α), else its LaTeX is
   shown as code. It is never converted in part (`format/plain-math.ts`).
 - In a table that is an image, formulas are drawn in its cells. A table with a formula that has no Unicode form is an

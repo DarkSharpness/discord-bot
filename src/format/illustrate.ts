@@ -3,7 +3,7 @@
 import { findFormulas, type Formula } from './formulas.ts';
 import { blocks, tableBlock, tableWidth } from './markdown.ts';
 import { drawFormulas, drawTable, fits, hasFont, Unreadable } from './picture.ts';
-import type { OutFile, Section } from './render.ts';
+import type { OutFile, Picture, Section } from './render.ts';
 import { typeset, type Typeset, type Typesetter } from './typeset.ts';
 
 /** Wider tables wrap on a phone. */
@@ -18,6 +18,10 @@ export interface IllustrateOptions {
   log(message: string): void;
   typeset?: Typesetter;
 }
+
+/** As Discord's desktop client reads it in a `.md` file: it knows formulas only between dollars. */
+const inDollars = ({ tex, display, source }: Formula, known: boolean): string =>
+  !known ? source : display ? `$$${tex.trim()}$$` : `$${tex.trim()}$`;
 
 const code = (text: string, language = '') => `\`\`\`${language}\n${text.replaceAll('```', 'ˋˋˋ')}\n\`\`\``;
 /** So that Discord shows the characters themselves. */
@@ -45,7 +49,7 @@ export async function illustrate(text: string, { maxBytes, log, typeset: convert
 
   const sections: Section[] = [];
   let before = '';
-  const picture = (files: OutFile[], source: string, plain = source): boolean => {
+  const picture = (files: OutFile[], source: Picture['source'], plain: string): boolean => {
     if (files.reduce((n, { attachment }) => n + attachment.length, 0) > maxBytes) return false;
     sections.push({ text: before, picture: { files, source, plain } });
     before = '';
@@ -57,10 +61,11 @@ export async function illustrate(text: string, { maxBytes, log, typeset: convert
   let space = '';
   const drawGroup = async () => {
     if (!group.length) return;
-    const source = code(group.map(({ formula }) => formula.source).join('\n\n'), 'latex');
+    const plain = code(group.map(({ formula }) => formula.source).join('\n\n'), 'latex');
+    const source = { name: 'formula.md', text: group.map(({ formula }) => inDollars(formula, true)).join('\n\n') };
     const png = sections.length < MAX_PICTURES
       ? await drawFormulas(group.map(({ shape }) => shape)).catch((error: Error) => log(`formula not drawn: ${error.message}`)) : undefined;
-    if (!png || !picture([{ attachment: png, name: 'formula.png' }], source)) before += `\n${source}\n`;
+    if (!png || !picture([{ attachment: png, name: 'formula.png' }], source, plain)) before += `\n${plain}\n`;
     before += space;
     [group, space] = [[], ''];
   };
@@ -93,8 +98,10 @@ export async function illustrate(text: string, { maxBytes, log, typeset: convert
     const inWords = (part: string | Formula) => (typeof part === 'string' ? part : known.get(part)?.plain ?? part.source);
     const words = rows.map((row) => row.map((cell) => cell.map(inWords).join('')));
     const needed = tableWidth(words) > WIDE_TABLE || rows.flat(2).some((part) => typeof part !== 'string' && known.has(part) && !known.get(part)!.plain);
+    // Only what is a formula in its cell.
+    const forFile = rows.flat(2).reduce<string>((text, part) => (typeof part === 'string' ? text : text.replace(part.source, () => inDollars(part, known.has(part)))), source);
     const files = needed && sections.length < MAX_PICTURES ? await tableFiles() : undefined;
-    if (!files || !picture(files, code(source), tableBlock(words))) before += tableBlock(words);
+    if (!files || !picture(files, { name: 'table.md', text: forFile }, tableBlock(words))) before += tableBlock(words);
 
     async function tableFiles(): Promise<OutFile[] | undefined> {
       try {
@@ -102,7 +109,7 @@ export async function illustrate(text: string, { maxBytes, log, typeset: convert
         const pages = await drawTable(rows.map((row) => row.map((cell) => cell.map((part) => (typeof part === 'string' ? part : known.get(part) ?? part.source)))));
         return pages.map((attachment, n) => ({ attachment, name: pages.length > 1 ? `table-${n + 1}.png` : 'table.png' }));
       } catch (error) {
-        if (error instanceof Unreadable) return [{ attachment: Buffer.from(source), name: 'table.md' }];
+        if (error instanceof Unreadable) return [{ attachment: Buffer.from(forFile), name: 'table.md' }];
         log(`table not drawn: ${(error as Error).message}`);
         return undefined;
       }

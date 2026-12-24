@@ -53,10 +53,18 @@ test('width is taken where it costs the fewest lines; short cells are not broken
   assert.deepEqual(narrow.columns, [11, 27]);
 });
 
-test('a wider image is used only to keep words whole, and there is an end to columns', () => {
+test('a wider image is used if it is much lower', () => {
+  const text = 'one two three four five six seven eight nine ten';
+  // One line instead of two, but only in the widest.
+  assert.deepEqual(laidOut([['x', text]], 26, 40, 60)!.columns, [1, 48]);
+  // The same in a long table is not worth it.
+  const tall = Array.from({ length: 9 }, () => ['x', 'y']);
+  assert.deepEqual(laidOut([...tall, ['x', text]], 26, 40, 60)!.cells.at(-1)![1]!.length, 2);
+});
+
+test('a wider image is used to keep words whole, and there is an end to columns', () => {
   const word = 'w'.repeat(24);
   assert.deepEqual(laidOut([['a', word]], 20, 30, 40)!.columns, [1, 24]);
-  assert.equal(laidOut([['a a a a a a a a a a a', 'b']], 15, 40)!.columns.reduce((a, b) => a + b) <= 15, true);
   assert.deepEqual(laidOut([['a', word]], 10, 20)!.cells[0]![1], ['w'.repeat(19), 'w'.repeat(5)]);
   assert.equal(laidOut([Array(5).fill('0123456789')], 40), undefined);
 });
@@ -75,7 +83,7 @@ test('a wide table is a picture at its place; a small one stays a block', drawn,
   const text = `Before\n\n${small}\n\n${wide}\n\nBetween\n${wide}\n\n${wide}\nAfter`;
   const parts = await renderReply(text, { ...pictures(), header: '-# from' });
   assert.deepEqual(outline(parts), [[`-# from\nBefore\n\n${convertTables(small)}`, 'table.png'], ['Between', 'table.png'], ['', 'table.png'], ['After']]);
-  assert.equal(parts[0]!.picture!.source, `\`\`\`\n${wide}\n\`\`\``);
+  assert.deepEqual(parts[0]!.picture!.source, { name: 'table.md', text: wide });
   assert.equal(parts[0]!.picture!.plain, convertTables(wide));
 });
 
@@ -118,7 +126,8 @@ test('formulas in a line become Unicode, or code if that cannot say everything',
 test('display formulas are images, neighbours in one; what cannot be drawn stays as it is', async () => {
   const parts = await renderReply('First\n$$\nE = mc^2\n$$\n\n\\[x_i\\]\nthen $$y$$ after\n$$\\nonsense$$', pictures());
   assert.deepEqual(outline(parts), [['First', 'formula.png'], ['then', 'formula.png'], ['after\n$$\\nonsense$$']]);
-  assert.equal(parts[0]!.picture!.source, '```latex\n$$\nE = mc^2\n$$\n\n\\[x_i\\]\n```');
+  // Discord's desktop client knows formulas in a file only between dollars.
+  assert.deepEqual(parts[0]!.picture!.source, { name: 'formula.md', text: '$$E = mc^2$$\n\n$$x_i$$' });
   const wide = Array.from({ length: 60 }, (_, i) => `x_{${i}}`).join('+');
   assert.deepEqual(outline(await renderReply(`a\n$$${wide}$$\nb`, pictures())), [[`a\n\n\`\`\`latex\n$$${wide}$$\n\`\`\`\n\nb`]]);
 });
@@ -129,6 +138,8 @@ test('a table with a formula that needs drawing is an image, however small', dra
   const [message] = await renderReply(table('$\\frac{1}{2}$'), pictures());
   assert.deepEqual(outline([message!]), [['', 'table.png']]);
   assert.match(message!.picture!.plain, /\$\\frac\{1\}\{2\}\$/);
+  const [other] = await renderReply(table('\\( \\frac{1}{2} \\) and \\(\\nonsense\\)'), pictures());
+  assert.equal(other!.picture!.source.text, table('$\\frac{1}{2}$ and \\(\\nonsense\\)'));
 });
 
 test('if the typesetter fails, formulas stay as they are', async () => {

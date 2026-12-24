@@ -13,7 +13,7 @@ import { renderReply, type RenderOptions } from '../format/render.ts';
 import { Activity, StepFile } from './activity.ts';
 import { isHopeless, isRefused, type Chat } from './chat.ts';
 import { withinRoots } from './files.ts';
-import { fold, isLong, textButton } from './folded.ts';
+import { fold, isLong, sourceButton } from './folded.ts';
 import { withoutLinks, type Copy, type Links } from './links.ts';
 import { withName, type Identity, type Post } from './poster.ts';
 import { Requests, type OpenRequest } from './requests.ts';
@@ -205,7 +205,7 @@ export class AgentThread {
     const messages = await renderReply(text, { ...options, illustrate: (body) => illustrate(body, { maxBytes: config.maxUploadBytes, log }) });
     return Promise.all(messages.map(async ({ content, files, picture }): Promise<Part> => !picture ? { content, files } : {
       content, files,
-      components: await textButton(this.messagesDir, picture.source, 'Show text'),
+      components: await sourceButton(this.messagesDir, picture.source),
       text: async () => [...(content ? [{ content }] : []), ...(await renderReply(picture.plain, { ...options, header: undefined }))],
     }));
   }

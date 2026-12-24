@@ -3,7 +3,7 @@ import type { ButtonInteraction, ModalSubmitInteraction, StringSelectMenuInterac
 import { UserError } from '../../core/errors.ts';
 import type { Verdict } from '../../core/input.ts';
 import { showSteps } from '../activity.ts';
-import { showMessage } from '../folded.ts';
+import { showMessage, showSource } from '../folded.ts';
 import { isHelpTopic } from '../help.ts';
 import { parseComponentId, PRIVATE } from '../ui.ts';
 import { avatar, close, interrupt, kill, listen, rename, restart } from './agent.ts';
@@ -36,6 +36,7 @@ export async function component(c: Context, i: ButtonInteraction | StringSelectM
   switch (action) {
     case 'steps': return showSteps(i, argument, thread.stepsDir, agent.record.cwd);
     case 'message': return showMessage(i, argument, thread.messagesDir, agent.record.cwd);
+    case 'source': return showSource(i, argument, thread.messagesDir);
     case 'screen': return screenButton(c, i);
     case 'look': return screen(c, i);
     case 'terminal': return terminalCommand(c, i);

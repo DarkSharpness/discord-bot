@@ -264,11 +264,11 @@ describe('what an agent does', { concurrency: 4 }, () => {
 
 describe('what everybody can see', { concurrency: 4 }, () => {
   test('shows no paths and session ids of the machine', async (d) => {
-    d.service['o'].backends.get('fake')!.terminalCommand = async () => "sh '/root/x/terminal.sh'";
+    d.service['o'].backends.get('fake')!.terminalCommand = async () => "sh '/home/u/terminal.sh'";
     const { room, agent } = await d.agent('one');
     const process = d.processOf(agent);
     const id = '01a2a9d9-c770-7422-886d-6d8712b5f7fa';
-    process.emit({ type: 'warning', text: `no rollout found for ${id} in '/root/.codex/sessions', see https://example.com/a/b and /compact` });
+    process.emit({ type: 'warning', text: `no rollout found for ${id} in '/home/u/.codex/sessions', see https://example.com/a/b and /compact` });
     process.emit({ type: 'turn-end', turn: 'x', outcome: 'error', error: "ENOENT: no such file, open '~/.claude/x.json'" });
     await shows(room, /turn failed: ENOENT: no such file, open '…'/);
     await shows(room, /no rollout found for … in '…', see https:\/\/example\.com\/a\/b and \/compact/);
@@ -276,8 +276,8 @@ describe('what everybody can see', { concurrency: 4 }, () => {
     const stopped = await shows(room, /⏹️ \*\*one\*\* stopped\. Its conversation is kept\.$/);
     assert.deepEqual(Object.keys(stopped.controls), ['Resume', 'Terminal command']);
     assert.match((await d.press(stopped, 'ann', 'Terminal command')).replies[0]!, /limited to the relay owner/);
-    assert.match((await d.press(stopped, 'owner', 'Terminal command')).replies[0]!, /sh '\/root\/x\/terminal\.sh'/);
-    assert.doesNotMatch(room.text, /\/root|tmux|[0-9a-f]{8}-[0-9a-f]{4}/);
+    assert.match((await d.press(stopped, 'owner', 'Terminal command')).replies[0]!, /sh '\/home\/u\/terminal\.sh'/);
+    assert.doesNotMatch(room.text, /\/home|tmux|[0-9a-f]{8}-[0-9a-f]{4}/);
   });
 });
 
@@ -596,6 +596,12 @@ describe('wide tables', { concurrency: 4, skip: !(await hasFont()) }, () => {
     return [row(name), row('---'), row('a cell with several words')].join('\n');
   };
 
+  /** The file in a private reply: its name and text. */
+  const file = async ({ payloads: [{ files: [sent], flags }] }: { payloads: any[] }): Promise<[string, string]> => {
+    assert.equal(flags, PRIVATE.flags);
+    return [sent.name, String(sent.attachment)];
+  };
+
   test('become images with their text behind a button, also after a relay restart', async (d, dir) => {
     const { room, agent } = await d.agent('one');
     d.processOf(agent).emit({ type: 'text', text: `Before\n\n${table('First')}\n\nAfter\n\n${table('Second', 20)}` });
@@ -603,8 +609,8 @@ describe('wide tables', { concurrency: 4, skip: !(await hasFont()) }, () => {
     const second = await shows(room, /\nAfter$/);
     assert.deepEqual([first.files, second.files], [['table.png'], ['table.md']]);
     const next = await d.restarted(dir);
-    assert.ok((await next.press(first, 'bob', 'Show text')).replies[0]!.includes(`\`\`\`\n${table('First')}\n\`\`\``));
-    assert.match((await next.press(second, 'bob', 'Show text')).replies[0]!, /\| Second \|/);
+    assert.deepEqual(await file(await next.press(first, 'bob', 'Show text')), ['table.md', table('First')]);
+    assert.match((await file(await next.press(second, 'bob', 'Show text')))[1]!, /\| Second \|/);
   });
 
   test('and formulas, too', async (d) => {
@@ -612,7 +618,7 @@ describe('wide tables', { concurrency: 4, skip: !(await hasFont()) }, () => {
     d.processOf(agent).emit({ type: 'text', text: 'For $x_i$:\n$$\\frac{a}{b}$$\nDone' });
     const formula = await shows(room, /\nFor xᵢ:$/);
     assert.deepEqual(formula.files, ['formula.png']);
-    assert.match((await d.press(formula, 'bob', 'Show text')).replies[0]!, /```latex\n\$\$\\frac\{a\}\{b\}\$\$\n```/);
+    assert.deepEqual(await file(await d.press(formula, 'bob', 'Show text')), ['formula.md', '$$\\frac{a}{b}$$']);
     await shows(room, /\nDone$/);
   });
 
