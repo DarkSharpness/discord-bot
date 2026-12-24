@@ -415,11 +415,15 @@ happened. If the relay does not answer in time, the tool says that the outcome i
 | `list_agents` | a snapshot: name, ID, CLI, state, queue length, directory | nothing |
 | `send_message` | stored in the target's queue; **not** that it was read | one notice if it becomes `Failed` or `Unknown` |
 | `spawn_agent` | the process started and the task is queued | one notice if the task fails or is unknown |
-| `watch_agent` | the watch is stored; returns the current state | exactly one notice; survives a relay restart |
+| `watch_agent` | the watch is stored; returns the current state | at most one notice; survives a relay restart |
 | `spawn_subagent` | created; returns its ID | exactly one answer per message sent to it |
 | `stop_agent` | the target's process is gone; for oneself, it stops after this turn | its queue is kept |
 
 - `send_message` to a stopped agent succeeds and says that the message waits for a restart.
+- A watch notice gives way to everything else. It is posted only while the watcher is idle and nothing waits for it.
+  Until then the watch stays, so what it would say is worked out anew: if the watched agent works again, the watch
+  goes on; if it has written to the watcher or its thread was closed, the watch ends without a word. `watch_agent`
+  starts nothing if a message from that agent is still unread.
 - An agent may stop or watch only what it spawned. Its permission profile (`plan` or `trusted`) is the
   upper limit for what it starts. `spawn_agent` stays tied to an explicit request by a person.
 - **Rate limit.** Today, agent messages above the limit wait in the recipient's inbox. With one FIFO

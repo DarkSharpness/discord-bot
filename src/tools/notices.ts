@@ -2,7 +2,7 @@
 // own was not delivered, what a subagent answers, and what a watch was for.
 import type { Agent } from '../core/agent.ts';
 import type { Fleet } from '../core/fleet.ts';
-import type { Input } from '../core/input.ts';
+import { isSettled, type Input } from '../core/input.ts';
 import type { Display, Watch } from '../core/record.ts';
 import { lastWords, workOf } from './describe.ts';
 import type { Limits } from './tool.ts';
@@ -39,6 +39,9 @@ async function answer(fleet: Fleet, subagent: Agent, { id, text, outcome, error 
 const ASKING_MS = 60_000;
 const TICK_MS = 5_000;
 
+/** A notice gives way to everything else: it is worth a turn only if the agent would do nothing otherwise. */
+const isFree = ({ status, record }: Agent): boolean => status === 'idle' && record.inputs.every(isSettled);
+
 /** Looks at the watches and at the time that subagents take. */
 export class Supervisor {
   private readonly fleet: Fleet;
@@ -61,8 +64,11 @@ export class Supervisor {
   async look(now: number): Promise<void> {
     for (const agent of this.fleet.all) {
       for (const watch of agent.record.watches) {
-        const fact = this.due(watch, now);
-        if (fact) await this.tell(agent, watch, fact);
+        const watched = this.fleet.get(watch.agent);
+        const fact = watched && this.due(watched, watch, now);
+        // Until it can hear of it, everything may change: then the watch goes on, or has ended.
+        if (!watched) await this.end(agent, watch);
+        else if (fact && isFree(agent)) await this.tell(agent, watched, watch, fact);
       }
       const { owner, run } = agent.record;
       if (owner && run && now - run.startedAt > this.limits().subagentMs) await agent.stop();
@@ -70,9 +76,7 @@ export class Supervisor {
   }
 
   /** What to say about the watched agent, if it is time. */
-  private due(watch: Watch, now: number): string | undefined {
-    const agent = this.fleet.get(watch.agent);
-    if (!agent) return 'is gone: its thread was closed';
+  private due(agent: Agent, watch: Watch, now: number): string | undefined {
     const { what, text } = workOf(agent, this.fleet.subagentsOf(watch.agent));
     const before = this.seen.get(watch.id);
     // "Idle" ends with every turn, however short.
@@ -85,15 +89,18 @@ export class Supervisor {
     return undefined;
   }
 
-  private async tell(watcher: Agent, watch: Watch, fact: string): Promise<void> {
-    const watched = this.fleet.get(watch.agent);
-    const name = watched?.record.name ?? watch.name;
+  private async tell(watcher: Agent, watched: Agent, watch: Watch, fact: string): Promise<void> {
+    const { name } = watched.record;
     await watcher.post({
       id: `watch-${watch.id}`,
       origin: { type: 'watch', id: watch.agent, name: `watch on ${name}` },
-      text: `${name} ${fact}. It has not messaged you since you started watching. This watch is over; call watch_agent again to keep watching.${watched ? lastWords(watched) : ''}`,
+      text: `${name} ${fact}. It has not messaged you since you started watching. This watch is over; call watch_agent again to keep watching.${lastWords(watched)}`,
       files: [],
     });
+    await this.end(watcher, watch);
+  }
+
+  private async end(watcher: Agent, watch: Watch): Promise<void> {
     this.seen.delete(watch.id);
     await watcher.update((record) => { record.watches = record.watches.filter((w) => w.id !== watch.id); });
   }

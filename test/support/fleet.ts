@@ -70,5 +70,7 @@ export class World {
     this.supervisor.stop();
     this.calls.stop();
     this.fleet.detach();
+    // A turn that still sleeps would keep the test process alive.
+    for (const process of this.machine.processes.values()) process.kill(null);
   }
 }

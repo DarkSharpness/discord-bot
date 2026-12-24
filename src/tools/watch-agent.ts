@@ -6,7 +6,8 @@ export const watchAgent: Tool = {
   description:
     'Be told when an agent you started needs a look. Returns what it is doing now and its last reply, at once; then end your turn or carry on, do not poll. ' +
     'You get ONE message, at whichever comes first: it stopped; it waits for a person to answer a prompt; it has been idle for `idle_minutes` with nothing ' +
-    'known to be running; or `max_minutes` passed. If it messages you first, the watch just ends. ' +
+    'known to be running; or `max_minutes` passed. It comes once you are idle and nothing else waits for you, if it is still true then. ' +
+    'If the agent messages you first, or its thread is closed, the watch just ends. ' +
     'Idle does not mean finished: read the notice and decide. Call again to keep watching (a new call replaces the old watch).',
   properties: {
     name: { type: 'string', description: 'An agent you started' },
@@ -19,12 +20,14 @@ export const watchAgent: Tool = {
     const { agent, name } = await child(call, plainName(required(args, 'name')));
     const { what, text } = workOf(agent, call.host.fleet.subagentsOf(agent.record.id));
     const now = `${name} is ${text}.${lastWords(agent)}`;
+    const unread = call.by.record.inputs.some(({ origin, state }) => origin.type === 'agent' && origin.id === agent.record.id && (state.type === 'queued' || state.type === 'sending'));
+    if (unread) return `${now}\nNot watching it: it has sent you a message, which you will read ${call.by.record.owner ? 'when this turn ends' : 'at your next step'}.`;
     if (what === 'stopped') return `${now}\nNot watching it: a person can /restart it.`;
     const since = Date.now();
     await call.by.update((record) => {
       record.watches = [
         ...record.watches.filter((w) => w.agent !== agent.record.id),
-        { id: call.id, agent: agent.record.id, name, since, idleMs, until: since + maxMs },
+        { id: call.id, agent: agent.record.id, since, idleMs, until: since + maxMs },
       ];
     });
     return `${now}\nWatching: you get one message about it. Do not poll.`;

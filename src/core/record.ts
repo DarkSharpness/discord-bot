@@ -42,7 +42,6 @@ export type Display =
 export interface Watch {
   id: string;
   agent: AgentId;
-  name: string;
   since: number;
   idleMs: number;
   until: number;

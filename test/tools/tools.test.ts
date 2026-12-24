@@ -187,6 +187,48 @@ describe('watch_agent', { concurrency: 4 }, () => {
     assert.match(await watch(), /Not watching/);
   });
 
+  test('a notice waits until the agent is idle, and is dropped if it is no longer true', async (w) => {
+    const { a, child } = await start(w, 'reply FIN');
+    await until(() => child.status === 'idle' && child.record.said, 'its answer');
+    await w.call(a, 'watch_agent', { name: 'child', idle_minutes: 1 }, 'watch');
+    await a.post({ id: 'work', origin: person, text: 'sleep 60000', files: [] });
+    await until(() => a.status === 'working', 'the turn');
+    const now = Date.now();
+    await w.supervisor.look(now);
+    await w.supervisor.look(now + 2 * MINUTE);
+    assert.deepEqual([inputs(a, 'watch').length, a.record.watches.length], [0, 1]);
+
+    // It works again: the watch goes on.
+    await child.post({ id: 'more', origin: person, text: 'sleep 60000', files: [] });
+    await until(() => child.status === 'working', 'more work');
+    await a.interrupt();
+    await until(() => a.status === 'idle', 'the end of the turn');
+    await w.supervisor.look(now + 3 * MINUTE);
+    assert.deepEqual([inputs(a, 'watch').length, a.record.watches.length], [0, 1]);
+
+    await child.interrupt();
+    await until(() => child.status === 'idle', 'the end of its turn');
+    await w.supervisor.look(now + 4 * MINUTE);
+    await w.supervisor.look(now + 6 * MINUTE);
+    assert.equal(inputs(a, 'watch').length, 1);
+
+    await until(() => a.status === 'idle' && a.record.inputs.every((i) => i.state.type !== 'read'), 'the end of that turn');
+    await w.call(a, 'watch_agent', { name: 'child' });
+    await child.stop();
+    await w.fleet.remove(child.record.id);
+    await w.supervisor.look(Date.now());
+    assert.deepEqual([inputs(a, 'watch').length, a.record.watches], [1, []]);
+  });
+
+  test('does not start while a message of that agent is unread', async (w) => {
+    const { a, child } = await start(w, 'reply FIN');
+    await a.post({ id: 'work', origin: person, text: 'sleep 60000', files: [] });
+    await until(() => a.status === 'working', 'the turn');
+    await w.call(child, 'send_message', { to: 'a', message: 'done' });
+    assert.match(await w.call(a, 'watch_agent', { name: 'child' }), /Not watching it: it has sent you a message, which you will read at your next step\.$/);
+    assert.deepEqual(a.record.watches, []);
+  });
+
   test('ends silently when the agent writes first', async (w) => {
     const { a, child } = await start(w, 'reply FIN');
     await w.call(a, 'watch_agent', { name: 'child' });
