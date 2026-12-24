@@ -14,7 +14,7 @@ export function acceptsAgainAt(inputs: readonly Input[], now: number, { messages
 export const sendMessage: Tool = {
   name: 'send_message',
   description:
-    'Send a message to another agent. It is delivered on its own: a busy agent reads it at its next step or after its turn, and a stopped one when it is started again. ' +
+    'Send a message to another agent. It is delivered on its own: a busy agent reads it at its next step, and a stopped one when it is started again. ' +
     'Success means that the message is stored for the agent, not that it was read. You are told if it turns out that it could not be delivered. ' +
     'A reply, if they send one, arrives later as a new message from them. Write a self-contained message: they do not see your conversation.',
   properties: {

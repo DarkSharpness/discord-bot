@@ -8,6 +8,7 @@ import { keep } from '../../host/keeper.ts';
 import { reporter, serve, type HostedCli, type Report } from '../hosted.ts';
 import type { Json } from '../journal-session.ts';
 import { overStdio, type Rpc } from '../rpc.ts';
+import { offer, take, type Message } from './offer.ts';
 import { documentFrom, INITIALIZE, outcomeOf, replyFrom, requestFrom, stepFrom } from './protocol.ts';
 
 export interface HostConfig {
@@ -26,12 +27,18 @@ export interface HostConfig {
 class AgyHost implements HostedCli {
   private readonly rpc: Rpc;
   private readonly report: Report;
+  private readonly dir: string;
   private readonly session: string;
   private readonly config: HostConfig;
   /** The input whose prompt is open. Agy answers it when the whole turn is over. */
   private prompt: string | undefined;
-  /** Whether anything happened since it was sent. */
+  /** Whether anything happened since it was sent: then the model has read it. */
   private active = false;
+  /** Messages for the running turn, in order, that nobody has taken yet. The first `offered` of them lie in the file. */
+  private readonly held: Message[] = [];
+  private offered = 0;
+  /** Taken by the hook. Agy repeats each message that it has put into the conversation. */
+  private taken: Message[] = [];
   /** The message that is being streamed. */
   private message = { id: '', text: '' };
   private usage: { used: number; size?: number } | undefined;
@@ -41,8 +48,9 @@ class AgyHost implements HostedCli {
   /** Whether Agy was told to end. */
   private readonly stopping: () => boolean;
 
-  constructor(rpc: Rpc, report: Report, session: string, config: HostConfig, stopping: () => boolean) {
+  constructor(rpc: Rpc, report: Report, dir: string, session: string, config: HostConfig, stopping: () => boolean) {
     this.stopping = stopping;
+    this.dir = dir;
     this.rpc = rpc;
     this.report = report;
     this.session = session;
@@ -54,6 +62,7 @@ class AgyHost implements HostedCli {
     this.prompt = input;
     this.active = false;
     this.report({ type: 'turn-start', turn: input });
+    this.change();
     let stopReason = 'error';
     let error: string | undefined;
     try {
@@ -62,17 +71,81 @@ class AgyHost implements HostedCli {
       error = (e as Error).message;
     }
     this.flush();
-    this.prompt = undefined;
     for (const id of [...this.requests.keys()]) this.close(id, 'gone');
     // Agy answers an open prompt with an error when it is told to end. That is no refusal.
     const cutOff = error !== undefined && this.stopping();
-    if (!error || this.active) this.report({ type: 'input-read', input, turn: input });
-    else if (!cutOff) this.report({ type: 'input-rejected', input, reason: error });
+    if (!error) this.begun();
+    else if (!this.active && !cutOff) this.report({ type: 'input-rejected', input, reason: error });
     const outcome = cutOff ? 'interrupted' : outcomeOf(stopReason);
     this.report({ type: 'turn-end', turn: input, outcome, ...(this.message.id && { point: this.message.id }), ...(outcome === 'error' && { error: error ?? stopReason }) });
+    this.prompt = undefined;
+    this.goOn();
   }
 
-  async interrupt(turn: string): Promise<void> {
+  /** What still waits when a turn has ended begins the next one. */
+  private goOn(): void {
+    this.change(() => {
+      // Agy repeats a message before it reports the end of the turn, or drops it.
+      this.held.unshift(...this.taken);
+      this.taken = [];
+    });
+    const next = this.held[0];
+    if (!next || this.stopping()) return;
+    this.change(() => this.held.shift());
+    this.report({ type: 'input-taken', input: next.input });
+    void this.submit(next.input, next.text);
+  }
+
+  // ---- messages for the running turn -----------------------------------------------
+
+  hold(input: string, text: string): boolean {
+    if (!this.prompt) return false;
+    this.change(() => this.held.push({ input, text }));
+    return true;
+  }
+
+  recall(input: string): boolean {
+    return this.change(() => {
+      const at = this.held.findIndex((m) => m.input === input);
+      return at >= 0 && !!this.held.splice(at, 1);
+    });
+  }
+
+  /** Change what is held while the hook cannot take it. */
+  private change<T>(change?: () => T): T {
+    const offered = this.held.slice(0, this.offered);
+    if (offered.length && !take(this.dir, this.session).length) this.taken.push(...this.held.splice(0, offered.length));
+    const result = change?.() as T;
+    // Agy knows a slash command only as a prompt of its own, and nothing overtakes it.
+    const command = this.held.findIndex(({ text }) => text.startsWith('/'));
+    this.offered = !this.prompt ? 0 : command < 0 ? this.held.length : command;
+    if (this.offered) offer(this.dir, this.session, this.held.slice(0, this.offered));
+    return result;
+  }
+
+  /** Agy repeats a message that the hook has handed over: it is in the conversation now. */
+  private entered(text: string): void {
+    this.change();
+    const at = this.taken.findIndex((m) => m.text.trim() === text.trim());
+    if (at < 0 || !this.prompt) return;
+    this.begun();
+    this.report({ type: 'input-read', input: this.taken.splice(at, 1)[0]!.input, turn: this.prompt });
+  }
+
+  /** The model has read the prompt. */
+  private begun(): void {
+    if (this.active || !this.prompt) return;
+    this.active = true;
+    this.report({ type: 'input-read', input: this.prompt, turn: this.prompt });
+  }
+
+  // ---- control ---------------------------------------------------------------------
+
+  async interrupt(turn: string, first?: string): Promise<void> {
+    if (first && !this.change(() => {
+      const at = this.held.findIndex((m) => m.input === first);
+      return at >= 0 && this.held.unshift(...this.held.splice(at, 1));
+    })) return;
     if (turn !== this.prompt) return;
     this.rpc.notify('session/cancel', { sessionId: this.session });
     for (const [id, request] of [...this.requests]) {
@@ -115,17 +188,16 @@ class AgyHost implements HostedCli {
   onNotification(_method: string, { sessionId, update }: Json): void {
     if (sessionId !== this.session || !update) return;
     switch (update.sessionUpdate) {
+      case 'user_message_chunk': return this.entered(update.content?.text ?? '');
       case 'agent_message_chunk':
-        this.active = true;
+        this.begun();
         if (update.messageId !== this.message.id) {
           this.flush();
           this.message = { id: update.messageId ?? '', text: '' };
         }
         this.message.text += update.content?.text ?? '';
         return;
-      case 'agent_thought_chunk':
-        this.active = true;
-        return;
+      case 'agent_thought_chunk': return this.begun();
       case 'tool_call': return this.toolCalled(update);
       case 'usage_update':
         this.usage = { used: update.used, size: update.size };
@@ -135,7 +207,7 @@ class AgyHost implements HostedCli {
   }
 
   private toolCalled(call: Json): void {
-    this.active = true;
+    this.begun();
     this.flush();
     if (this.toolCalls.has(call.toolCallId) || call.name === 'ask_question') return; // a question is shown as a request
     this.toolCalls.add(call.toolCallId);
@@ -168,7 +240,7 @@ if (import.meta.main) {
     const { sessionId = config.open.params.sessionId } = await rpc.request(config.open.method, config.open.params);
     for (const [configId, value] of Object.entries(config.options)) await rpc.request('session/set_config_option', { sessionId, configId, value });
     await rpc.request('session/set_mode', { sessionId, modeId: config.mode });
-    host = new AgyHost(rpc, report, sessionId, config, () => agy.killed);
+    host = new AgyHost(rpc, report, dir, sessionId, config, () => agy.killed);
     report({ type: 'ready', session: sessionId });
     await serve(dir, host);
   } catch (error) {

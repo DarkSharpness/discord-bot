@@ -92,8 +92,6 @@ enum When   { NewTurn, Steer }          // Steer: during the running turn, inter
 enum Lookup { Read(TurnId), Absent, Pending, Unknown }   // Pending: an event will tell
 
 struct Caps {
-    steer: bool,             // may submit during a turn
-    receipt: bool,           // reports when an input was read
     remote_approval: bool,   // Discord can answer permission prompts
     terminal: Shared | Borrowed,
 }
@@ -101,8 +99,6 @@ struct Caps {
 
 | Capability | Claude | Codex | Agy |
 |---|---|---|---|
-| `steer` | yes | yes | no: ACP can, but gives no receipt for it |
-| `receipt` | yes | yes | no: only the end of the turn |
 | `remote_approval` | yes, through the settings-file hook (8.1) | yes | yes |
 | `terminal` | shared | shared | borrowed |
 
@@ -185,16 +181,15 @@ This one field replaces today's `inbox`, `inFlight`, `initialTask`, `inputBlocke
 1. **Store, then send.** `Sending` is on disk before the backend is called.
 2. **In order.** Nothing overtakes an input that is being handed over or whose fate is unknown. Inputs that the
    CLI's side holds are not handed over yet, so there may be several; it hands them all over at the same step.
-   Where there is no receipt, an input waits for the turn to end.
 3. **Only the vendor's receipt means read.** Not a timeout, not similar text, not a busy screen.
-4. **All origins are treated alike.** With `steer`, an input sent during a turn is read in it: by Claude
-   after the running tools, by Codex at once, while its command goes on. [T] Without it, the input waits for
-   the turn to end. Nothing cuts a tool short.
+4. **All origins are treated alike.** An input sent during a turn is read in it: by Claude and Agy after the
+   running tools, by Codex at once, while its command goes on. [T] Nothing cuts a tool short. Only a private
+   subagent gets one message per turn, so that each has an answer.
 5. **An unknown input stops the queue.** The thread shows it with three buttons: *It arrived*,
    *Send again*, *Drop*. If an agent sent it, that agent is told once.
 6. **A stopped or starting agent still accepts messages.** They wait in the queue.
-7. **Recall** works while an input is `Queued`, and with Claude also while it is held for the running step
-   (section 8.1), so until the agent reads it.
+7. **Recall** works while an input is `Queued`, and with Claude and Agy also while it is held for the running
+   step (sections 8.1 and 8.3), so until the agent reads it.
 8. **Hurry** (⏩) ends the running turn as `/interrupt` does and goes on with the chosen input; the others keep
    their order. It is possible while the input could be recalled and a turn is running. The command names the turn
    and the input: if that turn has ended meanwhile, the next one is not interrupted, and if the input was read or
@@ -202,7 +197,7 @@ This one field replaces today's `inbox`, `inFlight`, `initialTask`, `inputBlocke
 9. Permission to post is checked when a message arrives and again just before it is sent.
 
 What the thread shows: ⏳ with ↩️ as long as it can be recalled, and ⏩ during a turn, 📬 handed over, 👀 read, ✅ done, ⏹️ interrupted, ↩️ recalled, ❌ failed,
-❓ unknown. For Agy there is no 👀; 📬 stays until the turn ends.
+❓ unknown.
 
 ### 5.3 Receipts
 
@@ -210,7 +205,7 @@ What the thread shows: ⏳ with ↩️ as long as it can be recalled, and ⏩ du
 |---|---|---|---|
 | Claude | the mod's call for that input | `$.prompt.submit` resolves [T] | the mod's journal, then a prompt of plugin origin in the history that is newer than the hand-over [T] |
 | Codex | `clientUserMessageId` | the `userMessage` item carries our ID; the RPC reply alone is not proof [T] | the thread history has the ID [T] |
-| Agy | nothing usable | no receipt; the prompt's response means done | `Unknown` if the process died during the turn |
+| Agy | a prompt is open one at a time; a message for the running turn by its text | a prompt: the first thought, text or tool call after it; a message for the turn: Agy repeats it (`user_message_chunk`) [T] | `Unknown` if it was taken and no receipt came |
 
 After a crash several inputs can be in doubt, those that were handed over together. One that was only held is not:
 nothing in the journal says that it was taken, so it goes back to the queue. For Claude the prompts of ours in the
@@ -341,8 +336,8 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
   permission requests, on `session.append` and on `classic.Stop`, and tells the model so; and it does not let a
   mod pass on a tool call that is not allowed yet. [T] The mod registers none of these hooks. A `Stop` hook in
   the settings file counts what still runs in the background when a turn ends.
-- Tool calls are reported from the finished model step (`turn.step`), because `tool.call` never fired for
-  Bash. [T]
+- Tool calls are reported from the finished model step (`turn.step`). `tool.call` fires for every tool [T], but the
+  guard hides it from the mod as long as a person has to approve the call.
 - **Slash commands** run through `$.command.run`. [T] They have no turn, so the mod reports one for them.
   Only what a command returns as text reaches the thread; `/context`, for example, draws only in the terminal,
   and the relay has its own context report.
@@ -383,13 +378,26 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
 - **The end of a turn.** Agy answers a prompt when the whole turn is over, and it keeps the turn open for
   background commands and subagents. [T] Only a daemon outlives it; what the agent says when a daemon wakes it
   up is posted, too.
+- **Messages during a turn.** ACP's own steering gives no receipt and cannot be undone. Instead the host offers
+  them in a file (`agy/offer.ts`), and a `PreInvocation` hook, which Agy runs before every call of the model, takes
+  them from there and returns them as `userMessage` steps. Agy puts them into the conversation as the user's words
+  and repeats them on ACP, which is the receipt. [T: 24 of 24 in order and once, also in the history] Whoever renames
+  the file first has got it, the hook or the host, so a message is either recalled or read.
+  - If the turn is interrupted while the hook runs, Agy drops the messages and does not repeat them. [T: in 74
+    interrupts the repetition and the history agreed, and it always came before the end of the turn] So what was
+    taken but not repeated when the turn ends begins the next one.
+  - If Agy dies in these milliseconds, the message may be in the history or not. [T: 2 of 15 were, unreported]
+    The hook writes `taken` before it answers, so such an input is `Unknown`.
+  - The file names the session. Subagents, and an `agy` that the agent itself starts, run the same hook and get
+    nothing. As long as nothing is offered, the hook is one test in the shell.
+  - Agy knows slash commands only as prompts, so one waits for a turn of its own, and later messages behind it.
 - It advertises form elicitation, which turns `ask_question` into a request that can be answered. [T]
 - **Plans.** There is no request to approve a plan. Agy writes it to a file and asks for a reply in words; the
   relay posts the text of that file. [T]
 - Model, effort and mode are set after every start. The relay's instructions are accepted for existing sessions
   as well. [T]
-- **Hooks** also fire under ACP. [T] They report the start and end of subagents, which ACP does not, and they
-  guard Agy's native `send_message`. Agy reads hooks only from the workspace or from a file that all its sessions
+- **Hooks** also fire under ACP. [T] They report the start and end of subagents, which ACP does not, they
+  guard Agy's native `send_message`, and they hand over messages during a turn. Agy reads hooks only from the workspace or from a file that all its sessions
   share, so the relay adds an entry of its own to `~/.gemini/config/hooks.json`, as the old relay does. It ends
   at once in sessions that the relay did not start. What a subagent does in between is not shown.
 - `/context` shows the tokens in use and the size of the window. The automatic compaction limit is no longer

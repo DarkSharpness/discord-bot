@@ -77,7 +77,7 @@ export class FakeProcess {
   private read(input: Input, turn: string): void {
     this.history.read.set(input.id, turn);
     this.history.texts.push(promptText(input));
-    if (this.machine.caps.receipt) this.emit({ type: 'input-read', input: input.id, turn });
+    this.emit({ type: 'input-read', input: input.id, turn });
   }
 
   private begin(input: Input): void {
@@ -138,7 +138,6 @@ export class FakeProcess {
     clearTimeout(turn.timer);
     this.turn = undefined;
     if (turn.request) this.emit({ type: 'request-closed', id: turn.request, by: 'gone' });
-    if (!this.machine.caps.receipt) this.emit({ type: 'input-read', input: turn.input.id, turn: turn.id });
     this.emit({ type: 'turn-end', turn: turn.id, outcome, point: turn.id });
     const next = this.steered.shift();
     if (next) this.begin(next);
@@ -160,7 +159,7 @@ export class FakeProcess {
 
 /** What a real machine would keep while the relay restarts. */
 export class FakeMachine {
-  caps: Caps = { steer: true, receipt: true, remoteApproval: true, terminal: 'shared' };
+  caps: Caps = { remoteApproval: true, terminal: 'shared' };
   readonly processes = new Map<string, FakeProcess>();
   readonly histories = new Map<SessionId, History>();
   /** Delay before a new process is ready. */

@@ -12,10 +12,6 @@ export type Cursor = string;
 
 /** What the CLI can do. Differences between CLIs are declared here, never tested by name. */
 export interface Caps {
-  /** An input may be submitted during a turn; it is read after the running tool. */
-  steer: boolean;
-  /** The CLI reports when an input was read, not only when the turn is over. */
-  receipt: boolean;
   /** Permission prompts can be answered from outside the terminal. */
   remoteApproval: boolean;
   /** 'shared': a person can use the TUI at any time. 'borrowed': the agent must be stopped first. */
@@ -81,6 +77,7 @@ export interface SessionRef {
   model?: string;
 }
 
+/** 'steer': during the running turn, without interrupting anything. */
 export type When = 'new-turn' | 'steer';
 
 /** What became of an input, according to the CLI's records. */
@@ -172,7 +169,7 @@ export interface Session {
   submit(input: Input, when: When): Promise<void>;
   /**
    * Take back an input that was submitted during a turn. False if the agent has got it.
-   * Absent if this CLI reads such inputs at once, or takes none.
+   * Absent if this CLI reads such inputs at once.
    */
   recall?(input: InputId): Promise<boolean>;
   /**

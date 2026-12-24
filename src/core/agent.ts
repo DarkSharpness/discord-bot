@@ -322,7 +322,7 @@ export class Agent {
     const { inputs, run, owner, stopAt } = this.record;
     if (!this.session || run?.phase !== 'ready' || stopAt === 'turn-end') return undefined;
     // Each message of an owner gets an answer of its own.
-    return nextInput(inputs, { busy: !!run.turn, steer: this.backend.caps.steer && !owner });
+    return nextInput(inputs, { busy: !!run.turn, steer: !owner });
   }
 
   private async send(input: Input): Promise<void> {

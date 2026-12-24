@@ -2,6 +2,8 @@
 //   node --test test/backends/agy.real.ts        (RELAY_ONLY=regex runs a part)
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { AgyBackend } from '../../src/backends/agy/agy.ts';
@@ -19,21 +21,25 @@ let count = 0;
 async function open(): Promise<Harness & { tmux: Tmux }> {
   const socket = `relay-real-agy-${process.pid}-${count++}`;
   const tmux = new Tmux({ socket });
+  const cwd = mkdtempSync(join(tmpdir(), 'relay-agy-'));
   return {
     tmux,
-    // Tests do not touch the hooks file that all sessions share.
-    backend: new AgyBackend(tmux, { command: 'agy', args: [], hooksFile: null }),
-    cwd: process.cwd(),
+    // Tests do not touch the hooks file that all sessions share, but use one of their own workspace.
+    backend: new AgyBackend(tmux, { command: 'agy', args: [], hooksFile: join(cwd, '.agents/hooks.json') }),
+    cwd,
     running: sleeps,
     model: MODEL,
     say: {
       reply: (word) => `Reply with only the word ${word}.`,
-      also: (word) => `In addition, include the word ${word} in your final reply.`,
+      also: (word) => `In addition, include the word ${word} in your final reply. If a command was interrupted, do not run it again.`,
       work: (ms, word) => `Run exactly this shell command and wait for it: sleep ${Math.round(ms / 1000)}   Then reply with only the word ${word}.`,
       ask: () => 'Use ask_question to ask me one question: red or blue. Then say which one I picked.',
     },
     crash: killCli,
-    close: async () => void execFileSync('sh', ['-c', `tmux -L ${socket} kill-server 2>/dev/null || true`]),
+    close: async () => {
+      execFileSync('sh', ['-c', `tmux -L ${socket} kill-server 2>/dev/null || true`]);
+      rmSync(cwd, { recursive: true, force: true });
+    },
   };
 }
 

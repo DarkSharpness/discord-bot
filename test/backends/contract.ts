@@ -111,7 +111,7 @@ export function contract(name: string, open: () => Promise<Harness>, { patience 
       await reaches(r, second, 'done');
       await until(() => said(r, 'CHARLIE'), 'the second answer', patience);
       const turns = () => r.shown.filter((d) => d.type === 'turn-end');
-      await until(() => turns().length >= (h.backend.caps.steer ? 1 : 2), 'the end of each turn', patience);
+      await until(() => turns().length, 'the end of the turn', patience);
       assert.ok(turns().every((d) => d.outcome === 'answered'));
     });
 
@@ -121,7 +121,7 @@ export function contract(name: string, open: () => Promise<Harness>, { patience 
       await works(r);
       const second = await post(r, h.say.reply('PAPA'));
       const input = r.agent.record.inputs.find((i) => i.id === second)!;
-      await until(() => input.state.type !== 'queued' || !h.backend.caps.steer, 'the hand-over', patience);
+      await until(() => input.state.type !== 'queued', 'the hand-over', patience);
       // Not every CLI's side can hold a message back.
       if (input.state.type === 'queued' || (input.state.type === 'sending' && input.state.held)) {
         assert.equal(await r.agent.recall(second), true);
@@ -135,7 +135,6 @@ export function contract(name: string, open: () => Promise<Harness>, { patience 
     });
 
     test('several messages sent during one step are read in order, those that were held all at its end', async (h, r) => {
-      if (!h.backend.caps.steer) return;
       await r.agent.start();
       const first = await post(r, h.say.work(workMs, 'ROMEO'));
       await works(r);
@@ -155,14 +154,15 @@ export function contract(name: string, open: () => Promise<Harness>, { patience 
 
     test('messages that wait when a turn is interrupted are all handled, the hurried one first', async (h, r) => {
       await r.agent.start();
-      const first = await post(r, h.say.work(patience - 2000, 'NEVER'));
+      // Not as long as in the next test, which looks for its command on the machine.
+      const first = await post(r, h.say.work(patience - 3000, 'NEVER'));
       await works(r);
       const words = ['VICTOR', 'WHISKEY', 'XRAY'];
       const ids: string[] = [];
       for (const word of words) ids.push(await post(r, h.say.also(word)));
-      const waits = () => r.agent.record.inputs.slice(-3).every((i) => (i.state.type === 'sending' && i.state.held) || i.state.type === 'queued');
+      await until(() => ids.every((id) => r.state(id) !== 'queued'), 'the hand-over', patience);
+      const waits = () => r.agent.record.inputs.slice(-3).every((i) => (i.state.type === 'sending' && i.state.held));
       if (!waits()) return; // this CLI reads them at once
-      if (h.backend.caps.steer) await until(() => ids.every((id) => r.state(id) === 'sending'), 'the hand-over', patience);
       assert.equal(await r.agent.hurry(ids[1]!), true);
       await reaches(r, first, 'interrupted');
       for (const id of ids) await reaches(r, id, 'done');
@@ -177,7 +177,7 @@ export function contract(name: string, open: () => Promise<Harness>, { patience 
       const ms = patience - 2000;
       const first = await post(r, h.say.work(ms, 'NEVER'));
       await works(r);
-      if (h.backend.caps.receipt) await reaches(r, first, 'read');
+      await reaches(r, first, 'read');
       if (h.running) await until(() => h.running!(ms), 'the command', patience);
       await r.agent.interrupt();
       await reaches(r, first, 'interrupted');
@@ -233,7 +233,6 @@ export function contract(name: string, open: () => Promise<Harness>, { patience 
 
     for (const at of ['sending', 'read'] as const) {
       test(`a crash while an input is ${at} never leaves it both delivered and queued`, async (h, r) => {
-        if (at === 'read' && !h.backend.caps.receipt) return;
         await r.agent.start();
         await until(() => r.agent.status === 'idle', 'the start', patience);
         const id = await post(r, h.say.reply('HOTEL'));

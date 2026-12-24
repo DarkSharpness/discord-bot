@@ -42,7 +42,7 @@ class CodexSession extends HostedSession {
 
 export class CodexBackend implements Backend {
   readonly name = 'codex';
-  readonly caps: Caps = { steer: true, receipt: true, remoteApproval: true, terminal: 'shared' };
+  readonly caps: Caps = { remoteApproval: true, terminal: 'shared' };
   private readonly tmux: Tmux;
   private readonly binary: string;
   private readonly args: string[];

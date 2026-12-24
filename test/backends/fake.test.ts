@@ -1,9 +1,8 @@
 import { FakeBackend, FakeMachine } from '../../src/backends/fake/fake.ts';
 import { contract, type Harness } from './contract.ts';
 
-const open = (steer: boolean, receipt: boolean) => async (): Promise<Harness> => {
+const open = async (): Promise<Harness> => {
   const machine = new FakeMachine();
-  Object.assign(machine.caps, { steer, receipt });
   const running = (id: string) => machine.processes.get(id)!;
   return {
     backend: new FakeBackend(machine),
@@ -14,5 +13,4 @@ const open = (steer: boolean, receipt: boolean) => async (): Promise<Harness> =>
   };
 };
 
-contract('fake with steering and receipts', open(true, true));
-contract('fake without', open(false, false));
+contract('fake', open);

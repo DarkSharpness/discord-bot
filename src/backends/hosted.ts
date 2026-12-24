@@ -8,6 +8,10 @@ import { commandsFile, type Command } from './journal-session.ts';
 export interface HostedCli {
   /** Hand over an input. Rejects if the CLI refused it; what becomes of it is reported as events. */
   submit(input: string, text: string): Promise<void>;
+  /** Keep an input for the running turn until the agent can read it. False if it should be submitted. */
+  hold?(input: string, text: string): boolean;
+  /** Give back an input that is held. False if it is not. */
+  recall?(input: string): boolean;
   interrupt(turn: string, first?: string): Promise<void>;
   answer(request: string, answer: Answer): Promise<void>;
   context(): Promise<ContextReport>;
@@ -24,8 +28,13 @@ export async function serve(dir: string, cli: HostedCli): Promise<void> {
     const c = entry.record as Command;
     switch (c.type) {
       case 'submit':
+        if (cli.hold?.(c.id, c.text)) break;
         record({ type: 'taken', id: c.id, at: Date.now() });
         void cli.submit(c.id, c.text).catch(failed({ type: 'input-rejected', input: c.id }));
+        break;
+      case 'recall':
+        if (cli.recall?.(c.input)) record({ type: 'input-recalled', id: c.id, input: c.input });
+        else record({ type: 'failed', id: c.id, reason: 'The agent has it already.' });
         break;
       case 'interrupt':
         void cli.interrupt(c.turn, c.first).catch(failed({ type: 'failed', id: c.id }));

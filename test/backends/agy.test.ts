@@ -1,28 +1,35 @@
 // The Agy backend against a stand-in for the `agy` binary.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { describe, it } from 'node:test';
 import { AgyBackend, registerHooks } from '../../src/backends/agy/agy.ts';
 import type { AgentRecord } from '../../src/core/record.ts';
+import { offer } from '../../src/backends/agy/offer.ts';
 import { append, read } from '../../src/host/journal.ts';
 import { lockHolder } from '../../src/host/lock.ts';
 import { Tmux } from '../../src/host/tmux.ts';
 import { person, relay, temporary, until, type Relay } from '../support/agent.ts';
 import { standIn } from '../support/binary.ts';
 import { killCli } from '../support/crash.ts';
-import { contract, type Harness } from './contract.ts';
+import { contract, type Harness as ContractHarness } from './contract.ts';
 
 let count = 0;
+
+interface Harness extends ContractHarness {
+  hooks: string;
+}
 
 async function open(): Promise<Harness> {
   const socket = `relay-agy-${process.pid}-${count++}`;
   const { command, remove } = standIn('agy');
+  const hooks = join(dirname(command), 'hooks.json');
   return {
-    backend: new AgyBackend(new Tmux({ socket }), { command, args: [], hooksFile: null }),
+    backend: new AgyBackend(new Tmux({ socket }), { command, args: [], hooksFile: hooks }),
     say: { reply: (word) => `reply ${word}`, also: (word) => `reply ${word}`, work: (ms, word) => `sleep ${ms} ${word}`, ask: () => 'ask' },
+    hooks,
     crash: killCli,
     close: async () => {
       execFileSync('sh', ['-c', `tmux -L ${socket} kill-server 2>/dev/null || true`]);
@@ -114,6 +121,52 @@ describe('Agy: its own features', { concurrency: 4 }, () => {
     assert.deepEqual(r.agent.record.inputs[0]!.state, { type: 'failed', reason: 'not signed in' });
   });
 
+  /** Run `script` whenever Agy is about to call the model, before the relay's hook does its work. */
+  const beforeHook = (h: Harness, script: string) => {
+    const [name, hooks] = Object.entries(JSON.parse(readFileSync(h.hooks!, 'utf8')))[0] as [string, any];
+    hooks.PreInvocation[0].command = hooks.PreInvocation[0].command.replace('|| exec', `|| { ${script}; } || exec`);
+    writeFileSync(h.hooks!, JSON.stringify({ [name]: hooks }));
+  };
+
+  test('a message whose hand-over is cut off by an interrupt begins the next turn', {}, async (r, _, h) => {
+    await r.agent.post({ id: 'a', origin: person, text: 'sleep 300 A', files: [] });
+    await until(() => r.agent.record.run?.turn, 'the turn');
+    // The hook has taken the message, but Agy does not get to hear of it in time.
+    beforeHook(h, `cat > /dev/null; mv "$RELAY_RUN_DIR/offer.json" "$RELAY_RUN_DIR/gone"; sleep 2`);
+    await r.agent.post({ id: 'b', origin: person, text: 'reply B', files: [] });
+    await until(() => existsSync(join(r.agent.ref!.dir, 'gone')), 'the hook');
+    await r.agent.interrupt();
+    await until(() => r.state('b') === 'done' && r.texts().includes('B'), 'the next turn');
+    assert.equal(r.state('a'), 'interrupted');
+  });
+
+  test('a message that the hook took just before a crash is in doubt; one that was only offered is not', {}, async (r) => {
+    for (const [id, taken] of [['x', true], ['y', false]] as const) {
+      await r.agent.post({ id: `${id}0`, origin: person, text: 'sleep 60000 A', files: [] });
+      await until(() => r.shown.some((d) => d.type === 'input' && d.id === `${id}0` && d.state.type === 'read'), 'the turn');
+      await r.agent.post({ id, origin: person, text: `reply ${id}`, files: [] });
+      const { dir } = r.agent.ref!;
+      await until(() => existsSync(join(dir, 'offer.json')), 'the offer');
+      if (taken) append(join(dir, 'events.jsonl'), { type: 'taken', id, at: 1 });
+      await killCli(r.agent);
+      await until(() => r.agent.status === 'stopped', 'the crash');
+      assert.equal(r.state(id), taken ? 'unknown' : 'queued');
+      if (taken) await r.agent.resolve(id, 'drop');
+      await r.agent.start();
+    }
+    await until(() => r.state('y') === 'done', 'the message that was kept');
+  });
+
+  test('a slash command waits for a turn of its own, and nothing overtakes it', {}, async (r) => {
+    for (const [id, text] of [['a', 'sleep 300 A'], ['b', 'reply B'], ['c', '/compact'], ['d', 'reply D']] as const) {
+      await r.agent.post({ id, origin: person, text, files: [] });
+      if (id === 'a') await until(() => r.agent.record.run?.turn, 'the turn');
+    }
+    await until(() => r.state('d') === 'done' && !r.agent.record.outbox.length, 'the end');
+    const turns = r.shown.flatMap((d) => (d.type === 'input' && d.state.type === 'read' ? [`${d.id} in ${d.state.turn}`] : []));
+    assert.deepEqual(turns, ['a in a', 'b in a', 'c in c', 'd in c']);
+  });
+
   test('stopping during a turn is no refusal, whatever Agy answers then', {}, async (r) => {
     for (const [text, state] of [['think', 'unknown'], ['sleep 60000 A', 'interrupted']] as const) {
       await r.agent.post({ id: text, origin: person, text, files: [] });
@@ -177,6 +230,16 @@ describe('Agy hooks', () => {
     assert.deepEqual((await read(join(tmp.dir, 'events.jsonl'))).entries.map((e) => [e.record.id, e.record.state]), [['child', 'started'], ['child', 'ended']]);
   });
 
+  it('hands what is offered over once, and only to the session it is meant for', async () => {
+    await using tmp = await temporary();
+    offer(tmp.dir, 'main', [{ input: 'a', text: 'one' }, { input: 'b', text: 'two\n"lines"' }]);
+    const before = (conversationId: string) => hook(tmp.dir, { hookEventName: 'PreInvocation', conversationId });
+    assert.equal(await before('child'), '');
+    assert.deepEqual(JSON.parse(await before('main')), { injectSteps: [{ userMessage: 'one' }, { userMessage: 'two\n"lines"' }] });
+    assert.equal(await before('main'), '');
+    assert.deepEqual((await read(join(tmp.dir, 'events.jsonl'))).entries.map((e) => [e.record.type, e.record.id]), [['taken', 'a'], ['taken', 'b']]);
+  });
+
   it('lets native messages reach own subagents and the agents of the server only', async () => {
     await using tmp = await temporary();
     const directory = join(tmp.dir, 'directory.json');
@@ -203,6 +266,9 @@ describe('Agy hooks', () => {
     const hooks = JSON.parse(once);
     assert.deepEqual(Object.keys(hooks), ['mine', 'discord-relay-agents']);
     // Outside the relay it ends without starting node.
-    execFileSync('/bin/sh', ['-c', hooks['discord-relay-agents'].Stop[0].command], { env: { PATH: '/nowhere' }, input: '' , stdio: ['pipe', 'pipe', 'pipe'] });
+    const { Stop, PreInvocation } = hooks['discord-relay-agents'];
+    for (const [{ command }] of [Stop, PreInvocation]) execFileSync('/bin/sh', ['-c', command], { env: { PATH: '/nowhere' }, input: '', stdio: ['pipe', 'pipe', 'pipe'] });
+    // Nor does it start node for an agent to whom nothing is offered.
+    execFileSync('/bin/sh', ['-c', PreInvocation[0].command], { env: { PATH: '/nowhere', RELAY_RUN_DIR: tmp.dir }, input: '', stdio: ['pipe', 'pipe', 'pipe'] });
   });
 });

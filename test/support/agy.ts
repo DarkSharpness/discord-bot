@@ -5,12 +5,17 @@
 //   node agy.ts <state directory> acp …
 //   node agy.ts <state directory> … --conversation SESSION …
 //
+// Before it "calls the model" it runs the PreInvocation hooks of hooks.json in the
+// state directory, and answers each message that they inject like a prompt.
+//
 // Prompts: "reply WORD", "sleep MS WORD", "ask", "allow", "mcp SERVER", "plan",
 // "wake", "history", "settings", "fail". Anything else is answered with "ok".
 import { randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { text } from 'node:stream/consumers';
 
 type Json = Record<string, any>;
 
@@ -33,7 +38,7 @@ function acp(): void {
   const settings: Json = {};
   let session = '';
   let steps = 0;
-  let open: { id: number; timer?: NodeJS.Timeout; answered?: (result: Json) => void } | undefined;
+  let open: { id: number; injected: string[]; timer?: NodeJS.Timeout; answered?: (result: Json) => unknown } | undefined;
 
   const update = (sessionUpdate: string, content: Json) => send({ method: 'session/update', params: { sessionId: session, update: { sessionUpdate, ...content } } });
   const tool = (name: string, toolArgs: Json) => update('tool_call', { toolCallId: randomUUID(), name, args: toolArgs, status: 'in_progress' });
@@ -49,8 +54,33 @@ function acp(): void {
     send({ id: open.id, result: { stopReason } });
     open = undefined;
   };
-  const answer = (text: string) => { say(text); end('end_turn'); };
-  const request = (method: string, params: Json, answered: (result: Json) => void) => {
+  /** Resolves with what the hooks want to say; what they return after the end of the turn is dropped. */
+  const beforeModel = async (): Promise<void> => {
+    const turn = open!;
+    const hooks = existsSync(join(state, 'hooks.json')) ? Object.values(JSON.parse(readFileSync(join(state, 'hooks.json'), 'utf8')) as Json) : [];
+    for (const { command } of hooks.flatMap((h) => h.PreInvocation ?? [])) {
+      const child = spawn('sh', ['-c', command], { stdio: ['pipe', 'pipe', 'inherit'] });
+      child.stdin.on('error', () => {}).end(JSON.stringify({ hookEventName: 'PreInvocation', conversationId: session, rootConversationId: session }));
+      const out = await text(child.stdout);
+      if (open !== turn) return;
+      for (const { userMessage } of out ? JSON.parse(out).injectSteps : []) {
+        save(session, [...load(session), userMessage]);
+        update('user_message_chunk', { content: { type: 'text', text: userMessage } });
+        turn.injected.push(userMessage);
+      }
+    }
+  };
+  /** The tool has ended: the model reads on. */
+  const answer = async (words: string): Promise<void> => {
+    const turn = open;
+    await beforeModel();
+    if (open !== turn) return;
+    say(words);
+    const next = turn!.injected.shift();
+    if (next) act(next);
+    else end('end_turn');
+  };
+  const request = (method: string, params: Json, answered: (result: Json) => unknown) => {
     open!.answered = answered;
     send({ id: 'r1', method, params: { sessionId: session, ...params } });
   };
@@ -60,13 +90,17 @@ function acp(): void {
   }, ({ outcome }) => answer(outcome.optionId ?? outcome.outcome));
 
   function prompt(id: number, text: string): void {
-    open = { id };
+    open = { id, injected: [] };
     save(session, [...load(session), text]);
+    act(text);
+  }
+
+  function act(text: string): void {
     const [verb, first, second] = text.split(' ');
     switch (verb) {
       case 'sleep':
         tool('run_command', { CommandLine: `sleep ${first}`, toolSummary: 'Wait' });
-        open.timer = setTimeout(() => answer(second!), Number(first));
+        open!.timer = setTimeout(() => answer(second!), Number(first));
         return;
       case 'ask':
         tool('ask_question', {});
@@ -79,16 +113,16 @@ function acp(): void {
       case 'mcp': return permission('call_mcp_tool', { ServerName: first, ToolName: 'do', Arguments: {} });
       case 'plan':
         tool('write_file', { TargetFile: '/plan.md', Content: '# The plan', ArtifactMetadata: { UserFacing: true } });
-        return answer('Please review it.');
+        return void answer('Please review it.');
       case 'wake':
-        answer('started');
-        setTimeout(() => say('finished'), 100);
+        void answer('started');
+        setTimeout(() => say('finished'), 300);
         return;
-      case 'history': return answer(load(session).join('|'));
+      case 'history': return void answer(load(session).join('|'));
       case 'think': return; // nothing is heard of it
-      case 'settings': return answer(JSON.stringify({ ...settings, flags: args.slice(2) }));
+      case 'settings': return void answer(JSON.stringify({ ...settings, flags: args.slice(2) }));
       case 'fail':
-        send({ id, error: { code: -32603, message: 'not signed in' } });
+        send({ id: open!.id, error: { code: -32603, message: 'not signed in' } });
         open = undefined;
         return;
       default: return void setImmediate(() => answer(verb === 'reply' ? first! : 'ok'));

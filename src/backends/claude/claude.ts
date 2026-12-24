@@ -30,7 +30,7 @@ const command = (...argv: string[]) => argv.map(quote).join(' ');
 
 export class ClaudeBackend implements Backend {
   readonly name = 'claude';
-  readonly caps: Caps = { steer: true, receipt: true, remoteApproval: true, terminal: 'shared' };
+  readonly caps: Caps = { remoteApproval: true, terminal: 'shared' };
   private readonly tmux: Tmux;
   private readonly binary: string;
   private readonly args: string[];

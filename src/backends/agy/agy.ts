@@ -7,6 +7,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Backend, Caps, LaunchSpec, LocalSession, Lookup, Model, Profile, RunRef, Session, SessionId, SessionRef } from '../../core/backend.ts';
+import type { InputId } from '../../core/input.ts';
 import { locked, LOCK_TAKEN } from '../../host/lock.ts';
 import { runToEnd, untestedVersion } from '../../host/process.ts';
 import { startRun } from '../../host/run.ts';
@@ -15,6 +16,7 @@ import { HostedSession } from '../hosted-session.ts';
 import type { Json } from '../journal-session.ts';
 import { finish, overStdio } from '../rpc.ts';
 import type { HostConfig } from './host.ts';
+import { OFFER } from './offer.ts';
 import { ACP, INITIALIZE, replyFrom } from './protocol.ts';
 import { localAgySessions } from './registry.ts';
 
@@ -31,7 +33,11 @@ const FLAGS: Record<Profile, string[]> = { plan: [], trusted: ['--dangerously-sk
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 class AgySession extends HostedSession {
-  /** Agy does not say when it reads a prompt, so nothing proves what became of this one. */
+  recall(input: InputId): Promise<boolean> {
+    return this.takeBack(input);
+  }
+
+  /** Its history has no ids of ours, so nothing proves what became of this one. */
   protected async lookupInHistory(): Promise<Lookup> {
     return { type: 'unknown' };
   }
@@ -46,7 +52,7 @@ export interface AgyOptions {
 
 export class AgyBackend implements Backend {
   readonly name = 'agy';
-  readonly caps: Caps = { steer: false, receipt: false, remoteApproval: true, terminal: 'borrowed' };
+  readonly caps: Caps = { remoteApproval: true, terminal: 'borrowed' };
   private readonly tmux: Tmux;
   private readonly binary: string;
   private readonly args: string[];
@@ -166,8 +172,11 @@ export function registerHooks(file: string): void {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
   const hooks = (before.trim() ? JSON.parse(before) : {}) as Json;
-  const run = { type: 'command', command: `[ -z "$RELAY_RUN_DIR" ] || exec ${quote(process.execPath)} ${quote(HOOK)}`, timeout: 10 };
-  hooks[HOOKS_NAME] = { SessionStart: [run], Stop: [run], PreToolUse: [{ matcher: 'send_message', hooks: [run] }] };
+  const runIf = (condition: string) => ({ type: 'command', command: `${condition} || exec ${quote(process.execPath)} ${quote(HOOK)}`, timeout: 10 });
+  const run = runIf('[ -z "$RELAY_RUN_DIR" ]');
+  // Before every call of the model, so node starts only if a message waits.
+  const beforeModel = runIf(`[ ! -e "$RELAY_RUN_DIR/${OFFER}" ]`);
+  hooks[HOOKS_NAME] = { SessionStart: [run], Stop: [run], PreInvocation: [beforeModel], PreToolUse: [{ matcher: 'send_message', hooks: [run] }] };
   const after = `${JSON.stringify(hooks, null, 2)}\n`;
   if (after === before) return;
   mkdirSync(dirname(file), { recursive: true });
