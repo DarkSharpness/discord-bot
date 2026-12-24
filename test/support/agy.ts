@@ -85,6 +85,7 @@ function acp(): void {
         setTimeout(() => say('finished'), 100);
         return;
       case 'history': return answer(load(session).join('|'));
+      case 'think': return; // nothing is heard of it
       case 'settings': return answer(JSON.stringify({ ...settings, flags: args.slice(2) }));
       case 'fail':
         send({ id, error: { code: -32603, message: 'not signed in' } });
@@ -129,4 +130,9 @@ function acp(): void {
       send({ id, error: { code: -32603, message: (error as Error).message } });
     }
   }).on('close', () => process.exit(0));
+
+  process.on('SIGTERM', () => {
+    if (open) send({ id: open.id, error: { code: -32603, message: 'context canceled' } });
+    setTimeout(() => process.exit(0), 20);
+  });
 }

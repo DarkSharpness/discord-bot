@@ -38,7 +38,11 @@ class AgyHost implements HostedCli {
   private readonly requests = new Map<string, { id: string | number; method: string; params: Json }>();
   private readonly toolCalls = new Set<string>();
 
-  constructor(rpc: Rpc, report: Report, session: string, config: HostConfig) {
+  /** Whether Agy was told to end. */
+  private readonly stopping: () => boolean;
+
+  constructor(rpc: Rpc, report: Report, session: string, config: HostConfig, stopping: () => boolean) {
+    this.stopping = stopping;
     this.rpc = rpc;
     this.report = report;
     this.session = session;
@@ -60,9 +64,11 @@ class AgyHost implements HostedCli {
     this.flush();
     this.prompt = undefined;
     for (const id of [...this.requests.keys()]) this.close(id, 'gone');
-    if (error && !this.active) this.report({ type: 'input-rejected', input, reason: error });
-    else this.report({ type: 'input-read', input, turn: input });
-    const outcome = outcomeOf(stopReason);
+    // Agy answers an open prompt with an error when it is told to end. That is no refusal.
+    const cutOff = error !== undefined && this.stopping();
+    if (!error || this.active) this.report({ type: 'input-read', input, turn: input });
+    else if (!cutOff) this.report({ type: 'input-rejected', input, reason: error });
+    const outcome = cutOff ? 'interrupted' : outcomeOf(stopReason);
     this.report({ type: 'turn-end', turn: input, outcome, ...(this.message.id && { point: this.message.id }), ...(outcome === 'error' && { error: error ?? stopReason }) });
   }
 
@@ -162,7 +168,7 @@ if (import.meta.main) {
     const { sessionId = config.open.params.sessionId } = await rpc.request(config.open.method, config.open.params);
     for (const [configId, value] of Object.entries(config.options)) await rpc.request('session/set_config_option', { sessionId, configId, value });
     await rpc.request('session/set_mode', { sessionId, modeId: config.mode });
-    host = new AgyHost(rpc, report, sessionId, config);
+    host = new AgyHost(rpc, report, sessionId, config, () => agy.killed);
     report({ type: 'ready', session: sessionId });
     await serve(dir, host);
   } catch (error) {

@@ -42,7 +42,7 @@ export interface ContractOptions {
 }
 
 export function contract(name: string, open: () => Promise<Harness>, { patience = 5000, workMs = 300, only, concurrency = 1 }: ContractOptions = {}): void {
-  const test = (title: string, body: (h: Harness, r: Relay) => Promise<void>) =>
+  const test = (title: string, body: (h: Harness, r: Relay, fork: () => Promise<Relay>) => Promise<void>) =>
     it(title, { skip: only && !only.test(title) }, async () => {
       await using tmp = await temporary();
       const h = await open();
@@ -56,10 +56,17 @@ export function contract(name: string, open: () => Promise<Harness>, { patience 
           return next;
         };
         relays.push(r);
-        await body(h, r);
+        await body(h, r, async () => {
+          const fork = await relay(h.backend, join(tmp.dir, 'fork'), { cwd: h.cwd, record: { start: { type: 'fork', session: r.agent.record.session! } } });
+          relays.push(fork);
+          return fork;
+        });
       } catch (error) {
-        const run = relays.at(-1)?.agent.ref;
-        if (process.env.RELAY_TEST_LOG && run) console.error(await readFile(join(run.dir, 'events.jsonl'), 'utf8').catch(() => 'no journal'));
+        const { agent, shown } = relays.at(-1) ?? {};
+        if (process.env.RELAY_TEST_LOG) {
+          console.error(title, shown);
+          if (agent?.ref) console.error(await readFile(join(agent.ref.dir, 'events.jsonl'), 'utf8').catch(() => 'no journal'));
+        }
         throw error;
       } finally {
         await relays.at(-1)?.agent.stop();
@@ -206,20 +213,17 @@ export function contract(name: string, open: () => Promise<Harness>, { patience 
       await reaches(r, second, 'done');
     });
 
-    test('stopping keeps the queue, and a fork is a session of its own', async (h, r) => {
+    test('stopping keeps the queue, and a fork is a session of its own', async (h, r, open) => {
       const id = await post(r, h.say.reply('KILO'));
       await r.agent.start();
       await reaches(r, id, 'done');
       await r.agent.stop();
       assert.equal(r.agent.status, 'stopped');
-      await using tmp = await temporary();
-      const fork = await relay(h.backend, tmp.dir, { cwd: h.cwd, record: { start: { type: 'fork', session: r.agent.record.session! } } });
+      const fork = await open();
       const second = await post(fork, h.say.reply('LIMA'));
       await fork.agent.start();
       await reaches(fork, second, 'done');
       assert.notEqual(fork.agent.record.session, r.agent.record.session);
-      await fork.agent.stop();
-      fork.agent.detach();
     });
 
     test('what a person types in a shared terminal is reported', async (h, r) => {

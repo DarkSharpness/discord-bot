@@ -114,6 +114,17 @@ describe('Agy: its own features', { concurrency: 4 }, () => {
     assert.deepEqual(r.agent.record.inputs[0]!.state, { type: 'failed', reason: 'not signed in' });
   });
 
+  test('stopping during a turn is no refusal, whatever Agy answers then', {}, async (r) => {
+    for (const [text, state] of [['think', 'unknown'], ['sleep 60000 A', 'interrupted']] as const) {
+      await r.agent.post({ id: text, origin: person, text, files: [] });
+      await until(() => (state === 'unknown' ? r.agent.record.run?.turn : r.shown.some((d) => d.type === 'tool')), 'the turn');
+      await r.agent.stop();
+      assert.equal(r.state(text), state);
+      await r.agent.resolve(text, 'drop');
+      await r.agent.start();
+    }
+  });
+
   test('context, a side question and a fork at a point', {}, async (r, say, h) => {
     await say('reply A');
     const { point } = r.shown.find((d) => d.type === 'turn-end')!;
