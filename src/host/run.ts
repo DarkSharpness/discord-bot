@@ -5,7 +5,7 @@ import type { RunRef } from '../core/backend.ts';
 import { UserError } from '../core/errors.ts';
 import { follow, type Entry } from './journal.ts';
 import { eventsFile, pidFile } from './keeper.ts';
-import { locked, lockHolder } from './lock.ts';
+import { holds, locked, lockHolder } from './lock.ts';
 import type { Tmux, Window } from './tmux.ts';
 
 const KEEPER = fileURLToPath(new URL('./keeper.ts', import.meta.url));
@@ -40,7 +40,7 @@ async function pidOf(run: RunRef): Promise<number | undefined> {
 /** Pid of the run's keeper, if it is still alive. */
 export async function keeperOf(run: RunRef): Promise<number | undefined> {
   const pid = await pidOf(run);
-  return pid !== undefined && lockHolder(run.lock) === pid ? pid : undefined;
+  return pid !== undefined && holds(pid, run.lock) ? pid : undefined;
 }
 
 /** Ask the run to end and wait until it has. */

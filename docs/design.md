@@ -301,7 +301,9 @@ The lock belongs to a small **keeper** process that runs the CLI as its child: [
   tells the relay that the run is over.
 
 The command in step 2 runs `agy` under the same keeper. While it is open, `/restart` refuses and says so. The
-relay sees who holds the lock in `/proc/locks`; it never takes the lock to test it.
+relay sees who holds the lock in `/proc/locks`; it never takes the lock to test it. That table is read in pieces
+and can miss a held lock while others on the machine come and go [T], so whether a run still lives is told by its
+keeper having the lock file open (`/proc/<pid>/fd`).
 
 What was said at the terminal is not copied to Discord. Agy itself remembers it.
 
