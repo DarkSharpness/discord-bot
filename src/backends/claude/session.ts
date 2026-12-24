@@ -1,21 +1,12 @@
 // A running Claude Code session, seen through the two journals of its run.
-import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import type { Answer, ContextReport, Cursor, Event, Lookup, Outcome, RunRef, Session, Step, When } from '../../core/backend.ts';
-import { promptText } from '../../core/envelope.ts';
-import { UserError } from '../../core/errors.ts';
-import type { Input, InputId } from '../../core/input.ts';
-import { append, follow, read } from '../../host/journal.ts';
-import { eventsFile } from '../../host/keeper.ts';
-import { followRun, keeperOf, stopRun } from '../../host/run.ts';
+import type { ContextReport, Event, Lookup, Outcome, RunRef, Step } from '../../core/backend.ts';
+import type { InputId } from '../../core/input.ts';
 import type { Tmux } from '../../host/tmux.ts';
+import { JournalSession, type Json } from '../journal-session.ts';
 import { stepOf } from '../steps.ts';
 
-type Json = Record<string, any>;
-
 export const PLUGIN = 'discord-relay';
-const CONTEXT_MS = 30_000;
 
 const OUTCOMES: Record<string, Outcome> = { answer: 'answered', aborted: 'interrupted' };
 /** What Claude Code waits for when no request says so. */
@@ -23,83 +14,38 @@ const MENUS = new Set(['dialog open', 'goal proposal', 'sandbox request', 'worke
 /** Prompts that Claude Code writes itself. */
 const OWN_ORIGINS = new Set(['plugin', 'task-notification', 'engine']);
 
-export class ClaudeSession implements Session {
-  private readonly tmux: Tmux;
-  private readonly run: RunRef;
+export class ClaudeSession extends JournalSession {
   private readonly cwd: string;
 
   constructor(tmux: Tmux, run: RunRef, cwd: string) {
-    this.tmux = tmux;
-    this.run = run;
+    super(tmux, run);
     this.cwd = cwd;
   }
 
-  private get commands(): string {
-    return join(this.run.dir, 'commands.jsonl');
+  protected override contextReport({ usage, model }: Json): ContextReport {
+    return contextReport(usage, model);
   }
 
-  /** Every command has an id: the mod carries it out once, even if it is loaded again. */
-  private send(command: { type: string; id?: string; [field: string]: unknown }): string {
-    const id = command.id ?? randomUUID();
-    append(this.commands, { ...command, id });
-    return id;
-  }
-
-  async submit(input: Input, when: When): Promise<void> {
-    this.send({ type: 'submit', id: input.id, text: promptText(input), asUser: input.origin.type === 'person', steer: when === 'steer' });
-  }
-
-  async interrupt(): Promise<void> {
-    this.send({ type: 'interrupt' });
-  }
-
-  async answer(request: string, answer: Answer): Promise<boolean> {
-    this.send({ type: 'answer', request, answer });
-    return true;
-  }
-
-  stop(): Promise<void> {
-    return stopRun(this.tmux, this.run);
-  }
-
-  async context(): Promise<ContextReport> {
-    const { end } = await readAll(eventsFile(this.run.dir));
-    const id = this.send({ type: 'context' });
-    for await (const { record } of follow(eventsFile(this.run.dir), end, AbortSignal.timeout(CONTEXT_MS))) {
-      if (record.type === 'context' && record.id === id) return contextReport(record.usage as Json, record.model as string);
-      if (record.type === 'failed' && record.id === id) throw new UserError(String(record.reason));
-    }
-    throw new UserError('Claude Code did not report its context usage.');
-  }
-
-  async lookup(input: InputId): Promise<Lookup> {
-    const commands = await readAll(this.commands);
-    if (!commands.records.some((c) => c.type === 'submit' && c.id === input)) return { type: 'absent' };
-    const { records } = await readAll(eventsFile(this.run.dir));
-    const receipt = records.find((e) => e.type === 'input-read' && e.input === input);
-    if (receipt) return { type: 'read', turn: String(receipt.turn) };
-    if (await keeperOf(this.run)) return { type: 'pending' };
-    const taken = records.find((e) => e.type === 'taken' && e.id === input);
-    if (!taken) return { type: 'absent' };
+  protected async lookupInHistory(_input: InputId, takenAt: number): Promise<Lookup> {
     // Taken, but the process ended before it could report more. Inputs go one at
     // a time, so a later prompt of ours in the history can only be this one.
+    const { records } = await this.records();
     const transcript = records.findLast((e) => e.type === 'ready')?.transcript as string | undefined;
     if (!transcript) return { type: 'unknown' };
     const history = await readFile(transcript, 'utf8').catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return ''; // nothing was ever said
       throw error;
     });
-    const row = history.split('\n').filter((line) => line.includes(PLUGIN)).map(parse).find((r) => isOurs(r) && Date.parse(r.timestamp) >= taken.at);
+    const row = history.split('\n').filter((line) => line.includes(PLUGIN)).map(parse).find((r) => isOurs(r) && Date.parse(r.timestamp) >= takenAt);
     return row ? { type: 'read', turn: row.uuid } : { type: 'absent' };
   }
 
-  async *events(after: Cursor | undefined, signal: AbortSignal): AsyncGenerator<{ cursor: Cursor; event: Event }> {
+  protected translator(): (record: Json) => Promise<Event | undefined> {
     let background: number | undefined;
-    for await (const { record, end } of followRun(this.tmux, this.run, Number(after ?? 0), signal)) {
-      if (record.type === 'background') background = record.count as number;
-      const event = await this.translate(record, background);
-      if (event) yield { cursor: String(end), event };
-    }
+    return async (record) => {
+      if (record.type === 'background') background = record.count;
+      return this.translate(record, background);
+    };
   }
 
   private async translate(r: Json, background: number | undefined): Promise<Event | undefined> {
@@ -135,19 +81,9 @@ export class ClaudeSession implements Session {
   }
 
   private async stepsOf(agent: string): Promise<Step[]> {
-    const { records } = await readAll(eventsFile(this.run.dir));
+    const { records } = await this.records();
     return records.filter((r) => r.type === 'called' && r.agent === agent).map((r) => this.step(r));
   }
-}
-
-async function readAll(file: string): Promise<{ records: Json[]; end: number }> {
-  const records: Json[] = [];
-  let end = 0;
-  for await (const entry of follow(file, 0, new AbortController().signal, () => true)) {
-    records.push(entry.record);
-    end = entry.end;
-  }
-  return { records, end };
 }
 
 function parse(line: string): Json {

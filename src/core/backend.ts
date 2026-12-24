@@ -143,7 +143,7 @@ export type Event =
   | { type: 'tool'; step: Step }
   | { type: 'request'; request: Request }
   | { type: 'request-closed'; id: RequestId; by: 'terminal' | 'relay' | 'gone' }
-  /** One of the CLI's own subagents. `running` is absent where its end is never reported. */
+  /** One of the CLI's own subagents. 'launched': its end will not be reported. */
   | { type: 'subagent'; id: string; label: string; state: 'started' | 'ended' | 'launched'; steps?: Step[] }
   /** The CLI waits at a menu that is not a request, e.g. a login. Null: no longer. */
   | { type: 'menu'; what: string | null }
@@ -173,6 +173,8 @@ export interface Session {
 export interface Model {
   value: string;
   label: string;
+  /** Reasoning efforts it can be started with. */
+  efforts?: string[];
 }
 
 export interface ContextReport {

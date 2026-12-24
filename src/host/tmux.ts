@@ -15,12 +15,12 @@ export interface Window {
 export class Tmux {
   private readonly socket: string[];
   /** Variables that must not reach the processes, although the tmux server has them. */
-  private readonly drop: RegExp;
+  private readonly drop: RegExp | undefined;
   private readonly size: { width: number; height: number };
 
   constructor(o: { socket?: string; drop?: RegExp; size?: { width: number; height: number } } = {}) {
     this.socket = o.socket ? ['-L', o.socket] : [];
-    this.drop = o.drop ?? /$^/;
+    this.drop = o.drop;
     this.size = o.size ?? { width: 160, height: 45 };
   }
 
@@ -40,14 +40,15 @@ export class Tmux {
     await this.run('new-session', '-d', '-s', session, '-n', window.name, '-x', String(width), '-y', String(height), ...(await this.command(window)));
   }
 
+  /** The new window becomes the one that is shown. */
   async addWindow(session: string, window: Window): Promise<void> {
-    await this.run('new-window', '-d', '-t', `=${session}:`, '-n', window.name, ...(await this.command(window)));
+    await this.run('new-window', '-t', `=${session}:`, '-n', window.name, ...(await this.command(window)));
   }
 
   private async command({ cwd, env, command }: Window): Promise<string[]> {
     const global = await this.run('show-environment', '-g').catch(() => '');
     const names = [...global.split('\n').map((line) => line.replace(/^-/, '').split('=')[0]!), ...Object.keys(process.env)];
-    const unset = [...new Set(names)].filter((name) => this.drop.test(name) && !(name in env)).sort();
+    const unset = [...new Set(names)].filter((name) => this.drop?.test(name) && !(name in env)).sort();
     const variables = Object.entries(env).flatMap(([name, value]) => ['-e', `${name}=${value}`]);
     return ['-c', cwd, ...variables, '--', 'env', ...unset.flatMap((name) => ['-u', name]), ...command];
   }

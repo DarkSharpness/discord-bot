@@ -33,7 +33,7 @@ Not goals: our own terminal UI, a shared terminal for Agy, exactly-once delivery
 | | Process kept in tmux | How the relay talks to it | A person at the terminal |
 |---|---|---|---|
 | Claude | the native TUI | a small mod (plugin) inside the TUI | any time, shares the session |
-| Codex | `codex app-server`, plus the native TUI attached to it | the app-server's Unix socket | any time, shares the session |
+| Codex | a small host process running `codex app-server`, plus the native TUI attached to it | the host's journal; the host uses the app-server's Unix socket | any time, shares the session |
 | Agy | a small host process running `agy acp` | the host's journal | borrowed: stop, use, give back (section 7) |
 
 tmux only keeps processes alive and lets a person attach. The relay's logic never types into it or
@@ -241,9 +241,9 @@ Not every menu is a request. What can be answered where:
 
 | Menu | Claude | Codex | Agy |
 |---|---|---|---|
-| Question from the agent (1/2/3, free text) | both [T] | both; blocking questions tested in Plan mode only [T] | Discord [T] |
+| Question from the agent (1/2/3, free text) | both [T] | an ordinary message; in Plan mode both [T] | Discord [T] |
 | Permission prompt | both [T] | both [T] | Discord [T] |
-| Plan approval | both [T] | [?] | [?] |
+| Plan approval | both [T] | does not exist; reply in words | [?] |
 | The CLI's own menus: login, folder trust, usage limit, `/model` | terminal or `/keys` | terminal or `/keys` | terminal |
 
 The last row never reaches the relay as a request. The relay must still not leave a person guessing:
@@ -315,13 +315,27 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
 
 ### 8.2 Codex
 
-- One app-server per agent on its own socket, never the machine's shared daemon. Its tmux session has
-  one window for the server and one for the TUI.
-- Start with `turn/start` when idle and `turn/steer` when busy. `turn/start` during a turn silently
-  steers [T], so the backend must know the state and checks the turn ID in the event.
-- After a relay restart, resume the thread and compare the history with the stored cursor. Pending
-  approvals are sent again on resume. [T]
-- `app-server` is labelled experimental. We avoid its experimental calls where a stable one exists.
+- One app-server per agent on its own socket, never the machine's shared daemon. The keeper of section 7 is
+  also its client: this **host** carries out the relay's commands and writes what happens to the journal, with
+  the same two files as Claude. A relay restart therefore needs no comparison with the thread's history.
+  Its tmux session has one window for the host and one for the TUI. Quitting the TUI does not stop the agent;
+  the window offers to open it again.
+- The host uses `turn/steer` during a turn and `turn/start` otherwise. `turn/start` during a turn silently
+  steers [T], which does no harm: the receipt names the turn.
+- An accepted input can still be lost when its turn is interrupted. [T] If a turn ends and our input was not
+  seen in the conversation, the host reports `InputReturned`, or `InputRejected` if the turn failed.
+- After a crash, the history of the thread is read through a short-lived app-server of its own. [T]
+- A thread is saved with its first message, or when it is named. The host names it at once, so that an unused
+  agent can be resumed. [T]
+- **Questions.** Outside Plan mode Codex asks with an ordinary message and does not wait; the answer is an
+  ordinary message, too. [T] The feature that would change this is marked as under development and did not
+  change it in a test. Blocking questions, which Plan mode has, get buttons.
+- `plan` is the read-only sandbox, as today, and `trusted` runs without a sandbox. Neither asks for approval,
+  and there is no plan to approve: the person replies in words. Approvals can still arise if a person changes
+  the mode in the TUI, and are then answered on either side.
+- **Slash commands:** `/compact` works from Discord; every other one only in the TUI, because the app-server has
+  no general call for them.
+- `app-server` is labelled experimental. We use only calls that its stable schema has.
 
 ### 8.3 Agy
 
@@ -421,12 +435,12 @@ permission profiles, and the guards on native cross-agent messages.
 | 2 | ~~Claude: can a permission hook in the settings file answer from Discord?~~ Yes. [T] | |
 | 3 | ~~Claude: do slash commands such as `/compact` work through the mod?~~ Yes, with the limits in 8.1. [T] | |
 | 4 | ~~Claude: does the mod load with other plugins and in untrusted directories?~~ Yes; one run each. [T] | |
-| 5 | Codex: is a half-typed draft left alone when a Discord message arrives? | document it |
-| 6 | Codex: what do questions need outside Plan mode? | questions in Plan mode only |
+| 5 | ~~Codex: is a half-typed draft left alone when a Discord message arrives?~~ Yes. [T] | |
+| 6 | ~~Codex: what do questions need outside Plan mode?~~ They do not block there (8.2). [T] | |
 | 7 | Agy: do hooks show that background work has ended? | `background` stays unknown |
-| 8 | Codex and Agy: can plan approval be answered from Discord like a question? ~~Claude~~: yes [T] | terminal, or a reply in words |
+| 8 | Agy: can plan approval be answered from Discord like a question? ~~Claude~~: yes [T]; ~~Codex~~: there is none (8.2) | terminal, or a reply in words |
 | 9 | ~~Claude: does the mod report that the CLI waits at a menu of its own?~~ Yes, `session.state` says what it waits for. [T] | |
-| 10 | All: does a session created by the old relay resume under the new backend with its full history? Test on copies first | that agent stays on the old code, or starts anew with a summary |
+| 10 | Agy: does a session created by the old relay resume under the new backend with its full history? ~~Claude, Codex~~: a session made by the plain CLI does [T] | that agent stays on the old code, or starts anew with a summary |
 | 11 | ~~All: is the lock released and not inherited by commands the agent started?~~ Yes, with the keeper of section 7. [T] | |
 
 ## 13. Decisions for review

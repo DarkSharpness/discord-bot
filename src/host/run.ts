@@ -67,9 +67,12 @@ export async function* followRun(tmux: Tmux, run: RunRef, offset: number, signal
   for await (const entry of follow(eventsFile(run.dir), offset, signal, finished)) {
     const last = entry.record.type === 'exited';
     while (last && (await keeperOf(run))) await sleep(POLL_MS);
+    if (last) await tmux.kill(run.tmux); // other windows may be left
     yield entry;
     offset = entry.end;
     if (last) return;
   }
-  if (!signal.aborted) yield { record: { type: 'exited', code: null }, end: offset };
+  if (signal.aborted) return;
+  await tmux.kill(run.tmux);
+  yield { record: { type: 'exited', code: null }, end: offset };
 }

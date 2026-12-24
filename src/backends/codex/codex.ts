@@ -1,0 +1,132 @@
+// Codex: its app-server in tmux with a host of ours, and its TUI attached to it.
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { Backend, Caps, Event, LaunchSpec, Lookup, McpServer, Model, Profile, RunRef, Session, SessionId, SessionRef } from '../../core/backend.ts';
+import type { InputId } from '../../core/input.ts';
+import { locked } from '../../host/lock.ts';
+import { untestedVersion } from '../../host/process.ts';
+import { startRun } from '../../host/run.ts';
+import type { Tmux } from '../../host/tmux.ts';
+import { JournalSession, type Json } from '../journal-session.ts';
+import { SOCKET, type HostConfig } from './host.ts';
+import { withServer } from './rpc.ts';
+
+const TESTED = ['0.180.0'];
+const HOST = fileURLToPath(new URL('./host.ts', import.meta.url));
+const TUI = fileURLToPath(new URL('./tui.ts', import.meta.url));
+const ASK_MS = 10 * 60_000;
+
+const SANDBOX: Record<Profile, string> = { plan: 'read-only', trusted: 'danger-full-access' };
+
+/** Records that are only for the link itself. */
+const INTERNAL = new Set(['started', 'taken', 'context', 'failed']);
+
+class CodexSession extends JournalSession {
+  private readonly binary: string;
+
+  constructor(tmux: Tmux, run: RunRef, binary: string) {
+    super(tmux, run);
+    this.binary = binary;
+  }
+
+  protected translator() {
+    return (record: Json) => (INTERNAL.has(record.type) ? undefined : (record as Event));
+  }
+
+  protected async lookupInHistory(input: InputId): Promise<Lookup> {
+    const { records } = await this.records();
+    const threadId = records.find((r) => r.type === 'ready')?.session;
+    if (!threadId) return { type: 'absent' };
+    // Inputs go one at a time, so this one can only be in the latest turns.
+    const { data } = await withServer(this.binary, this.run.dir, {}, (rpc) =>
+      rpc.request('thread/turns/list', { threadId, itemsView: 'full', sortDirection: 'desc', limit: 5 }));
+    const turn = (data as Json[]).find((t) => (t.items as Json[]).some((i) => i.type === 'userMessage' && i.clientId === input));
+    return turn ? { type: 'read', turn: turn.id } : { type: 'absent' };
+  }
+}
+
+export class CodexBackend implements Backend {
+  readonly name = 'codex';
+  readonly caps: Caps = { steer: true, receipt: true, remoteApproval: true, terminal: 'shared' };
+  private readonly tmux: Tmux;
+  private readonly binary: string;
+  private readonly args: string[];
+
+  constructor(tmux: Tmux, { command, args }: { command: string; args: string[] }) {
+    this.tmux = tmux;
+    this.binary = command;
+    this.args = args;
+  }
+
+  async launch(spec: LaunchSpec): Promise<Session> {
+    const { run, cwd, name } = spec;
+    await mkdir(run.dir, { recursive: true, mode: 0o700 });
+    const config: HostConfig = { command: [this.binary, 'app-server', '--listen', `unix://${SOCKET}`, ...this.args], name, cwd, open: openCall(spec) };
+    await writeFile(join(run.dir, 'host.json'), JSON.stringify(config, null, 2), { mode: 0o600 });
+    const { dir, lock, tmux } = run;
+    await startRun(this.tmux, run, { name: 'server', cwd: dir, env: {}, command: locked(lock, [process.execPath, HOST, dir, lock]) });
+    // The thread already runs in this directory: the TUI only has to show it.
+    const trust = `projects.${JSON.stringify(cwd)}.trust_level="trusted"`;
+    await this.tmux.addWindow(tmux, { name: 'codex', cwd: dir, env: {}, command: [process.execPath, TUI, dir, this.binary, '--remote', `unix://${SOCKET}`, '-c', trust] });
+    return this.session(run);
+  }
+
+  private session(run: RunRef): Session {
+    return new CodexSession(this.tmux, run, this.binary);
+  }
+
+  async reattach(run: RunRef): Promise<Session> {
+    return this.session(run);
+  }
+
+  async ask({ session, cwd, model }: SessionRef, question: string): Promise<{ text: string; session: SessionId }> {
+    const answer: string[] = [];
+    let end: (turn: Json) => void = () => {};
+    const ended = new Promise<Json>((resolve) => (end = resolve));
+    const onNotification = (method: string, { item, turn }: Json) => {
+      if (method === 'item/completed' && item.type === 'agentMessage') answer.push(item.text);
+      if (method === 'turn/completed') end(turn);
+    };
+    return withServer(this.binary, cwd, { onNotification }, async (rpc) => {
+      const { thread } = await rpc.request('thread/fork', { threadId: session, cwd, excludeTurns: true, sandbox: 'read-only', approvalPolicy: 'never', ...(model && { model }) });
+      await rpc.request('turn/start', { threadId: thread.id, input: [{ type: 'text', text: question, text_elements: [] }] });
+      const late = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Codex did not answer in time.')), ASK_MS).unref());
+      const { status, error } = await Promise.race([ended, late]);
+      if (status !== 'completed' || !answer.length) throw new Error(error?.message ?? 'Codex gave no answer.');
+      return { text: answer.join('\n\n'), session: thread.id };
+    });
+  }
+
+  async models(): Promise<Model[]> {
+    const { data } = await withServer(this.binary, '/', {}, (rpc) => rpc.request('model/list', {}));
+    return (data as Json[]).filter((m) => !m.hidden).map((m) => ({
+      value: m.model,
+      label: `${m.displayName} — ${m.description}`,
+      efforts: (m.supportedReasoningEfforts as Json[]).map((e) => e.reasoningEffort),
+    }));
+  }
+
+  untestedVersion(): Promise<string | undefined> {
+    return untestedVersion(this.binary, TESTED);
+  }
+}
+
+function openCall({ start, cwd, model, effort, profile, instructions, mcp }: LaunchSpec): HostConfig['open'] {
+  const params = {
+    cwd,
+    approvalPolicy: 'never',
+    sandbox: SANDBOX[profile],
+    developerInstructions: instructions,
+    config: { mcp_servers: Object.fromEntries(mcp.map(mcpConfig)), ...(effort && { model_reasoning_effort: effort }) },
+    ...(model && { model }),
+  };
+  switch (start.type) {
+    case 'new': return { method: 'thread/start', params };
+    case 'resume': return { method: 'thread/resume', params: { ...params, threadId: start.session, excludeTurns: true } };
+    case 'fork': return { method: 'thread/fork', params: { ...params, threadId: start.session, excludeTurns: true, ...(start.at && { lastTurnId: start.at }) } };
+  }
+}
+
+const mcpConfig = ({ name, command, args, env, autoApprove }: McpServer): [string, Json] =>
+  [name, { command, args, env, ...(autoApprove && { default_tools_approval_mode: 'approve' }) }];

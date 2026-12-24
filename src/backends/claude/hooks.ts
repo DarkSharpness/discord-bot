@@ -3,13 +3,11 @@
 //
 //   node hooks.ts   (the event comes on stdin, the run directory from RELAY_RUN_DIR)
 import { text } from 'node:stream/consumers';
-import { join } from 'node:path';
 import type { Answer, Request } from '../../core/backend.ts';
 import { append, follow, read } from '../../host/journal.ts';
 import { eventsFile } from '../../host/keeper.ts';
+import { commandsFile, type Json } from '../journal-session.ts';
 import { stepOf } from '../steps.ts';
-
-type Json = Record<string, any>;
 
 const ALLOW = { id: 'allow', label: 'Allow' };
 const DENY = { id: 'deny', label: 'Deny' };
@@ -56,7 +54,7 @@ function decisionFrom(answer: Answer, { tool_name: tool, tool_input: input }: Js
 /** Wait for an answer from the relay. The terminal shows its own dialog meanwhile, and Claude Code does not end this process when that is answered. */
 async function askRelay(dir: string, event: Json): Promise<Json | undefined> {
   const events = eventsFile(dir);
-  const commands = join(dir, 'commands.jsonl');
+  const commands = commandsFile(dir);
   const [from, answersFrom] = [(await read(events)).end, (await read(commands)).end];
   const request = requestFrom(event, String(event.tool_use_id ?? process.pid));
   append(events, { type: 'request', request });
