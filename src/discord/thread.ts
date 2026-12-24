@@ -324,7 +324,7 @@ export class AgentThread {
         await this.postCopy('sent', item.input, { id: item.receiver, name: item.to }, item.text, item.summary, await this.o.identity(this.agent));
         return;
       case 'compacting':
-        this.compacting = await this.notice('-# 🗜️ Compacting the conversation…');
+        this.compacting ??= await this.notice('-# 🗜️ Compacting the conversation…');
         return;
       case 'compacted': {
         const text = `-# 🗜️ Conversation compacted${item.auto ? ' automatically' : ''}${item.tokens ? ` (from ${Math.round(item.tokens / 1000)}k tokens)` : ''}`;
@@ -347,6 +347,7 @@ export class AgentThread {
         return void (await this.notice(`-# ℹ️ This relay was not tested with ${this.agent.record.backend} ${item.version}. If something looks wrong, say so.`));
       case 'detached': return void (await this.notice(`⚠️ The relay lost its connection to **${name}** (${discreet(item.reason)}). It may still be working. /restart connects again.`));
       case 'exited':
+        await this.closeCompacting();
         await this.showExit(item.code);
         return this.reactToWaiting();
       case 'answer': return; // only subagents have it, and they have no thread
@@ -364,6 +365,7 @@ export class AgentThread {
   private async endTurn({ outcome, error, point }: { outcome: Outcome; error?: string; point?: Point }): Promise<void> {
     const { record } = this;
     await this.activity.endTurn();
+    await this.closeCompacting();
     if (outcome === 'interrupted') await this.notice('-# ⏹️ Interrupted');
     if (outcome === 'error') await this.notice(`⚠️ The turn failed${error ? `: ${discreet(error)}` : '.'}`);
     const { session } = this.agent.record;
@@ -372,6 +374,14 @@ export class AgentThread {
       record.points.splice(0, record.points.length - KEEP_POINTS);
     }
     record.turn = [];
+  }
+
+  /** A compaction that failed or was cancelled reports no end. */
+  private async closeCompacting(): Promise<void> {
+    const line = this.compacting;
+    this.compacting = undefined;
+    // The end of a turn must be shown even if this line is gone.
+    if (line) await this.o.chat.edit(line, { content: '-# 🗜️ The compaction did not finish.' }).catch(() => {});
   }
 
   private async showExit(code: number | null): Promise<void> {

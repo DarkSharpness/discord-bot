@@ -190,6 +190,18 @@ describe('hook script', () => {
     assert.deepEqual(JSON.parse(await output).hookSpecificOutput.decision, { behavior: 'allow', updatedInput: { questions, answers: { 'Color?': 'red, blue, or none' } } });
   });
 
+  it('reports compactions of the main conversation only', async () => {
+    await using tmp = await temporary();
+    await run(tmp.dir, { hook_event_name: 'PreCompact', trigger: 'auto', agent_id: 'sub' });
+    for (const trigger of ['auto', 'manual']) {
+      await run(tmp.dir, { hook_event_name: 'PreCompact', trigger });
+      await run(tmp.dir, { hook_event_name: 'PostCompact', trigger, compact_summary: 's' });
+    }
+    assert.deepEqual((await read(join(tmp.dir, 'events.jsonl'))).entries.map((e) => e.record), [
+      { type: 'compacting' }, { type: 'compacted', auto: true }, { type: 'compacting' }, { type: 'compacted', auto: false },
+    ]);
+  });
+
   it('ends without a decision once the terminal has answered', async () => {
     await using tmp = await temporary();
     const output = run(tmp.dir, { hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'rm x' } });

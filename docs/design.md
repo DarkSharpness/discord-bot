@@ -338,6 +338,9 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
   permission requests, on `session.append` and on `classic.Stop`, and tells the model so; and it does not let a
   mod pass on a tool call that is not allowed yet. [T] The mod registers none of these hooks. A `Stop` hook in
   the settings file counts what still runs in the background when a turn ends.
+- **Compactions** come through `PreCompact` and `PostCompact` in the settings file. The same guard passes over the
+  mod's `session.compact` hook, for `/compact` as well as for automatic ones. [T] A cancelled compaction has no
+  `PostCompact` [T]; its line is closed when the turn or the process ends.
 - Tool calls are reported from the finished model step (`turn.step`). `tool.call` fires for every tool [T], but the
   guard hides it from the mod as long as a person has to approve the call. It also refuses to pass on the report of
   a call that is not allowed yet, such as the second of two side by side. [T] The mod offers such a report again

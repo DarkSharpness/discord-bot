@@ -286,6 +286,22 @@ describe('what an agent does', { concurrency: 4 }, () => {
     assert.match((await d.use(room, 'bob', 'subagents')).replies[0]!, /✅ \*\*explorer\*\*/);
   });
 
+  test('a compaction that never ends is closed with the turn, or with the process', async (d) => {
+    const { room, agent } = await d.agent('one');
+    const process = d.processOf(agent);
+    const unfinished = () => room.log.filter((m) => m.content === '-# 🗜️ The compaction did not finish.').length;
+    process.emit({ type: 'compacting' });
+    process.emit({ type: 'compacting' });
+    process.emit({ type: 'turn-end', turn: 'x', outcome: 'interrupted' });
+    await shows(room, /Interrupted/);
+    assert.equal(unfinished(), 1);
+    process.emit({ type: 'compacting' });
+    process.emit({ type: 'exited', code: 0 });
+    await shows(room, /stopped/);
+    assert.equal(unfinished(), 2);
+    assert.equal(room.find(/Compacting/), undefined);
+  });
+
   test('⏩ puts a waiting message before the running turn; its sender or, for agents, anyone may do so', async (d) => {
     const { room, agent } = await d.agent('one');
     const other = await d.agent('two');

@@ -120,6 +120,8 @@ function hooks(directory: string): object {
   return {
     PermissionRequest: [run(DAY, HOOKS)],
     Stop: [run(10, HOOKS)],
+    PreCompact: [run(10, HOOKS)],
+    PostCompact: [run(10, HOOKS)],
     // Native messages may only reach the sessions the relay allows.
     PreToolUse: [{ matcher: 'SendMessage', ...run(10, GUARD, directory) }],
   };

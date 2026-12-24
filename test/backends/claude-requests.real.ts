@@ -74,13 +74,14 @@ describe('Claude Code: its own features', { concurrency: 6 }, () => {
 
   test('slash commands, the context report and a fork at a point', '', {}, async (r, _dir, send) => {
     await done(r, await send('Remember the word ALPHA. Reply only: ok'));
-    const { point } = r.shown.findLast((d) => d.type === 'turn-end')!;
+    const { point } = await until(() => r.shown.findLast((d) => d.type === 'turn-end'), 'the end of the turn', PATIENCE);
     await done(r, await send('Remember the word BRAVO as well. Reply only: ok'));
     await done(r, await send('/context'));
     const report = await r.agent.context();
     assert.ok(report.used > 1000 && report.total! > report.used, JSON.stringify(report));
     assert.ok(report.categories.length > 2);
     await done(r, await send('/compact'));
+    assert.deepEqual(r.shown.filter((d) => /^compact/.test(d.type)), [{ type: 'compacting' }, { type: 'compacted', auto: false }]);
 
     await using tmp = await temporary();
     const fork = await relay(r.agent.backend, tmp.dir, { cwd: process.cwd(), record: { start: { type: 'fork', session: r.agent.record.session!, at: point! } } });

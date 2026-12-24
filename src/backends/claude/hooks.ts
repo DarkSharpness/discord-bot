@@ -1,5 +1,6 @@
 // Hooks in the settings file, for what an organization's guard keeps from the
-// mod: questions, permission prompts, plans, and what still runs when a turn ends.
+// mod: questions, permission prompts, plans, compactions, and what still runs
+// when a turn ends.
 //
 //   node hooks.ts   (the event comes on stdin, the run directory from RELAY_RUN_DIR)
 import { text } from 'node:stream/consumers';
@@ -81,6 +82,11 @@ if (import.meta.main) {
   if (event.hook_event_name === 'Stop') {
     const running = ((event.background_tasks ?? []) as Json[]).filter((task) => !FINISHED.has(task.status)).length;
     append(eventsFile(dir), { type: 'background', count: running + (event.session_crons?.length ?? 0) });
+  } else if (event.hook_event_name === 'PreCompact') {
+    // A subagent's compaction does not concern the thread. One that fails or is cancelled has no end of its own.
+    if (!event.agent_id) append(eventsFile(dir), { type: 'compacting' });
+  } else if (event.hook_event_name === 'PostCompact') {
+    if (!event.agent_id) append(eventsFile(dir), { type: 'compacted', auto: event.trigger === 'auto' });
   } else if (event.hook_event_name === 'PermissionRequest') {
     const decision = await askRelay(dir, event);
     if (decision) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision } }));

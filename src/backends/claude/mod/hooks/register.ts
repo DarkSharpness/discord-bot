@@ -308,14 +308,6 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('session.compact', async ($, e, next) => {
-    const counts = !e.agentId && e.trigger !== 'precompute'
-    if (counts) report($, { type: 'compacting' })
-    const result = await next(e)
-    if (counts) report($, 'skip' in result && result.skip ? { type: 'warning', text: `Not compacted: ${result.skip}` } : { type: 'compacted', auto: e.trigger === 'auto', tokens: (result as Json).tokensBefore })
-    return result
-  })
-
   on('agent.spawn', async ($, e, next) => {
     const result = await next(e)
     if (!result.deny && result.agentId) report($, { type: 'subagent', id: result.agentId, label: [e.subagentType, e.description].filter(Boolean).join(' · '), state: 'started' })
