@@ -36,6 +36,7 @@ import { PRIVATE } from './ui.ts';
 
 const TOOL_SERVER = join(import.meta.dirname, '../tools/server.ts');
 const DIRECTORY_MS = 10_000;
+const REMINDER_MS = 30_000;
 const MAX_ATTACHMENT_BYTES = 25 << 20;
 
 export interface ServiceOptions {
@@ -55,6 +56,7 @@ export class Service {
   private readonly calls: ToolCalls;
   private supervisor: Supervisor | undefined;
   private directoryTimer: NodeJS.Timeout | undefined;
+  private reminderTimer: NodeJS.Timeout | undefined;
   /** What the directory files say now. */
   private readonly directories = new Map<string, string>();
 
@@ -126,11 +128,19 @@ export class Service {
     await fleet.restore();
     this.supervisor = new Supervisor(fleet, () => this.host.limits(), this.o.log);
     this.directoryTimer = setInterval(() => this.writeDirectories(), DIRECTORY_MS).unref();
+    this.reminderTimer = setInterval(() => void this.remind(Date.now()), REMINDER_MS).unref();
+  }
+
+  /** Remind people of what agents have been waiting for since long before `now`. */
+  async remind(now: number): Promise<void> {
+    await Promise.all(this.c.threads.all.map((thread) =>
+      thread.remind(now).catch((error: Error) => this.o.log(`${thread.agent.record.name}: no reminder: ${error.message}`))));
   }
 
   /** Leave all agents to themselves; their processes go on. */
   stop(): void {
     clearInterval(this.directoryTimer);
+    clearInterval(this.reminderTimer);
     this.supervisor?.stop();
     this.calls.stop();
     this.c.fleet.detach();

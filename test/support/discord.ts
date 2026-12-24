@@ -6,6 +6,12 @@ const snowflake = () => String(++last);
 
 type Payload = { content?: string; components?: { toJSON(): any }[]; files?: { name: string }[]; username?: string };
 
+/** A row as a message has it: discord.js reads the id of a component as `customId`. */
+const sentRow = (row: { toJSON(): any }) => {
+  const json = row.toJSON();
+  return { ...json, components: json.components.map((c: any) => ({ ...c, customId: c.custom_id })) };
+};
+
 export class FakeMessage {
   readonly id = snowflake();
   readonly createdTimestamp = Date.now();
@@ -23,7 +29,7 @@ export class FakeMessage {
     this.channel = channel;
     this.author = { id: author, bot: author === 'bot', displayName: author };
     this.content = content;
-    this.components = components.map((c) => c.toJSON());
+    this.components = components.map(sentRow);
     this.files = files.map((f) => f.name);
   }
 
@@ -37,7 +43,7 @@ export class FakeMessage {
 
   async edit({ content, components }: Payload): Promise<void> {
     if (content !== undefined) this.content = content;
-    if (components) this.components = components.map((c) => c.toJSON());
+    if (components) this.components = components.map(sentRow);
   }
 
   async react(emoji: string): Promise<void> { this.emojis.add(emoji); }

@@ -12,6 +12,7 @@ import { renderReply } from '../format/render.ts';
 import { Activity, StepFile } from './activity.ts';
 import { isHopeless, type Chat } from './chat.ts';
 import { withinRoots } from './files.ts';
+import { fold, isLong } from './folded.ts';
 import { withName, type Identity, type Post } from './poster.ts';
 import { Requests, type OpenRequest } from './requests.ts';
 import { button, duration, quote, rows } from './ui.ts';
@@ -93,6 +94,8 @@ export class AgentThread {
   readonly requests: Requests;
   /** Where the steps of its tool calls are kept. */
   readonly stepsDir: string;
+  /** The texts of folded messages. */
+  readonly messagesDir: string;
   private readonly o: ThreadOptions;
   private readonly activity: Activity;
   /** After a restart or a failure, part of the next item may already be in the thread. */
@@ -111,9 +114,10 @@ export class AgentThread {
     this.agent = options.agent;
     this.record = options.document.data;
     this.stepsDir = join(options.dir, 'steps');
+    this.messagesDir = join(options.dir, 'messages');
     const post = (post: Post) => this.post(post);
     const edit = (message: string, post: Post) => options.chat.edit(message, post);
-    this.requests = new Requests({ agent: this.agent, open: this.record.requests, post, edit });
+    this.requests = new Requests({ agent: this.agent, open: this.record.requests, post, edit, link: (message) => this.link(message), save: () => this.save() });
     this.activity = new Activity({
       dir: this.stepsDir,
       mode: () => options.config.showTools,
@@ -180,6 +184,21 @@ export class AgentThread {
     });
   }
 
+  /** A message between agents. Long ones are folded. */
+  private async exchanged(text: string, { direction, summary }: { direction?: string; summary?: string } = {}): Promise<Post[]> {
+    if (isLong(text)) return [await fold(this.messagesDir, text, { direction, summary })];
+    return this.render(text, { embeds: false, header: direction && `-# ${direction}` });
+  }
+
+  private link(message: string): string {
+    return `https://discord.com/channels/${this.record.guild}/${this.record.channel}/${message}`;
+  }
+
+  /** Remind people of what the agent has been waiting for since long before `now`. */
+  async remind(now: number): Promise<void> {
+    if (!this.closed) await this.requests.remind(now);
+  }
+
   // ---- what the agent does --------------------------------------------------------
 
   async show(item: Display): Promise<void> {
@@ -222,12 +241,13 @@ export class AgentThread {
       case 'request-closed': return requests.close(item.id, item.by);
       case 'subagent': return this.showSubagent(item);
       case 'terminal-input': {
-        const from = item.from ? `📨 from **${item.from}**, a native message` : '🖥️ from the terminal';
-        await this.say(await this.render(item.text, { embeds: false, header: `-# ${from}` }));
+        await this.say(item.from
+          ? await this.exchanged(item.text, { direction: `📨 from **${item.from}**, a native message` })
+          : await this.render(item.text, { embeds: false, header: '-# 🖥️ from the terminal' }));
         return;
       }
       case 'sent':
-        await this.say(await this.render(item.text, { embeds: false, header: `-# 📤 to **${item.to}**` }), await this.o.identity(this.agent));
+        await this.say(await this.exchanged(item.text, { direction: `📤 to **${item.to}**`, summary: item.summary }), await this.o.identity(this.agent));
         return;
       case 'compacting':
         this.compacting = await this.notice('-# 🗜️ Compacting the conversation…');
@@ -293,7 +313,7 @@ export class AgentThread {
       await this.agent.update(() => { input.ref = ref; });
     }
     await this.react(input);
-    const link = `https://discord.com/channels/${this.record.guild}/${this.record.channel}/${input.ref}`;
+    const link = this.link(input.ref!);
     if (state.type === 'failed') await this.notice(`❌ [This message](${link}) was not delivered: ${state.reason}`);
     if (state.type === 'unknown') {
       const verdict = (what: string, label: string) => button('resolve', `${what}.${id}`, label);
@@ -314,12 +334,12 @@ export class AgentThread {
   }
 
   /** Inputs that did not come from a message here are shown first. */
-  private async postInput({ origin, text }: Input): Promise<string> {
+  private async postInput({ origin, text, summary }: Input): Promise<string> {
     if (origin.type === 'person') return (await this.say([{ content: `-# 📋 First message, from <@${origin.user}>\n${quote(text, 1800)}` }]))[0]!;
     if (origin.type === 'watch') return (await this.say([{ content: `-# 👁️ ${text.split('\n')[0]!.slice(0, 500)}` }]))[0]!;
     const sender = this.o.other(origin.id);
     const as = { ...(sender && (await this.o.identity(sender))), name: `📨 ${origin.name}` };
-    return (await this.say(await this.render(text, { embeds: false }), as))[0]!;
+    return (await this.say(await this.exchanged(text, { summary }), as))[0]!;
   }
 
   // ---- subagents ------------------------------------------------------------------

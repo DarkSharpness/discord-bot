@@ -64,7 +64,8 @@ export class Desk {
   }
 
   async close(): Promise<void> {
-    const { service } = this.current;
+    if (this.current !== this) return this.current.close();
+    const { service } = this;
     await Promise.all(service.threads.all.map((t) => t.agent.stop()));
     service.stop();
     await Promise.all(service.threads.all.flatMap((t) => [t.agent.saved(), t.save()]));

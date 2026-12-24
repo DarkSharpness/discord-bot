@@ -29,7 +29,7 @@ export type Display =
   | Extract<Event, { type: 'text' | 'tool' | 'subagent' | 'compacting' | 'compacted' | 'warning' | 'terminal-input' | 'detached' | 'exited' | 'turn-start' | 'turn-end' | 'request' | 'request-closed' }>
   | { type: 'input'; id: InputId; origin: Origin; state: InputState }
   /** It sent a message to another agent. */
-  | { type: 'sent'; to: string; text: string }
+  | { type: 'sent'; to: string; text: string; summary?: string }
   | { type: 'session-changed' }
   /** Nothing has happened for a while and a person may have to look. */
   | { type: 'stalled'; what: 'start' | 'input' }

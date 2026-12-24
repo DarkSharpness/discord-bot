@@ -443,7 +443,7 @@ and names are unique across both. The new code keeps one directory per agent, `f
 | `thread.json` | `discord/`: thread, manager, avatar, recent messages, fork points |
 | `directory.json` | `discord/`: whom native messages may reach |
 | `lock`, `runs/<id>/` | `host/` and the backend |
-| `steps/` | `discord/` |
+| `steps/`, `messages/` | `discord/`: what the buttons under folded tool calls and folded messages open |
 | `old.json` | the record before a move |
 
 Received attachments go to `inbox/<thread id>/`, where the old code keeps them too. Conversations mention their

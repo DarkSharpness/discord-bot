@@ -4,9 +4,11 @@ import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { DiscordAPIError } from 'discord.js';
+import { promptText } from '../../src/core/envelope.ts';
+import { PRIVATE } from '../../src/discord/ui.ts';
 import { TOOL_SETS } from '../../src/tools/index.ts';
 import { temporary, until } from '../support/agent.ts';
-import { FakeChannel, FakeGuild, type FakeMessage, type FakeThread } from '../support/discord.ts';
+import { FakeChannel, FakeGuild, FakeMessage, type FakeThread } from '../support/discord.ts';
 import { Desk, shows } from '../support/service.ts';
 import type { Agent } from '../../src/core/agent.ts';
 
@@ -403,5 +405,137 @@ describe('agents among each other', { concurrency: 4 }, () => {
     assert.equal(b.agent.record.inputs[0]!.origin.type === 'agent' && b.agent.record.inputs[0]!.origin.name, 'Home/a');
     await d.use(a.room, 'owner', 'peers', { session: session!, bidirectional: true }, 'revoke');
     await assert.rejects(tool(d, b.agent, 'send_message', { to: 'Home/a', message: 'hi' }, 'back'), /no agent/);
+  });
+});
+
+describe('long messages between agents', { concurrency: 4 }, () => {
+  const paragraphs = Array.from({ length: 60 }, (_, n) => `Paragraph ${n} of the report, with | signs | and *stars*.`);
+  const long = ['# Handover of `parser`', ...paragraphs].join('\n\n');
+  const length = `${long.length.toLocaleString('en-US')} characters`;
+
+  test('are folded on both sides, titled by their summary; the agent gets all of it', async (d) => {
+    const [a, b] = [await d.agent('a'), await d.agent('b')];
+    await tool(d, a.agent, 'send_message', { to: 'b', message: long, summary: 'Fixes reviewed;\ntwo *small* things left' });
+    const sent = await shows(a.room, /📤/);
+    assert.equal(sent.content, `**a**\n📤 to **b** · Fixes reviewed; · ${length}`);
+    const received = await shows(b.room, /📨/);
+    assert.equal(received.content, `**📨 a**\nFixes reviewed; · ${length}`);
+    await reacts(received, '✅');
+    assert.equal(d.processOf(b.agent).history.texts[0], promptText({ origin: { type: 'agent', id: '', name: 'a' }, text: long, files: [] }));
+    assert.doesNotMatch(a.room.text + b.room.text, /Paragraph/);
+
+    for (const [room, folded] of [[a.room, sent], [b.room, received]] as const) {
+      let page = await d.press(folded, 'bob', 'Show message');
+      let text = '';
+      for (let n = 1; n < 10; n++) {
+        const card = new FakeMessage(room, 'bot', page.payloads[0]);
+        assert.equal(n === 1 ? page.payloads[0].flags : PRIVATE.flags, PRIVATE.flags);
+        assert.match(card.content, new RegExp(`^-# \\[↩ Back to message\\]\\(${folded.url}\\) · page ${n} of \\d\n`));
+        assert.ok(card.content.length <= 2000);
+        text += card.content;
+        if (card.components[0].components[1].disabled) break;
+        page = await d.press(card, 'bob', 'Next ▶');
+      }
+      for (const line of paragraphs) assert.ok(text.includes(line), line);
+    }
+  });
+
+  test('take their first line as the title without a summary; short ones are shown as they are', async (d) => {
+    const [a, b] = [await d.agent('a'), await d.agent('b')];
+    await tool(d, a.agent, 'send_message', { to: 'b', message: long }, '1');
+    await shows(b.room, /\*\*📨 a\*\*\nHandover of parser · /);
+    await tool(d, a.agent, 'send_message', { to: 'b', message: `${'w'.repeat(299)}😀${'w'.repeat(200)}` }, '2');
+    await shows(b.room, /\nw{100}… · 501 characters$/);
+    await tool(d, a.agent, 'send_message', { to: 'b', message: '1\n2\n3\n4', summary: 'unused' }, '3');
+    assert.deepEqual((await shows(b.room, /1\n2\n3\n4$/)).controls, {});
+    await tool(d, a.agent, 'send_message', { to: 'b', message: '1\n2\n3\n4\n5' }, '4');
+    await shows(b.room, /\n1 · 9 characters$/);
+    d.processOf(b.agent).emit({ type: 'terminal-input', text: long, from: 'peer' });
+    await shows(b.room, /📨 from \*\*peer\*\*, a native message · Handover of parser/);
+    // People and answers to people are not folded.
+    await d.agent('c', { options: { prompt: long } }).then(({ room }) => shows(room, /Paragraph 3 of/));
+  });
+
+  test('can still be opened, taken back and fail after a relay restart', async (d, dir) => {
+    const [a, b] = [await d.agent('a'), await d.agent('b')];
+    await d.use(b.room, 'ann', 'kill');
+    await tool(d, a.agent, 'send_message', { to: 'b', message: long, summary: 'first' }, '1');
+    await tool(d, a.agent, 'send_message', { to: 'b', message: `${long}!`, summary: 'second' }, '2');
+    const [first, second] = [await shows(b.room, /first/), await shows(b.room, /second/)];
+    await reacts(second, '⏳', '↩️');
+    const next = await d.restarted(dir);
+    assert.match((await next.press(first, 'ann', 'Show message')).replies[0]!, /Paragraph 0/);
+    await next.service.onReaction({ message: { id: first.id, channelId: b.room.id }, emoji: { name: '↩️' } } as never, 'bob');
+    await reacts(first, '🗑️');
+
+    next.machine.onSubmit = (input, process) => (process.emit({ type: 'input-rejected', input: input.id, reason: 'too long' }), false);
+    await next.use(b.room, 'ann', 'restart');
+    const failure = await shows(b.room, /was not delivered: too long/);
+    assert.ok(failure.content.includes(second.url));
+    await reacts(second, '❌');
+    assert.equal(b.room.log.filter((m) => /second/.test(m.content)).length, 1);
+  });
+
+  test('are read in full by an agent that may read the thread', async (d) => {
+    const [a] = [await d.agent('a', { options: { mcps: 'discord-reader' } }), await d.agent('b')];
+    await tool(d, a.agent, 'send_message', { to: 'b', message: long, summary: 'the report' });
+    await until(() => d.service.threads.all.every((t) => t.agent.status === 'idle' && !t.agent.record.outbox.length), 'the end of the work');
+    const read = await tool(d, a.agent, 'read_session', { target: 'b' });
+    assert.ok(read.includes(`the report · ${length}\n${long}`));
+  });
+});
+
+describe('a person who is needed', { concurrency: 4 }, () => {
+  const MINUTE = 60_000;
+  const reminders = (room: FakeThread) => room.log.filter((m) => m.content.startsWith('⏰'));
+
+  test('is reminded once per request, also across a relay restart', async (d, dir) => {
+    const { room, agent } = await d.agent('one');
+    d.say(room, 'ann', '<@bot> ask');
+    const question = await shows(room, /Which color/);
+    await d.service.remind(Date.now() + 9 * MINUTE);
+    assert.equal(reminders(room).length, 0);
+
+    const next = await d.restarted(dir);
+    room.failing = new Error('network');
+    await next.service.remind(Date.now() + 11 * MINUTE);
+    room.failing = undefined;
+    await Promise.all([next.service.remind(Date.now() + 11 * MINUTE), next.service.remind(Date.now() + 11 * MINUTE)]);
+    assert.deepEqual(reminders(room).map((m) => m.content), [`⏰ <@ann> **one** still waits for an answer to [a question](${question.url}).`]);
+    const last = await next.restarted(dir);
+    await last.service.remind(Date.now() + 60 * MINUTE);
+    assert.equal(reminders(room).length, 1);
+
+    // Each request has a reminder of its own.
+    await last.press(question, 'ann', 'blue');
+    await until(() => last.service.threads.of(agent.record.id)!.agent.status === 'idle', 'the end of the turn');
+    last.processOf(agent).emit({ type: 'request', request: { id: 'p', type: 'plan', plan: '# Plan', choices: [{ id: 'yes', label: 'Go' }] } });
+    await shows(room, /Go on with this plan/);
+    await last.service.remind(Date.now() + 11 * MINUTE);
+    assert.match(reminders(room).at(-1)!.content, /\[a plan\]/);
+    assert.equal(reminders(room).length, 2);
+  });
+
+  test('is not reminded of what was answered, or of a process that is gone', async (d) => {
+    const [one, two] = [await d.agent('one'), await d.agent('two')];
+    for (const { room } of [one, two]) d.say(room, 'ann', '<@bot> ask');
+    const process = d.processOf(one.agent);
+    process.answer = () => true; // the CLI takes its time to confirm
+    await d.press(await shows(one.room, /Which color/), 'bob', 'red');
+    await shows(two.room, /Which color/);
+    await d.use(two.room, 'ann', 'kill');
+    await d.service.remind(Date.now() + 11 * MINUTE);
+    assert.deepEqual([...reminders(one.room), ...reminders(two.room)], []);
+  });
+
+  test('finds waiting agents first in /status', async (d) => {
+    const [one, two] = [await d.agent('one'), await d.agent('two')];
+    d.say(two.room, 'ann', '<@bot> ask');
+    const question = await shows(two.room, /Which color/);
+    const lines = (await d.use(d.general, 'bob', 'status')).replies[0]!.split('\n');
+    assert.deepEqual(lines, [
+      `<#${two.room.id}> **two** · fake · ✋ waiting for an answer to [a question](${question.url})`,
+      `<#${one.room.id}> **one** · fake · 💤 idle`,
+    ]);
   });
 });

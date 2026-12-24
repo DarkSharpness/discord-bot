@@ -1,7 +1,7 @@
 import { UserError } from '../core/errors.ts';
 import type { Input } from '../core/input.ts';
 import { workOf } from './describe.ts';
-import { checkSubagentLimit, peer, plainName, required, subagent, type Limits, type Tool } from './tool.ts';
+import { checkSubagentLimit, optional, peer, plainName, required, subagent, type Limits, type Tool } from './tool.ts';
 
 /** When an agent accepts messages from agents again; undefined: now. Infinity: once a person writes to it. */
 export function acceptsAgainAt(inputs: readonly Input[], now: number, { messages, windowMs }: Pick<Limits, 'messages' | 'windowMs'>): number | undefined {
@@ -20,13 +20,14 @@ export const sendMessage: Tool = {
   properties: {
     to: { type: 'string', description: 'Name or id of the agent, as list_agents shows it, or of a subagent from spawn_subagent' },
     message: { type: 'string', description: 'The message' },
-    summary: { type: 'string', description: 'A few words describing it (optional)' },
+    summary: { type: 'string', description: 'A few words describing it, which people see as the title of a long message (optional)' },
   },
   required: ['to', 'message'],
   async run(call, args) {
     const { by, host } = call;
     const to = plainName(required(args, 'to'));
     const text = required(args, 'message');
+    const summary = optional(args, 'summary');
     const { id, name: sender } = by.record;
 
     const own = subagent(call, to);
@@ -49,8 +50,8 @@ export const sendMessage: Tool = {
     const now = workOf(agent).text;
     // The name under which the receiver can reply.
     const from = (await host.reachable(agent)).find((r) => r.agent === by)?.name ?? sender;
-    const added = await agent.post({ id: call.id, origin: { type: 'agent', id, name: from }, text, files: [] });
-    if (added) await by.announce({ type: 'sent', to: name, text });
+    const added = await agent.post({ id: call.id, origin: { type: 'agent', id, name: from }, text, summary, files: [] });
+    if (added) await by.announce({ type: 'sent', to: name, text, summary });
     // It has reported: there is nothing left to watch for.
     if (agent.record.watches.some((w) => w.agent === by.record.id)) {
       await agent.update((record) => { record.watches = record.watches.filter((w) => w.agent !== by.record.id); });

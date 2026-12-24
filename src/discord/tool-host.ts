@@ -6,6 +6,7 @@ import { UserError } from '../core/errors.ts';
 import type { Fleet } from '../core/fleet.ts';
 import type { Limits, NewAgent, ThreadMessage, ToolHost } from '../tools/tool.ts';
 import type { Access } from './access.ts';
+import { unfold } from './folded.ts';
 import type { Folders } from './folders.ts';
 import type { Model } from '../core/backend.ts';
 import type { ServerSettings } from './settings.ts';
@@ -66,11 +67,17 @@ export class DiscordToolHost implements ToolHost {
   }
 
   async messages(agent: Agent, limit: number, before?: string): Promise<ThreadMessage[]> {
-    const channel = await this.o.client.channels.fetch(this.threadOf(agent).id);
+    const { id, messagesDir } = this.threadOf(agent);
+    const channel = await this.o.client.channels.fetch(id);
     if (!channel?.isTextBased()) throw new UserError(`The thread of ${agent.record.name} is not available.`);
     const found = await channel.messages.fetch({ limit, before });
-    return [...found.values()].map((m) => ({
-      id: m.id, at: m.createdTimestamp, author: m.member?.displayName ?? m.author.displayName, text: m.content, files: [...m.attachments.values()].map((a) => a.name),
+    return Promise.all([...found.values()].map(async (m) => {
+      // Folding is for people: an agent reads the whole text.
+      const text = await unfold(m, messagesDir);
+      return {
+        id: m.id, at: m.createdTimestamp, author: m.member?.displayName ?? m.author.displayName,
+        text: text ? `${m.content}\n${text}` : m.content, files: [...m.attachments.values()].map((a) => a.name),
+      };
     }));
   }
 

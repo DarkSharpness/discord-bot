@@ -30,6 +30,8 @@ export interface Input {
   id: InputId;
   origin: Origin;
   text: string;
+  /** What it is about, in a few words of its sender. For people; the agent does not get it. */
+  summary?: string;
   files: string[];
   at: number;
   state: InputState;

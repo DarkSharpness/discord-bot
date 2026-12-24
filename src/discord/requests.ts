@@ -6,6 +6,7 @@ import {
 } from 'discord.js';
 import type { Agent } from '../core/agent.ts';
 import type { Answer, Choice, Question, Request, RequestId } from '../core/backend.ts';
+import { isHopeless } from './chat.ts';
 import type { Post } from './poster.ts';
 import { button, componentId, PRIVATE, rows } from './ui.ts';
 
@@ -13,7 +14,17 @@ import { button, componentId, PRIVATE, rows } from './ui.ts';
 export interface OpenRequest {
   message: string;
   content: string;
+  /** Since when it is shown. */
+  at: number;
+  /** Who was mentioned. */
+  person?: string;
+  /** People were reminded of it. */
+  reminded?: true;
 }
+
+const REMIND_MS = 10 * 60_000;
+
+const WHAT: Record<Request['type'], string> = { question: 'a question', approval: 'a permission prompt', plan: 'a plan' };
 
 type Given = { options: string[]; text?: string };
 type Interaction = ButtonInteraction | StringSelectMenuInteraction | ModalSubmitInteraction;
@@ -24,6 +35,9 @@ export interface RequestsOptions {
   open: Record<RequestId, OpenRequest>;
   post(post: Post): Promise<string>;
   edit(message: string, post: Post): Promise<void>;
+  link(message: string): string;
+  /** Store `open`. */
+  save(): Promise<void>;
 }
 
 export class Requests {
@@ -41,7 +55,36 @@ export class Requests {
     if (this.o.open[request.id]) return;
     const { content, components } = face(request, 0);
     const text = `${ping ? `<@${ping}> ` : ''}${content}`.slice(0, 2000);
-    this.o.open[request.id] = { message: await this.o.post({ content: text, components, ping: ping ? [ping] : [] }), content: text };
+    this.o.open[request.id] = { message: await this.o.post({ content: text, components, ping: ping ? [ping] : [] }), content: text, at: Date.now(), ...(ping && { person: ping }) };
+  }
+
+  /** What the agent waits for now, longest first, as links. */
+  private waiting(): { id: RequestId; open: OpenRequest; link: string }[] {
+    const { agent, open, link } = this.o;
+    if (agent.status !== 'waiting') return [];
+    return agent.record.requests.flatMap(({ id, type }) => (open[id] ? [{ id, open: open[id], link: `[${WHAT[type]}](${link(open[id].message)})` }] : []));
+  }
+
+  /** What the agent has been waiting for longest, as a link. */
+  get first(): string | undefined {
+    return this.waiting()[0]?.link;
+  }
+
+  /** Once per request, if nobody has answered it for a while. */
+  async remind(now: number): Promise<void> {
+    for (const { id, open, link } of this.waiting()) {
+      if (open.reminded || now - open.at < REMIND_MS || this.notes.has(id)) continue;
+      // Stored first: rather none than two.
+      open.reminded = true;
+      await this.o.save();
+      const { person } = open;
+      try {
+        await this.o.post({ content: `⏰ ${person ? `<@${person}> ` : ''}**${this.o.agent.record.name}** still waits for an answer to ${link}.`, ping: person ? [person] : [] });
+      } catch (error) {
+        if (!isHopeless(error)) delete open.reminded; // next time
+        throw error;
+      }
+    }
   }
 
   async close(id: RequestId, by: 'terminal' | 'relay' | 'gone'): Promise<void> {

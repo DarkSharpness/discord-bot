@@ -21,11 +21,14 @@ const STATUS: Record<Status, string> = {
 
 const label = ({ record, status }: Agent) => [`**${record.name}**`, record.backend, record.model, STATUS[status]].filter(Boolean).join(' · ');
 
-/** The agents of a server that `user` may see, one line each. */
+/** The agents of a server that `user` may see, one line each; first those that wait for a person. */
 export async function listAgents({ threads, access }: Context, guild: string | null, user: string): Promise<string[]> {
   const all = threads.inGuild(guild);
   const visible = await Promise.all(all.map((thread) => access.canView(thread, user)));
-  return all.filter((_, n) => visible[n]).map(({ id, agent }) => `<#${id}> ${label(agent)}${agent.queued ? ` · ${agent.queued} queued` : ''}`);
+  const waits = (thread: AgentThread) => thread.agent.status === 'waiting';
+  const shown = all.filter((_, n) => visible[n]);
+  return [...shown.filter(waits), ...shown.filter((thread) => !waits(thread))].map(({ id, agent, requests: { first } }) =>
+    `<#${id}> ${label(agent)}${first ? ` to ${first}` : ''}${agent.queued ? ` · ${agent.queued} queued` : ''}`);
 }
 
 export const status: Command = async (c, i) => {
