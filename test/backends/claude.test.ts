@@ -64,6 +64,21 @@ describe('lookup after the process ended', () => {
   });
 });
 
+it('tells several inputs in doubt apart by their order', async () => {
+  await using tmp = await temporary();
+  const transcript = join(tmp.dir, 'history.jsonl');
+  const rows = [5, 11, 12, 13].map((s) => ({ uuid: `row-${s}`, timestamp: new Date(s * 1000).toISOString(), origin: own }));
+  writeFileSync(transcript, rows.map((r) => JSON.stringify(r)).join('\n'));
+  const session = ended(join(tmp.dir, 'run'), [
+    { type: 'ready', session: 's', transcript },
+    { type: 'taken', id: 'before', at: 4000 }, { type: 'input-read', input: 'before', turn: 't' },
+    ...['a', 'refused', 'recall', 'b', 'c', 'd'].map((id) => ({ type: 'taken', id, at: 10_000 })),
+    { type: 'input-rejected', input: 'refused', reason: '' }, { type: 'input-read', input: 'b', turn: 't' },
+  ]);
+  for (const id of ['before', 'a', 'refused', 'b', 'c', 'd']) await session.submit({ ...input, id }, 'steer');
+  assert.deepEqual(await Promise.all(['a', 'c', 'd'].map((id) => session.lookup(id))), [{ type: 'read', turn: 'row-11' }, { type: 'read', turn: 'row-13' }, { type: 'absent' }]);
+});
+
 it('asks the mod to give an input back, and believes only its answer', async () => {
   await using tmp = await temporary();
   const [commands, events] = ['commands.jsonl', 'events.jsonl'].map((f) => join(tmp.dir, 'run', f)) as [string, string];

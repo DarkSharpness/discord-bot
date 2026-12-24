@@ -9,7 +9,7 @@ type Submit = { type: 'submit'; id: string; text: string; asUser: boolean; steer
 type Command =
   | Submit
   | { type: 'recall'; id: string; input: string }
-  | { type: 'interrupt'; id: string }
+  | { type: 'interrupt'; id: string; turn: string; first?: string }
   | { type: 'context'; id: string }
 
 /** Longest string reported from a tool call's arguments. */
@@ -33,7 +33,8 @@ let step: Step = { ended: 0 }
 /** Messages for the running turn. They can be taken back until the agent reads on. */
 const held: Submit[] = []
 
-/** Set while an interrupt waits for the end of the turn. */
+/** Set while an interrupt waits for the end of the turn. Nothing is handed over to it any more. */
+let aborting = false
 let turnEnded = () => {}
 /** Commands that this interrupt has moved to the background instead of ending them. */
 const pushed: { task: string; command: string }[] = []
@@ -110,7 +111,7 @@ async function deliver($: EngineInterface): Promise<void> {
 
 /** Called when a tool call or the answer has ended. The agent reads on when this returns. */
 async function readOn($: EngineInterface, s: Step): Promise<void> {
-  if (s !== step || !s.calls || s.ended < s.calls) return
+  if (aborting || s !== step || !s.calls || s.ended < s.calls) return
   s.over = true
   if (held.length) await Promise.race([release(), $.clock.sleep(HAND_OVER_MS)])
 }
@@ -125,11 +126,21 @@ function recall($: EngineInterface, { id, input }: Command & { type: 'recall' })
 // ---- commands ----------------------------------------------------------------------
 
 /** End the turn as Esc does. The engine keeps the running command alive when a mod asks, so it is ended as well. */
-async function interrupt($: EngineInterface): Promise<void> {
-  if (!turn) return
+async function interrupt($: EngineInterface, { turn: which, first }: Command & { type: 'interrupt' }): Promise<void> {
+  if (first) {
+    const at = held.findIndex(c => c.id === first)
+    if (at < 0) return
+    held.unshift(...held.splice(at, 1))
+  }
+  if (turn !== which) return
   const ended = new Promise<void>(resolve => { turnEnded = resolve })
-  await $.turn.abort({ turnId: turn })
-  await ended
+  aborting = true
+  try {
+    await $.turn.abort({ turnId: which })
+    await ended
+  } finally {
+    aborting = false
+  }
   for (const { task, command } of pushed.splice(0)) {
     const { deny } = await $.tool.call({ tool: 'TaskStop', task_id: task }).catch(error => ({ deny: String(error) }))
     if (deny) report($, { type: 'still-running', command })
@@ -143,12 +154,12 @@ async function take($: EngineInterface, id: string): Promise<void> {
 async function carryOut($: EngineInterface, c: Command): Promise<void> {
   if (taken.has(c.id)) return
   taken.add(c.id)
-  if (c.type === 'submit' && c.steer && turn && !step.over && !(c.asUser && c.text.startsWith('/'))) return void held.push(c)
+  if (c.type === 'submit' && c.steer && (turn ? !step.over : held.length) && !(c.asUser && c.text.startsWith('/'))) return void held.push(c)
   await take($, c.id)
   switch (c.type) {
     case 'submit': return submit($, c)
     case 'recall': return recall($, c)
-    case 'interrupt': return interrupt($)
+    case 'interrupt': return interrupt($, c)
     case 'context': return context($, c.id)
   }
 }
@@ -224,6 +235,7 @@ export const register: Register = on => {
     if (!e.agentId) {
       turn = undefined
       step = { ended: 0 }
+      aborting = false
       turnEnded()
       if (held.length) void release()
       report($, { type: 'turn-complete', turn: e.turnId, reason: e.reason, ...((e.reason === 'error' || e.reason === 'refusal') && { answer: e.answer }), point: await lastRow($) })

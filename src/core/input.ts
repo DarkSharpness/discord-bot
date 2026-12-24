@@ -42,7 +42,7 @@ export interface Input {
 
 export type Verdict = 'arrived' | 'again' | 'drop';
 
-/** Nobody but the relay has it yet. */
+/** The agent has not got it yet. */
 export const isWaiting = ({ state }: Input): boolean => state.type === 'queued' || (state.type === 'sending' && !!state.held);
 
 const SETTLED = new Set<InputState['type']>(['done', 'interrupted', 'recalled', 'failed']);
@@ -51,8 +51,8 @@ export const isSettled = (input: Input): boolean => SETTLED.has(input.state.type
 /** The input to send next, if any may be sent now. */
 export function nextInput(inputs: readonly Input[], now: { busy: boolean; steer: boolean }): Input | undefined {
   if (now.busy && !now.steer) return undefined;
-  // One at a time, and nothing overtakes an input whose fate is unknown.
-  if (inputs.some((i) => i.state.type === 'sending' || i.state.type === 'unknown')) return undefined;
+  // Any number may be held, but nothing overtakes an input that is being handed over or whose fate is unknown.
+  if (inputs.some(({ state }) => (state.type === 'sending' && !state.held) || state.type === 'unknown')) return undefined;
   return inputs.find((i) => i.state.type === 'queued');
 }
 

@@ -28,6 +28,7 @@ async function open(): Promise<Harness & { tmux: Tmux }> {
     model: MODEL,
     say: {
       reply: (word) => `Reply with only the word ${word}.`,
+      also: (word) => `In addition, include the word ${word} in your final reply.`,
       work: (ms, word) => `Run exactly this shell command and wait for it: sleep ${Math.round(ms / 1000)}   Then reply with only the word ${word}.`,
       ask: () => 'Use ask_question to ask me one question: red or blue. Then say which one I picked.',
     },

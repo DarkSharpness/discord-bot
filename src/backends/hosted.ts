@@ -8,7 +8,7 @@ import { commandsFile, type Command } from './journal-session.ts';
 export interface HostedCli {
   /** Hand over an input. Rejects if the CLI refused it; what becomes of it is reported as events. */
   submit(input: string, text: string): Promise<void>;
-  interrupt(): Promise<void>;
+  interrupt(turn: string, first?: string): Promise<void>;
   answer(request: string, answer: Answer): Promise<void>;
   context(): Promise<ContextReport>;
 }
@@ -28,7 +28,7 @@ export async function serve(dir: string, cli: HostedCli): Promise<void> {
         void cli.submit(c.id, c.text).catch(failed({ type: 'input-rejected', input: c.id }));
         break;
       case 'interrupt':
-        void cli.interrupt().catch(failed({ type: 'failed', id: c.id }));
+        void cli.interrupt(c.turn, c.first).catch(failed({ type: 'failed', id: c.id }));
         break;
       case 'answer':
         void cli.answer(c.request, c.answer).catch(failed({ type: 'failed', id: c.id }));

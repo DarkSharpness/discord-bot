@@ -30,17 +30,24 @@ export class ClaudeSession extends JournalSession {
     return contextReport(usage, model);
   }
 
-  protected async lookupInHistory(_input: InputId, takenAt: number): Promise<Lookup> {
-    // Taken, but the process ended before it could report more. Inputs go one at
-    // a time, so a later prompt of ours in the history can only be this one.
+  protected async lookupInHistory(input: InputId): Promise<Lookup> {
+    // Taken, but the process ended before it could report more. Claude reads them in the order in which
+    // they were taken, so the first later prompt of ours in the history is the first in doubt, and so on.
     const { records } = await this.records();
+    const settled = new Set(records.flatMap((e) => (e.type === 'input-read' || e.type === 'input-rejected' ? [e.input] : [])));
+    const inputs = new Set((await this.commands()).flatMap((c) => (c.type === 'submit' ? [c.id] : [])));
+    const taken = records.filter((e) => e.type === 'taken' && inputs.has(e.id));
+    const since = taken.slice(taken.findIndex((e) => !settled.has(e.id)))
+      // A slash command is no prompt; its turn has its own id.
+      .filter((e) => !records.some((r) => r.input === e.id && (r.type === 'input-rejected' || (r.type === 'input-read' && r.turn === e.id))));
     const transcript = records.findLast((e) => e.type === 'ready')?.transcript as string | undefined;
     if (!transcript) return { type: 'unknown' };
     const history = await readFile(transcript, 'utf8').catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return ''; // nothing was ever said
       throw error;
     });
-    const row = history.split('\n').filter((line) => line.includes(PLUGIN)).map(parse).find((r) => isOurs(r) && Date.parse(r.timestamp) >= takenAt);
+    const rows = history.split('\n').filter((line) => line.includes(PLUGIN)).map(parse).filter((r) => isOurs(r) && Date.parse(r.timestamp) >= Number(since[0]!.at));
+    const row = rows[since.findIndex((e) => e.id === input)];
     return row ? { type: 'read', turn: row.uuid } : { type: 'absent' };
   }
 

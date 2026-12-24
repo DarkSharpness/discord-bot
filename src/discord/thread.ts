@@ -80,7 +80,9 @@ interface Part extends Post {
   text?: () => Promise<Post[]>;
 }
 
+/** ↩️ takes it back; ⏩ puts it before the running turn. */
 const WAITING = ['⏳', '↩️'];
+const HURRY = '⏩';
 const REACTION: Record<Exclude<InputState['type'], 'queued'>, string[]> = {
   sending: ['📬'],
   read: ['👀'],
@@ -276,8 +278,10 @@ export class AgentThread {
       case 'tool': return this.activity.add(item.step);
       case 'turn-start':
         record.turn = [];
-        return;
-      case 'turn-end': return this.endTurn(item);
+        return this.reactToWaiting();
+      case 'turn-end':
+        await this.endTurn(item);
+        return this.reactToWaiting();
       case 'request': {
         if (item.request.type === 'plan') await this.say(await this.render(item.request.plan, { embeds: false }), await this.o.identity(this.agent));
         await this.activity.close();
@@ -319,7 +323,9 @@ export class AgentThread {
       case 'untested-version':
         return void (await this.notice(`-# ℹ️ This relay was not tested with ${this.agent.record.backend} ${item.version}. If something looks wrong, say so.`));
       case 'detached': return void (await this.notice(`⚠️ The relay lost its connection to **${name}** (${discreet(item.reason)}). It may still be working. /restart connects again.`));
-      case 'exited': return this.showExit(item.code);
+      case 'exited':
+        await this.showExit(item.code);
+        return this.reactToWaiting();
       case 'answer': return; // only subagents have it, and they have no thread
     }
   }
@@ -377,10 +383,15 @@ export class AgentThread {
     }
   }
 
+  /** Whether a message can be hurried changes with the turns. */
+  private async reactToWaiting(): Promise<void> {
+    for (const input of this.agent.record.inputs) if (input.ref && isWaiting(input)) await this.react(input);
+  }
+
   /** The state now, which may be newer than the item. */
   private async react(input: Input): Promise<void> {
     const { ref, state } = input;
-    const emojis = isWaiting(input) || state.type === 'queued' ? WAITING : REACTION[state.type];
+    const emojis = isWaiting(input) || state.type === 'queued' ? [...WAITING, ...(this.agent.canHurry ? [HURRY] : [])] : REACTION[state.type];
     if (this.reactions.get(ref!) === emojis.join()) return;
     this.reactions.set(ref!, emojis.join());
     // The message may have been deleted, and nothing depends on a reaction.

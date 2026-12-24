@@ -92,10 +92,10 @@ class CodexHost implements HostedCli {
     while (this.turn === turn) await new Promise<void>((resolve) => this.wakeAtTurnEnd.push(resolve));
   }
 
-  async interrupt(): Promise<void> {
-    if (!this.turn) return;
+  async interrupt(turn: string): Promise<void> {
+    if (turn !== this.turn) return;
     const { foreground, background } = this.commands.take();
-    await this.rpc.request('turn/interrupt', { threadId: this.thread, turnId: this.turn });
+    await this.rpc.request('turn/interrupt', { threadId: this.thread, turnId: turn });
     // Codex leaves all commands running. What the agent put in the background is meant to go on.
     const left = foreground.length ? await endCommands(SOCKET, this.thread, foreground.map((item) => item.processId)) : [];
     for (const item of [...foreground.filter((c) => left.includes(c.processId)), ...background]) {

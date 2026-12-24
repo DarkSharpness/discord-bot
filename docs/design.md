@@ -79,7 +79,7 @@ trait Backend {
 trait Session {
     fn submit(&self, input: &Input, when: When) -> Result<()>;   // Err: certainly not handed over
     fn recall(&self, input: InputId) -> Result<bool>;            // only where the CLI's side can hold a steered input
-    fn interrupt(&self) -> Result<()>;
+    fn interrupt(&self, turn: TurnId, first: Option<InputId>) -> Result<()>;   // first: go on with this held input
     fn answer(&self, request: RequestId, answer: Answer) -> Result<()>;
     fn lookup(&self, input: InputId) -> Lookup;
     fn context(&self) -> Result<ContextReport>;
@@ -183,8 +183,9 @@ This one field replaces today's `inbox`, `inFlight`, `initialTask`, `inputBlocke
 ### 5.2 Rules
 
 1. **Store, then send.** `Sending` is on disk before the backend is called.
-2. **One at a time.** The next input goes out only after the previous one was read. Where there is no
-   receipt, it waits for the turn to end.
+2. **In order.** Nothing overtakes an input that is being handed over or whose fate is unknown. Inputs that the
+   CLI's side holds are not handed over yet, so there may be several; it hands them all over at the same step.
+   Where there is no receipt, an input waits for the turn to end.
 3. **Only the vendor's receipt means read.** Not a timeout, not similar text, not a busy screen.
 4. **All origins are treated alike.** With `steer`, an input sent during a turn is read in it: by Claude
    after the running tools, by Codex at once, while its command goes on. [T] Without it, the input waits for
@@ -194,9 +195,13 @@ This one field replaces today's `inbox`, `inFlight`, `initialTask`, `inputBlocke
 6. **A stopped or starting agent still accepts messages.** They wait in the queue.
 7. **Recall** works while an input is `Queued`, and with Claude also while it is held for the running step
    (section 8.1), so until the agent reads it.
-8. Permission to post is checked when a message arrives and again just before it is sent.
+8. **Hurry** (⏩) ends the running turn as `/interrupt` does and goes on with the chosen input; the others keep
+   their order. It is possible while the input could be recalled and a turn is running. The command names the turn
+   and the input: if that turn has ended meanwhile, the next one is not interrupted, and if the input was read or
+   recalled meanwhile, nothing happens.
+9. Permission to post is checked when a message arrives and again just before it is sent.
 
-What the thread shows: ⏳ with ↩️ as long as it can be recalled, 📬 handed over, 👀 read, ✅ done, ⏹️ interrupted, ↩️ recalled, ❌ failed,
+What the thread shows: ⏳ with ↩️ as long as it can be recalled, and ⏩ during a turn, 📬 handed over, 👀 read, ✅ done, ⏹️ interrupted, ↩️ recalled, ❌ failed,
 ❓ unknown. For Agy there is no 👀; 📬 stays until the turn ends.
 
 ### 5.3 Receipts
@@ -207,7 +212,9 @@ What the thread shows: ⏳ with ↩️ as long as it can be recalled, 📬 hande
 | Codex | `clientUserMessageId` | the `userMessage` item carries our ID; the RPC reply alone is not proof [T] | the thread history has the ID [T] |
 | Agy | nothing usable | no receipt; the prompt's response means done | `Unknown` if the process died during the turn |
 
-Rule 2 is what makes the Claude lookup possible: at most one input can be in doubt.
+After a crash several inputs can be in doubt, those that were handed over together. One that was only held is not:
+nothing in the journal says that it was taken, so it goes back to the queue. For Claude the prompts of ours in the
+history are matched with the inputs by their order: it writes one row for each, in the order of the hand-over. [T]
 
 ### 5.4 Who is speaking
 
@@ -318,7 +325,8 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
   message until all tool calls of the running step have ended (`tool.call`), and hands it over while the results
   still wait: it is read at the same step as without the delay. [T: 21 of 21, the results waited 2 to 220 ms] The
   engine refuses a submission inside such a hook, so a loop beside it submits. If the turn ends first, the message
-  starts a new one. The guard hides calls that need a person's approval; when one waits, the message is handed over
+  starts a new one; several start one together, in order. [T] Nothing is handed over to a turn that is being
+  interrupted. The guard hides calls that need a person's approval; when one waits, the message is handed over
   at once. A mod that hears a tool's calls turns off some extras of that tool, such as moving a slow web search to
   the background.
 - If the mod stops while Claude lives, the bridge writes `Detached`. The queue stops and the thread is

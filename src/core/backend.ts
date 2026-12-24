@@ -175,8 +175,12 @@ export interface Session {
    * Absent if this CLI reads such inputs at once, or takes none.
    */
   recall?(input: InputId): Promise<boolean>;
-  /** End the running turn and the command it waits for, but nothing that the agent left running on purpose. */
-  interrupt(): Promise<void>;
+  /**
+   * End this turn and the command it waits for, but nothing that the agent left running on purpose. A turn that
+   * has ended meanwhile is no reason to end the next one. `first`: go on with this input, which the CLI's side
+   * holds; if it does so no longer, nothing happens.
+   */
+  interrupt(turn: TurnId, first?: InputId): Promise<void>;
   /** False if the request is already closed. */
   answer(request: RequestId, answer: Answer): Promise<boolean>;
   /** Works after the process is gone, too. */

@@ -87,17 +87,21 @@ export class FakeProcess {
     this.work(id, input);
   }
 
-  private work(id: string, input: Input): void {
+  /** `rest`: read as well, and answered after this one. */
+  private work(id: string, input: Input, rest: Input[] = []): void {
     const [verb, first, second] = input.text.split(' ');
     const turn: Turn = { id, input, finish: () => {} };
     this.turn = turn;
     turn.finish = (answer = 'ok') => {
       if (!this.alive || this.turn !== turn) return;
       this.emit({ type: 'text', text: answer });
-      const next = this.steered.shift();
-      if (!next) return this.end('answered');
-      this.read(next, id);
-      this.work(id, next);
+      for (const next of this.steered.splice(0)) {
+        this.read(next, id);
+        rest.push(next);
+      }
+      const next = rest.shift();
+      if (next) this.work(id, next, rest);
+      else this.end('answered');
     };
     if (verb === 'sleep') {
       this.emit({ type: 'tool', step: { summary: `Bash · sleep ${first}` } });
@@ -117,6 +121,15 @@ export class FakeProcess {
     this.emit({ type: 'request-closed', id: request, by });
     this.turn.finish(answer.type === 'answers' ? (answer.answers.q?.text ?? answer.answers.q?.options.join()) : 'dismissed');
     return true;
+  }
+
+  interrupt(turn: string, first?: InputId): void {
+    if (first) {
+      const at = this.steered.findIndex((input) => input.id === first);
+      if (at < 0) return;
+      this.steered.unshift(...this.steered.splice(at, 1));
+    }
+    if (this.turn?.id === turn) this.end('interrupted');
   }
 
   end(outcome: Outcome): void {
@@ -180,8 +193,8 @@ class FakeSession implements Session {
     return this.process.recall(input);
   }
 
-  async interrupt(): Promise<void> {
-    this.process.end('interrupted');
+  async interrupt(turn: string, first?: InputId): Promise<void> {
+    this.process.interrupt(turn, first);
   }
 
   async answer(request: string, answer: Answer): Promise<boolean> {

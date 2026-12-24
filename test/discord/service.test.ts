@@ -236,6 +236,30 @@ describe('what an agent does', { concurrency: 4 }, () => {
     assert.match((await d.use(room, 'bob', 'subagents')).replies[0]!, /✅ \*\*explorer\*\*/);
   });
 
+  test('⏩ puts a waiting message before the running turn; its sender or, for agents, anyone may do so', async (d) => {
+    const { room, agent } = await d.agent('one');
+    const other = await d.agent('two');
+    const running = d.say(room, 'ann', '<@bot> sleep 60000');
+    await until(() => agent.status === 'working', 'the turn');
+    const [first, second] = [d.say(room, 'ann', '<@bot> reply FIRST'), d.say(room, 'ann', '<@bot> sleep 60000')];
+    await tool(d, other.agent, 'send_message', { to: 'one', message: 'sleep 60000' });
+    const third = await shows(room, /📨/);
+    for (const m of [first, second, third]) await reacts(m, '⏳', '↩️', '⏩');
+    const press = (m: FakeMessage, user: string) => d.service.onReaction({ message: { id: m.id, channelId: room.id }, emoji: { name: '⏩' } } as never, user);
+    await press(second, 'bob');
+    assert.equal(agent.record.inputs.find((i) => i.ref === running.id)!.state.type, 'read');
+    await press(second, 'ann');
+    await reacts(running, '⏹️');
+    await reacts(second, '👀');
+    // The fake reads one message at the start of a turn; the others still wait for its next step.
+    await press(third, 'bob');
+    await reacts(third, '👀');
+    await reacts(second, '⏹️');
+    await reacts(first, '⏳', '↩️', '⏩');
+    await d.use(room, 'ann', 'kill');
+    await reacts(first, '⏳', '↩️');
+  });
+
   test('/interrupt, /screen, /keys, /context, /status and /help', async (d) => {
     const { room, agent } = await d.agent('one');
     assert.match((await d.use(room, 'ann', 'interrupt')).replies[0]!, /not working/);
@@ -243,7 +267,7 @@ describe('what an agent does', { concurrency: 4 }, () => {
     await until(() => agent.status === 'working', 'the turn');
     await until(() => room.typed, 'typing');
     const later = d.say(room, 'ann', '<@bot> sleep 60000');
-    await reacts(later, '⏳', '↩️');
+    await reacts(later, '⏳', '↩️', '⏩');
     assert.match((await d.use(room, 'bob', 'interrupt')).replies.at(-1)!, /^Interrupted one\. It goes on with the message that waits\.$/);
     await reacts(later, '👀');
     assert.match((await d.use(room, 'bob', 'interrupt')).replies.at(-1)!, /^Interrupted one\.$/);

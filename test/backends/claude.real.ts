@@ -17,6 +17,7 @@ async function open(): Promise<Harness> {
     running: sleeps,
     say: {
       reply: (word) => `Reply with only the word ${word}.`,
+      also: (word) => `In addition, include the word ${word} in your final reply.`,
       work: (ms, word) => `Run exactly this with Bash, in the foreground (not in the background): sleep ${Math.round(ms / 1000)}   Then reply with the word ${word}.`,
       ask: () => 'Use AskUserQuestion to ask me one question: red or blue. Then say which one I picked.',
     },

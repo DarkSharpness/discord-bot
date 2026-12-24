@@ -22,7 +22,7 @@ async function open(): Promise<Harness> {
   const { command, remove } = standIn('agy');
   return {
     backend: new AgyBackend(new Tmux({ socket }), { command, args: [], hooksFile: null }),
-    say: { reply: (word) => `reply ${word}`, work: (ms, word) => `sleep ${ms} ${word}`, ask: () => 'ask' },
+    say: { reply: (word) => `reply ${word}`, also: (word) => `reply ${word}`, work: (ms, word) => `sleep ${ms} ${word}`, ask: () => 'ask' },
     crash: killCli,
     close: async () => {
       execFileSync('sh', ['-c', `tmux -L ${socket} kill-server 2>/dev/null || true`]);

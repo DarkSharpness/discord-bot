@@ -4,7 +4,7 @@
 // Neither side needs the other to be alive, so a relay restart loses nothing.
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import type { Answer, ContextReport, Cursor, Event, Lookup, RunRef, Session, When } from '../core/backend.ts';
+import type { Answer, ContextReport, Cursor, Event, Lookup, RunRef, Session, TurnId, When } from '../core/backend.ts';
 import { promptText } from '../core/envelope.ts';
 import { UserError } from '../core/errors.ts';
 import type { Input, InputId } from '../core/input.ts';
@@ -19,7 +19,7 @@ export type Json = Record<string, any>;
 export type Command = { id: string } & (
   | { type: 'submit'; text: string; asUser: boolean; steer: boolean }
   | { type: 'recall'; input: InputId }
-  | { type: 'interrupt' }
+  | { type: 'interrupt'; turn: TurnId; first?: InputId }
   | { type: 'answer'; request: string; answer: Answer }
   | { type: 'context' }
 );
@@ -43,7 +43,7 @@ export abstract class JournalSession implements Session {
   protected abstract translator(): (record: Json) => Event | undefined | Promise<Event | undefined>;
 
   /** The process is gone. It had taken this input, but not reported that it was read. */
-  protected abstract lookupInHistory(input: InputId, takenAt: number): Promise<Lookup>;
+  protected abstract lookupInHistory(input: InputId): Promise<Lookup>;
 
   protected contextReport(record: Json): ContextReport {
     return record.report as ContextReport;
@@ -59,8 +59,8 @@ export abstract class JournalSession implements Session {
     this.send({ type: 'submit', id: input.id, text: promptText(input), asUser: input.origin.type === 'person', steer: when === 'steer' });
   }
 
-  async interrupt(): Promise<void> {
-    this.send({ type: 'interrupt' });
+  async interrupt(turn: TurnId, first?: InputId): Promise<void> {
+    this.send({ type: 'interrupt', turn, ...(first && { first }) });
   }
 
   async answer(request: string, answer: Answer): Promise<boolean> {
@@ -94,14 +94,12 @@ export abstract class JournalSession implements Session {
   }
 
   async lookup(input: InputId): Promise<Lookup> {
-    const commands = await readAll(commandsFile(this.run.dir));
-    if (!commands.records.some((c) => c.type === 'submit' && c.id === input)) return { type: 'absent' };
+    if (!(await this.commands()).some((c) => c.type === 'submit' && c.id === input)) return { type: 'absent' };
     const { records } = await this.records();
     const receipt = records.find((e) => e.type === 'input-read' && e.input === input);
     if (receipt) return { type: 'read', turn: String(receipt.turn) };
     if (await keeperOf(this.run)) return { type: 'pending' };
-    const taken = records.find((e) => e.type === 'taken' && e.id === input);
-    return taken ? this.lookupInHistory(input, Number(taken.at)) : { type: 'absent' };
+    return records.some((e) => e.type === 'taken' && e.id === input) ? this.lookupInHistory(input) : { type: 'absent' };
   }
 
   async *events(after: Cursor | undefined, signal: AbortSignal): AsyncGenerator<{ cursor: Cursor; event: Event }> {
@@ -110,6 +108,11 @@ export abstract class JournalSession implements Session {
       const event = await translate(record);
       if (event) yield { cursor: String(end), event };
     }
+  }
+
+  /** Everything the relay has asked for so far. */
+  protected async commands(): Promise<Json[]> {
+    return (await readAll(commandsFile(this.run.dir))).records;
   }
 
   /** Everything reported so far. */

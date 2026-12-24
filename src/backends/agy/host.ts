@@ -72,8 +72,8 @@ class AgyHost implements HostedCli {
     this.report({ type: 'turn-end', turn: input, outcome, ...(this.message.id && { point: this.message.id }), ...(outcome === 'error' && { error: error ?? stopReason }) });
   }
 
-  async interrupt(): Promise<void> {
-    if (!this.prompt) return;
+  async interrupt(turn: string): Promise<void> {
+    if (turn !== this.prompt) return;
     this.rpc.notify('session/cancel', { sessionId: this.session });
     for (const [id, request] of [...this.requests]) {
       this.rpc.reply(request.id, replyFrom(request.method, request.params, undefined));

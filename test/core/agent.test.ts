@@ -94,6 +94,78 @@ test('an input held for the running step can be recalled until it is handed over
   assert.ok(!shown.some((d) => d.type === 'text' && d.text === 'B'));
 });
 
+test('what was only held when the process ended is sent again, in order', async ({ agent, machine, post, state, texts }) => {
+  await agent.start();
+  await post('sleep 60000 A');
+  await until(() => agent.status === 'working', 'the turn');
+  const ids = [await post('reply B'), await post('reply C')];
+  await until(() => ids.every((id) => state(id) === 'sending'), 'the hand-over');
+  machine.processes.get(agent.record.run!.id)!.kill(null);
+  await until(() => agent.status === 'stopped', 'the crash');
+  assert.deepEqual(ids.map(state), ['queued', 'queued']);
+  await agent.start();
+  await until(() => ids.every((id) => state(id) === 'done') && texts().length === 2, 'the answers');
+  assert.deepEqual(texts(), ['B', 'C']);
+});
+
+test('several inputs of unknown fate each wait for a person', async ({ agent, machine, post, state }) => {
+  await agent.start();
+  await post('sleep 60000 A');
+  await until(() => agent.status === 'working', 'the turn');
+  const ids = [await post('reply B'), await post('reply C')];
+  await until(() => ids.every((id) => state(id) === 'sending'), 'the hand-over');
+  machine.forgetful = true;
+  machine.processes.get(agent.record.run!.id)!.kill(null);
+  await until(() => agent.status === 'stopped', 'the crash');
+  assert.deepEqual(ids.map(state), ['unknown', 'unknown']);
+  await agent.resolve(ids[0]!, 'again');
+  await agent.start();
+  await until(() => agent.status === 'idle', 'the start');
+  assert.equal(state(ids[0]!), 'queued');
+  await agent.resolve(ids[1]!, 'drop');
+  await until(() => state(ids[0]!) === 'done', 'the first');
+});
+
+test('stopping after the turn keeps what is held for it', async ({ agent, post, state, texts }) => {
+  await agent.start();
+  await post('sleep 100 A');
+  await until(() => agent.status === 'working', 'the turn');
+  const held = await post('reply B');
+  await until(() => state(held) === 'sending', 'the hand-over');
+  await agent.stopAt('turn-end');
+  await until(() => agent.status === 'stopped', 'the end');
+  assert.equal(state(held), 'queued');
+  assert.deepEqual(texts(), ['A']);
+});
+
+test('an input is hurried only while it waits and a turn is running', async ({ agent, machine, post, state }) => {
+  await agent.start();
+  await until(() => agent.status === 'idle', 'the start');
+  assert.equal(agent.canHurry, false);
+  const first = await post('sleep 60000 A');
+  await until(() => agent.status === 'working', 'the turn');
+  assert.equal(await agent.hurry(first), false);
+  const process = machine.processes.get(agent.record.run!.id)!;
+  const [read, recalled, last] = [await post('sleep 60000 B'), await post('reply C'), await post('sleep 60000 D')];
+  await until(() => state(last) === 'sending', 'the hand-over');
+
+  // It is taken back just as it is hurried: the turn goes on.
+  process.recall(recalled);
+  await agent.hurry(recalled);
+  await until(() => state(recalled) === 'recalled', 'the recall');
+  assert.equal(state(first), 'read');
+
+  // The turn ends just as it is hurried: the next one, which has read it, goes on.
+  process.end('answered');
+  await agent.hurry(read);
+  await until(() => state(read) === 'read' && state(last) === 'sending', 'the next turn');
+  assert.equal(agent.status, 'working');
+  assert.equal(await agent.hurry(read), false);
+  assert.equal(await agent.hurry(last), true);
+  await until(() => state(last) === 'read', 'the last');
+  assert.deepEqual([first, read].map(state), ['done', 'interrupted']);
+});
+
 test('only a queued input can be recalled', async ({ agent, post, state }) => {
   const id = await post('reply A');
   assert.equal(await agent.recall(id), true);

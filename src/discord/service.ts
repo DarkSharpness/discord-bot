@@ -251,12 +251,13 @@ export class Service {
     await this.c.threads.in(m.channelId)?.agent.recall(m.id);
   }
 
-  /** ↩️ takes back a waiting message: one's own, or one from another agent. */
+  /** ↩️ takes back a waiting message, ⏩ puts it before the running turn: one's own, or one from another agent. */
   async onReaction({ message, emoji }: MessageReaction | PartialMessageReaction, user: string): Promise<void> {
     const thread = this.c.threads.in(message.channelId);
-    if (!thread || emoji.name?.replace(/\uFE0F/g, '') !== '↩' || !this.c.access.isAllowed(user, thread.record.guild)) return;
+    const name = emoji.name?.replace(/\uFE0F/g, '');
+    if (!thread || (name !== '↩' && name !== '⏩') || !this.c.access.isAllowed(user, thread.record.guild)) return;
     const input = thread.agent.record.inputs.find((i) => i.ref === message.id);
-    if (input && (input.origin.type !== 'person' || input.origin.user === user)) await thread.agent.recall(input.id);
+    if (input && (input.origin.type !== 'person' || input.origin.user === user)) await (name === '⏩' ? thread.agent.hurry(input.id) : thread.agent.recall(input.id));
   }
 
   async onInteraction(i: Interaction): Promise<void> {

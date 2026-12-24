@@ -18,7 +18,7 @@ async function open(): Promise<Harness> {
   const { command, remove } = standIn('codex');
   return {
     backend: new CodexBackend(tmux, { command, args: [] }),
-    say: { reply: (word) => `reply ${word}`, work: (ms, word) => `sleep ${ms} ${word}`, ask: () => 'ask' },
+    say: { reply: (word) => `reply ${word}`, also: (word) => `reply ${word}`, work: (ms, word) => `sleep ${ms} ${word}`, ask: () => 'ask' },
     crash: killCli,
     type: async (agent, text) => {
       // The stand-in's TUI reads lines; they wait in the terminal until it is up.

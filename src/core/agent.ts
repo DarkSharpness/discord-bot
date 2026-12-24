@@ -44,9 +44,11 @@ export class Agent {
   /** This relay process cannot follow the current run. The run itself may be fine. */
   private lost = false;
   private readonly closed = new AbortController();
-  private checking = false;
+  private pumping = false;
   /** Stored as `sending`, but not submitted yet. */
   private unsent: InputId | undefined;
+  /** Resolves when the input that is being sent was submitted. */
+  private sending: Promise<void> = Promise.resolve();
   private showing = false;
   private stallTimer: NodeJS.Timeout | undefined;
 
@@ -73,8 +75,7 @@ export class Agent {
     }
     this.follow(session, run);
     // The relay may have stopped between storing "sending" and handing the input over.
-    const input = this.sending();
-    if (input) await this.lookUp(session, input);
+    await this.lookUpAll(session);
   }
 
   /** Stop following. The agent's process keeps running. */
@@ -163,8 +164,28 @@ export class Agent {
 
   /** End the running turn and nothing else; the queue goes on with its next input. */
   async interrupt(): Promise<void> {
-    if (!this.session || !this.record.run?.turn) throw new UserError(`${this.record.name} is not working on anything.`);
-    await this.session.interrupt();
+    const turn = this.record.run?.turn;
+    if (!this.session || !turn) throw new UserError(`${this.record.name} is not working on anything.`);
+    await this.session.interrupt(turn);
+  }
+
+  /** Whether a waiting input could be put before the running turn. */
+  get canHurry(): boolean {
+    const { run, inputs } = this.record;
+    return !!this.session && !!run?.turn && !inputs.some((i) => i.state.type === 'unknown');
+  }
+
+  /** End the running turn and go on with this input, before all others that wait. False if it does not wait any more. */
+  async hurry(id: InputId): Promise<boolean> {
+    if (this.unsent === id) await this.sending;
+    const { inputs, run } = this.record;
+    const input = inputs.find((i) => i.id === id);
+    if (!input || !isWaiting(input) || !this.canHurry) return false;
+    inputs.splice(inputs.indexOf(input), 1);
+    inputs.splice(inputs.findIndex(isWaiting) >= 0 ? inputs.findIndex(isWaiting) : inputs.length, 0, input);
+    await this.session!.interrupt(run!.turn!, input.state.type === 'sending' ? id : undefined);
+    await this.changed();
+    return true;
   }
 
   /** False if the request was already answered or has gone. */
@@ -180,6 +201,9 @@ export class Agent {
 
   async stopAt(when: 'turn-end' | 'idle'): Promise<void> {
     this.record.stopAt = when;
+    // What the CLI's side holds would begin a turn of its own. It stays in the queue instead.
+    await this.sending;
+    if (when === 'turn-end') for (const { id, state } of this.record.inputs) if (state.type === 'sending' && state.held) void this.session?.recall?.(id);
     await this.changed();
     this.stopIfDue();
   }
@@ -278,33 +302,42 @@ export class Agent {
     return true;
   }
 
-  private sending(): Input | undefined {
-    return this.record.inputs.find((i) => i.state.type === 'sending');
-  }
-
   private setState(input: Input, state: InputState): void {
     input.state = state;
     this.display(shownInput(input));
   }
 
-  /** Send the next input if it may go now. */
+  /** Send everything that may go now, one after the other. */
   private async pump(): Promise<void> {
-    const { record, session } = this;
-    const { run } = record;
-    if (this.checking || !session || run?.phase !== 'ready' || record.stopAt === 'turn-end') return;
-    const next = () => nextInput(record.inputs, { busy: !!run.turn, steer: this.backend.caps.steer && !record.owner });
-    const input = next();
-    if (!input) return;
+    if (this.pumping) return;
+    this.pumping = true;
+    try {
+      for (let input = this.next(); input; input = this.next()) await (this.sending = this.send(input));
+    } finally {
+      this.pumping = false;
+    }
+  }
 
-    this.checking = true;
-    const allowed = await this.o.mayStillPost(input).catch(() => false).finally(() => (this.checking = false));
-    if (record.run !== run || next() !== input) return this.pump();
+  private next(): Input | undefined {
+    const { inputs, run, owner, stopAt } = this.record;
+    if (!this.session || run?.phase !== 'ready' || stopAt === 'turn-end') return undefined;
+    // Each message of an owner gets an answer of its own.
+    return nextInput(inputs, { busy: !!run.turn, steer: this.backend.caps.steer && !owner });
+  }
+
+  private async send(input: Input): Promise<void> {
+    const { record } = this;
+    const run = record.run!;
+    const allowed = await this.o.mayStillPost(input).catch(() => false);
+    const { session } = this;
+    if (!session || record.run !== run || this.next() !== input) return;
     if (!allowed) {
       this.setState(input, { type: 'failed', reason: 'its sender may no longer post here' });
       return void (await this.changed());
     }
 
-    const when = run.turn ? 'steer' : 'new-turn';
+    // Behind others that are held, it waits with them, also if their turn has just ended.
+    const when = run.turn || record.inputs.some((i) => i.state.type === 'sending') ? 'steer' : 'new-turn';
     const sending: InputState = { type: 'sending', since: Date.now(), ...(when === 'steer' && session.recall && { held: true as const }) };
     this.setState(input, sending);
     this.unsent = input.id;
@@ -320,7 +353,11 @@ export class Agent {
     }
   }
 
-  /** Settle an input that was being sent when the relay or the CLI stopped. */
+  /** Settle what was being sent when the relay or the CLI stopped. */
+  private async lookUpAll(session: Session | undefined): Promise<void> {
+    for (const input of this.record.inputs.filter((i) => i.state.type === 'sending')) await this.lookUp(session, input);
+  }
+
   private async lookUp(session: Session | undefined, input: Input): Promise<void> {
     const { state } = input;
     const found = (await session?.lookup(input.id).catch(() => undefined)) ?? { type: 'unknown' as const };
@@ -379,7 +416,7 @@ export class Agent {
         if (input?.state.type === 'sending' && input.state.held) this.setState(input, { type: 'sending', since: input.state.since });
         return;
       case 'input-recalled':
-        if (input?.state.type === 'sending' || input?.state.type === 'queued') this.setState(input, { type: 'recalled' });
+        if (input?.state.type === 'sending' || input?.state.type === 'queued') this.setState(input, { type: record.stopAt === 'turn-end' ? 'queued' : 'recalled' });
         return;
       case 'input-read':
         if (input && ['queued', 'sending', 'unknown'].includes(input.state.type)) this.setState(input, { type: 'read', turn: event.turn });
@@ -449,9 +486,8 @@ export class Agent {
     const { record } = this;
     this.session = undefined;
     this.lost = false;
-    const input = this.sending();
     // Before anything is stored: after a crash here the whole step is repeated.
-    if (input) await this.lookUp(session, input);
+    await this.lookUpAll(session);
     this.settleRead({ type: 'interrupted' });
     this.answerOwner('interrupted');
     for (const { id } of record.requests) this.display({ type: 'request-closed', id, by: 'gone' });
@@ -502,7 +538,7 @@ export class Agent {
   private watchForStall(): void {
     clearTimeout(this.stallTimer);
     const { run } = this.record;
-    const input = this.sending();
+    const input = this.record.inputs.find((i) => i.state.type === 'sending');
     if (!run || this.closed.signal.aborted) return;
     let since: number | undefined;
     if (run.phase === 'starting' && !run.slowNoticed) since = run.startedAt;

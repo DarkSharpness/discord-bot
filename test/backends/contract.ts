@@ -15,6 +15,8 @@ export interface Harness {
   /** Words that make this CLI do something. */
   say: {
     reply(word: string): string;
+    /** Say `word`, too, next to other things. */
+    also(word: string): string;
     /** Run a tool for `ms`, then say `word`. */
     work(ms: number, word: string): string;
     /** Ask one question: red or blue. Then name the choice. */
@@ -130,6 +132,44 @@ export function contract(name: string, open: () => Promise<Harness>, { patience 
       await reaches(r, third, 'done');
       assert.equal(await r.agent.recall(third), false);
       if (r.state(second) === 'recalled') assert.equal(said(r, 'PAPA'), 0);
+    });
+
+    test('several messages sent during one step are read in order, those that were held all at its end', async (h, r) => {
+      if (!h.backend.caps.steer) return;
+      await r.agent.start();
+      const first = await post(r, h.say.work(workMs, 'ROMEO'));
+      await works(r);
+      const words = ['SIERRA', 'TANGO', 'UNIFORM'];
+      const ids: string[] = [];
+      for (const word of words) ids.push(await post(r, h.say.also(word)));
+      await until(() => r.state(ids[0]!) !== 'queued', 'the hand-over', patience);
+      const { state } = r.agent.record.inputs.find((i) => i.id === ids[0])!;
+      const held = state.type === 'sending' && !!state.held;
+      for (const id of [first, ...ids]) await reaches(r, id, 'done');
+      const read = () => r.shown.flatMap((d) => (d.type === 'input' && d.state.type === 'read' ? [[d.id, d.state.turn]] : []));
+      await until(() => read().length === 4, 'the receipts', patience);
+      assert.deepEqual(read().map(([id]) => id), [first, ...ids]);
+      if (held) assert.equal(new Set(read().map(([, turn]) => turn)).size, 1);
+      await until(() => words.every((word) => said(r, word)), 'the answers', patience);
+    });
+
+    test('messages that wait when a turn is interrupted are all handled, the hurried one first', async (h, r) => {
+      await r.agent.start();
+      const first = await post(r, h.say.work(patience - 2000, 'NEVER'));
+      await works(r);
+      const words = ['VICTOR', 'WHISKEY', 'XRAY'];
+      const ids: string[] = [];
+      for (const word of words) ids.push(await post(r, h.say.also(word)));
+      const waits = () => r.agent.record.inputs.slice(-3).every((i) => (i.state.type === 'sending' && i.state.held) || i.state.type === 'queued');
+      if (!waits()) return; // this CLI reads them at once
+      if (h.backend.caps.steer) await until(() => ids.every((id) => r.state(id) === 'sending'), 'the hand-over', patience);
+      assert.equal(await r.agent.hurry(ids[1]!), true);
+      await reaches(r, first, 'interrupted');
+      for (const id of ids) await reaches(r, id, 'done');
+      assert.equal(await r.agent.hurry(ids[0]!), false);
+      const read = r.shown.flatMap((d) => (d.type === 'input' && d.state.type === 'read' && d.id !== first ? [d.id] : []));
+      assert.deepEqual(read, [ids[1], ids[0], ids[2]]);
+      await until(() => words.every((word) => said(r, word)), 'the answers', patience);
     });
 
     test('an interrupt ends the turn and its command; the queue goes on', async (h, r) => {
