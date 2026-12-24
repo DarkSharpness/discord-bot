@@ -12,11 +12,11 @@ import { lockHolder } from '../../src/host/lock.ts';
 export const person = { type: 'person', user: 'u1' } as const;
 
 /** Wait until `condition` holds; the test fails if it takes longer than `ms`. */
-export async function until<T>(condition: () => T | undefined | false | null, what: string, ms = 5000): Promise<T> {
+export async function until<T>(condition: () => T | undefined | false | null, what: string | (() => string), ms = 5000): Promise<T> {
   for (const deadline = Date.now() + ms; ; await new Promise((r) => setTimeout(r, 5))) {
     const value = condition();
     if (value) return value;
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${typeof what === 'string' ? what : what()}`);
   }
 }
 

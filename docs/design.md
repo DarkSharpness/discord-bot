@@ -434,7 +434,7 @@ registration and the watching of `config.json`, and passes on
 
 Turning the setting off again leaves the threads opened meanwhile where they are. `/peers` and `/file` used outside
 a thread are still answered by the old code. Both kinds share `state.json` for personal defaults and `/peers`,
-and names are unique across both. The new code keeps one directory per agent, `agents/<id>/`:
+and names are unique across both. The new code keeps one directory per agent, `fleet/<id>/`:
 
 | File | Written by |
 |---|---|

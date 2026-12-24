@@ -112,4 +112,4 @@ export class Desk {
   }
 }
 
-export const shows = (room: FakeThread, what: RegExp) => until(() => room.find(what), `${what} in: ${room.text}`);
+export const shows = (room: FakeThread, what: RegExp) => until(() => room.find(what), () => `${what} in: ${room.text}`);

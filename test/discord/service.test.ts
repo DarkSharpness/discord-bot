@@ -22,7 +22,7 @@ function test(title: string, body: (d: Desk, dir: string) => Promise<void>): voi
   });
 }
 
-const reacts = (m: FakeMessage, ...emojis: string[]) => until(() => [...m.emojis].join() === emojis.join(), `${emojis} but it is ${[...m.emojis]}`);
+const reacts = (m: FakeMessage, ...emojis: string[]) => until(() => [...m.emojis].join() === emojis.join(), () => `${emojis} but it is ${[...m.emojis]}`);
 const tool = (d: Desk, by: Agent, name: string, args: Record<string, unknown> = {}, id = name) => {
   const { host } = d.service as unknown as { host: Parameters<(typeof TOOL_SETS)['relay'][number]['run']>[0]['host'] };
   return Object.values(TOOL_SETS).flat().find((t) => t.name === name)!.run({ id, by, host }, args);
@@ -276,11 +276,11 @@ describe('managing agents', { concurrency: 4 }, () => {
     assert.equal(d.service.threads.all[0]!.record.avatar!.url, 'https://example.com/a.png');
     assert.match((await d.use(room, 'ann', 'avatar', { url: 'http://x' })).replies[0]!, /must start with/);
     await d.use(room, 'ann', 'close');
-    assert.deepEqual([room.archived, d.service.threads.all.length, existsSync(join(dir, 'data/agents', agent.record.id))], [true, 0, false]);
+    assert.deepEqual([room.archived, d.service.threads.all.length, existsSync(join(dir, 'data/fleet', agent.record.id))], [true, 0, false]);
     assert.match((await d.use(room, 'ann', 'kill')).replies[0]!, /no agent in this channel/);
     // Whatever was still being shown must not bring the directory back.
     await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.equal(existsSync(join(dir, 'data/agents', agent.record.id)), false);
+    assert.equal(existsSync(join(dir, 'data/fleet', agent.record.id)), false);
   });
 
   test('/fork and Fork from here continue a copy; /ask answers from one', async (d) => {
@@ -337,7 +337,7 @@ describe('agents among each other', { concurrency: 4 }, () => {
     await shows(b.room, /\*\*📨 a\*\*\nreply DONE/);
     await shows(b.room, /DONE$/);
     await shows(a.room, /📤 to \*\*b\*\*\nreply DONE/);
-    const directory = JSON.parse(await readFile(join(d.config.dataDir, 'agents', a.agent.record.id, 'directory.json'), 'utf8'));
+    const directory = JSON.parse(await readFile(join(d.config.dataDir, 'fleet', a.agent.record.id, 'directory.json'), 'utf8'));
     assert.deepEqual(directory.agents.map((x: { name: string }) => x.name), ['a', 'b']); // but not h
   });
 

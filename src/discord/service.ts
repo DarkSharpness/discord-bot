@@ -62,7 +62,8 @@ export class Service {
     this.o = options;
     const { client, config, settings, backends, tmux, neighbours, log } = options;
     const fleet = new Fleet({
-      dir: join(config.dataDir, 'agents'),
+      // Not `agents`, where the old code keeps its files under the same ids.
+      dir: join(config.dataDir, 'fleet'),
       backends, lockHolder, log,
       launchContext: (record, run) => this.launchContext(record, run),
       mayStillPost: (agent, input) => this.mayStillPost(agent, input),

@@ -9,7 +9,7 @@ export interface Chat {
   /** Make these the relay's only reactions on a message. */
   react(message: string, emojis: string[]): Promise<void>;
   typing(): Promise<void>;
-  /** The messages after this one. */
+  /** What the relay posted after this message. */
   after(message: string): Promise<{ id: string; content: string }[]>;
 }
 
@@ -61,6 +61,6 @@ export class DiscordChat implements Chat {
 
   async after(id: string): Promise<{ id: string; content: string }[]> {
     const found = await (await this.thread()).messages.fetch({ after: id, limit: 100 });
-    return [...found.values()].map(({ id, content }) => ({ id, content }));
+    return [...found.values()].filter((m) => m.author.bot).map(({ id, content }) => ({ id, content }));
   }
 }

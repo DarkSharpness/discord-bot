@@ -1,7 +1,7 @@
 // The way from the old relay code to the new one and back, on made-up records.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { it } from 'node:test';
 import { FakeBackend, FakeMachine } from '../../src/backends/fake/fake.ts';
@@ -72,6 +72,10 @@ it('/move takes an agent over and gives it back; /new follows the setting', asyn
     return asked.replies.at(-1)!;
   };
   const { threads } = relay['rewritten'];
+  // What the old code keeps about the agent must survive both ways.
+  const files = relay.rooms.get(room.id)!.session.stateDir;
+  mkdirSync(files, { recursive: true });
+  writeFileSync(join(files, 'events.jsonl'), '');
   try {
     assert.match(await use('ann', 'move'), /limited to the relay owner/);
     assert.match(await use('owner', 'move'), /would move to the rewritten relay/);
@@ -93,7 +97,7 @@ it('/move takes an agent over and gives it back; /new follows the setting', asyn
     const back = relay['store'].data.rooms[room.id]!;
     assert.deepEqual([back.agent.id, back.agent.sessionId, back.agent.mode, back.createdBy, back.checkpoints!.some((p) => p.uuid === 'U')], [record.agent.id, 'S', 'auto', 'ann', true]);
     assert.deepEqual(back.agent.inbox.map((m) => [m.origin, m.userId, m.noticeId, m.text]), [['human', 'ann', '32', 'later\n\nAttached files:\n- /f']]);
-    assert.deepEqual([threads.all.length, relay.rooms.size, existsSync(join(config.dataDir, 'agents', record.agent.id))], [0, 1, false]);
+    assert.deepEqual([threads.all.length, relay.rooms.size, existsSync(join(config.dataDir, 'fleet', record.agent.id)), existsSync(join(files, 'events.jsonl'))], [0, 1, false, true]);
 
     const asks = (command: string, where: FakeChannel | FakeThread = room.parent) => relay['isForRewritten'](interaction(where, 'ann', { command }).interaction);
     assert.equal(asks('new'), false);
