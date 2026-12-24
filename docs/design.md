@@ -442,8 +442,11 @@ and names are unique across both. The new code keeps one directory per agent, `f
 | `thread.json` | `discord/`: thread, manager, avatar, recent messages, fork points |
 | `directory.json` | `discord/`: whom native messages may reach |
 | `lock`, `runs/<id>/` | `host/` and the backend |
-| `steps/`, `attachments/` | `discord/` |
+| `steps/` | `discord/` |
 | `old.json` | the record before a move |
+
+Received attachments go to `inbox/<thread id>/`, where the old code keeps them too. Conversations mention their
+paths, so they stay when an agent moves or its thread is closed.
 
 **Step 7 deletes** `src/agents/`, `src/mcp/`, `src/agent-session.ts`, `src/subagents.ts`, `src/instructions.ts`,
 `src/jsonl.ts`, `src/tmux.ts`, `src/hooks/{hook,inject}.ts`, `src/discord/{room,panels,move}.ts`, most of
@@ -464,8 +467,8 @@ directory, model, permission profile, optional MCP servers and waiting messages 
 - A message the old code may have typed already arrives as `Unknown`, so a person decides.
 - The old record is kept, so an agent can go back the same way until the old code is deleted.
 - An agent whose mode is neither `plan` nor `trusted` moves only after one of them was chosen.
-- The owner does it with `/move` in the agent's thread, which first says what would happen. The command exists only
-  while `rewrite` is on.
+- The owner does it with `/move` in the agent's thread, which first says what would happen. The command exists
+  while `rewrite` is on or a moved agent is left; with the setting off, agents can only go back.
 
 **Kept after a review:** Markdown and image rendering, file upload, posting, configuration,
 permission profiles, and the guards on native cross-agent messages.

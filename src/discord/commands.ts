@@ -11,9 +11,9 @@ const MOVE = new SlashCommandBuilder()
   .addBooleanOption((o) => o.setName('confirm').setDescription('Do it (without this, only say what would happen)'))
   .addStringOption((o) => o.setName('mode').setDescription('Permission profile, if the agent has none').addChoices(...profiles.map(value => ({ name: value, value }))));
 
-export function commandDefinitions(kinds: string[], { rewrite = false } = {}) {
+export function commandDefinitions(kinds: string[], { move = false } = {}) {
   return [
-    ...(rewrite ? [MOVE] : []),
+    ...(move ? [MOVE] : []),
     new SlashCommandBuilder()
       .setName('new')
       .setDescription('Start an agent in a new thread')

@@ -25,7 +25,7 @@ import type { Context } from './commands/context.ts';
 import { forkHere } from './commands/create.ts';
 import { COMMANDS, component } from './commands/index.ts';
 import { listAgents } from './commands/look.ts';
-import { convert, revert, saveOld } from './move.ts';
+import { convert, revert, saveOld, wasMoved } from './move.ts';
 import { Folders } from './folders.ts';
 import { forAgent, stripBotMention } from './routing.ts';
 import type { ServerSettings } from './settings.ts';
@@ -92,6 +92,11 @@ export class Service {
     await saveOld(this.c.fleet.dirOf(agent.id), old);
     const moved = await this.c.threads.adopt(agent, thread);
     await moved.agent.start().catch((error: Error) => moved.notice(`⚠️ **${agent.name}** did not start: ${error.message}\nUse /restart to try again.`));
+  }
+
+  /** Whether an agent of the old code lives here now, and may have to go back. */
+  get hasMoved(): boolean {
+    return this.c.fleet.all.some((agent) => wasMoved(this.c.fleet.dirOf(agent.record.id)));
   }
 
   /** Give an agent back to the old code, which gets the returned record. `store` keeps it before it is forgotten here. */
@@ -209,8 +214,9 @@ export class Service {
     });
   }
 
-  private async download(m: Message, { agent }: AgentThread): Promise<{ files: string[]; missing: string[] }> {
-    const dir = join(this.c.fleet.dirOf(agent.record.id), 'attachments');
+  /** Kept where the old code keeps its attachments: conversations mention the paths, so they outlive a move and /close. */
+  private async download(m: Message, { id }: AgentThread): Promise<{ files: string[]; missing: string[] }> {
+    const dir = join(this.o.config.dataDir, 'inbox', id);
     const [files, missing]: [string[], string[]] = [[], []];
     for (const { name, size, url } of m.attachments.values()) {
       const response = size <= MAX_ATTACHMENT_BYTES ? await fetch(url).catch(() => undefined) : undefined;

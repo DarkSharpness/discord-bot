@@ -252,7 +252,7 @@ export class Relay {
   private async registerCommands(guild: Guild): Promise<void> {
     if (!this.servesGuild(guild.id)) return;
     try {
-      await guild.commands.set(commandDefinitions(Object.keys(adapters), this.config));
+      await guild.commands.set(commandDefinitions(Object.keys(adapters), { move: this.config.rewrite || this.rewritten.hasMoved }));
     } catch (error) {
       this.ctx.log(`Could not register commands in ${guild.name}: ${(error as Error).message}`);
     }
@@ -621,6 +621,7 @@ export class Relay {
       return void (await i.editReply(`Moved ${room.name} back.`));
     }
     const room = this.roomFor(i);
+    if (!this.config.rewrite) throw new UserError('The setting `rewrite` is off, so agents only move back.');
     const profile = (i.options.getString('mode') ?? undefined) as Profile | undefined;
     const why = obstacle(room, room.subagents.filter((s) => s.status === 'running').length);
     if (why) throw new UserError(why);

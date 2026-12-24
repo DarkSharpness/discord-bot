@@ -1,7 +1,7 @@
 // Moves an agent of the old relay code to the backends/ layer, and back. The
 // conversation belongs to the CLI: the old process ends, and the new one resumes
 // the same session. This file goes away together with the old code.
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Profile } from '../core/backend.ts';
@@ -19,6 +19,8 @@ export const saveOld = async (dir: string, old: RoomRecord): Promise<void> => {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await writeFile(join(dir, OLD), JSON.stringify(old, null, 1), { mode: 0o600 });
 };
+
+export const wasMoved = (dir: string): boolean => existsSync(join(dir, OLD));
 
 /** What keeps an agent from being moved now. */
 export function obstacle(room: { record: RoomRecord; state: string }, runningSubagents: number): string | undefined {

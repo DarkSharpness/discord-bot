@@ -1,9 +1,10 @@
 // The way from the old relay code to the new one and back, on made-up records.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { it } from 'node:test';
+import type { Attachment, Guild } from 'discord.js';
 import { FakeBackend, FakeMachine } from '../../src/backends/fake/fake.ts';
 import { loadDefaults, type Config } from '../../src/config.ts';
 import { Relay } from '../../src/discord/bot.ts';
@@ -78,6 +79,8 @@ it('/move takes an agent over and gives it back; /new follows the setting', asyn
   writeFileSync(join(files, 'events.jsonl'), '');
   try {
     assert.match(await use('ann', 'move'), /limited to the relay owner/);
+    assert.match(await use('owner', 'move'), /`rewrite` is off/);
+    config.rewrite = true;
     assert.match(await use('owner', 'move'), /would move to the rewritten relay/);
     assert.equal(threads.all.length, 0);
 
@@ -92,11 +95,19 @@ it('/move takes an agent over and gives it back; /new follows the setting', asyn
     await agent.post({ id: '31', ref: '31', origin: { type: 'person', user: 'ann' }, text: 'x', files: [] });
     await until(() => agent.record.inputs.every((i) => i.state.type === 'done'), 'the end of the work');
     await agent.stop();
-    await agent.post({ id: '32', ref: '32', origin: { type: 'person', user: 'ann' }, text: 'later', files: ['/f'] });
+    config.rewrite = false;
+    const definitions: { name: string }[][] = [];
+    await relay['registerCommands'](Object.assign(room.guild, { commands: { set: async (d: { name: string }[]) => definitions.push(d) } }) as unknown as Guild);
+    assert.ok(definitions[0]!.some((d) => d.name === 'move'), 'the way back stays open');
+    const message = room.from('ann', 'later');
+    message.attachments.set('1', { name: 'notes.txt', size: 5, url: 'data:text/plain,hello' } as Attachment);
+    await relay['rewritten'].onMessage(message);
+    const attachment = agent.record.inputs.at(-1)!.files[0]!;
     assert.match(await use('owner', 'move', { confirm: true }), /Moved veteran back/);
     const back = relay['store'].data.rooms[room.id]!;
     assert.deepEqual([back.agent.id, back.agent.sessionId, back.agent.mode, back.createdBy, back.checkpoints!.some((p) => p.uuid === 'U')], [record.agent.id, 'S', 'auto', 'ann', true]);
-    assert.deepEqual(back.agent.inbox.map((m) => [m.origin, m.userId, m.noticeId, m.text]), [['human', 'ann', '32', 'later\n\nAttached files:\n- /f']]);
+    assert.deepEqual(back.agent.inbox.map((m) => [m.origin, m.userId, m.noticeId, m.text]), [['human', 'ann', message.id, `later\n\nAttached files:\n- ${attachment}`]]);
+    assert.equal(readFileSync(attachment, 'utf8'), 'hello');
     assert.deepEqual([threads.all.length, relay.rooms.size, existsSync(join(config.dataDir, 'fleet', record.agent.id)), existsSync(join(files, 'events.jsonl'))], [0, 1, false, true]);
 
     const asks = (command: string, where: FakeChannel | FakeThread = room.parent) => relay['isForRewritten'](interaction(where, 'ann', { command }).interaction);
