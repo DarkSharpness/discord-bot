@@ -1,0 +1,72 @@
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { FakeBackend, FakeMachine } from '../../src/backends/fake/fake.ts';
+import type { Agent } from '../../src/core/agent.ts';
+import type { Backend } from '../../src/core/backend.ts';
+import { Fleet } from '../../src/core/fleet.ts';
+import { newRecord, type AgentRecord, type Display } from '../../src/core/record.ts';
+import { lockHolder } from '../../src/host/lock.ts';
+import { ToolCalls } from '../../src/tools/calls.ts';
+import { TOOLS } from '../../src/tools/index.ts';
+import { agentInstructions, SUBAGENT_INSTRUCTIONS } from '../../src/tools/instructions.ts';
+import { notify, Supervisor } from '../../src/tools/notices.ts';
+import type { Limits, ToolHost } from '../../src/tools/tool.ts';
+
+/** The tools with a fleet of fake agents that all see each other. */
+export class World {
+  readonly machine = new FakeMachine();
+  readonly limits: Limits = { messages: 100, windowMs: 60_000, subagents: 4, subagentMs: 60_000 };
+  readonly shown = new Map<string, Display[]>();
+  readonly fleet: Fleet;
+  readonly host: ToolHost;
+  readonly supervisor: Supervisor;
+  readonly calls: ToolCalls;
+  readonly log: string[] = [];
+
+  constructor(dir: string, backends: Record<string, Backend> = {}, serverCommand?: (runDir: string) => string[]) {
+    const log = (message: string) => void this.log.push(message);
+    this.fleet = new Fleet({
+      dir: join(dir, 'agents'),
+      backends: new Map(Object.entries({ fake: new FakeBackend(this.machine), ...backends })),
+      launchContext: (record, run) => {
+        this.calls.follow(this.fleet.get(record.id)!, run.dir);
+        const [command, ...args] = serverCommand?.(run.dir) ?? [];
+        return { instructions: record.owner ? SUBAGENT_INSTRUCTIONS : agentInstructions(record.name), directory: join(dir, 'directory.json'), mcp: command && !record.owner ? [{ name: 'relay', command, args, env: {}, autoApprove: true }] : [] };
+      },
+      mayStillPost: async () => true,
+      show: async (agent, item) => {
+        await notify(this.fleet, agent, item);
+        this.shown.set(agent.record.id, [...(this.shown.get(agent.record.id) ?? []), structuredClone(item)]);
+      },
+      showRetryMs: 20,
+      lockHolder,
+      log,
+    });
+    this.host = {
+      fleet: this.fleet,
+      limits: () => this.limits,
+      reachable: async (from) => this.fleet.all.filter((a) => a !== from && !a.record.owner).map((agent) => ({ agent, name: agent.record.name })),
+      createPeer: (by, { id, name, backend, dir: cwd, model }) => this.fleet.create(newRecord({ id, name, backend, cwd, model, profile: by.record.profile, parent: by.record.id })),
+      directory: async (_, path) => path,
+    };
+    this.calls = new ToolCalls(this.host, TOOLS, log);
+    this.supervisor = new Supervisor(this.fleet, () => this.limits, log);
+  }
+
+  async agent(name: string, record: Partial<AgentRecord> = {}): Promise<Agent> {
+    const agent = await this.fleet.create(newRecord({ id: randomUUID(), name, backend: 'fake', cwd: '/', profile: 'trusted', ...record }));
+    await agent.start();
+    return agent;
+  }
+
+  /** Carry out one tool call, as the relay does. */
+  call(by: Agent, tool: string, args: Record<string, unknown> = {}, id: string = randomUUID()): Promise<string> {
+    return TOOLS.find((t) => t.name === tool)!.run({ id, by, host: this.host }, args);
+  }
+
+  close(): void {
+    this.supervisor.stop();
+    this.calls.stop();
+    this.fleet.detach();
+  }
+}

@@ -127,7 +127,7 @@ describe('Agy: its own features', { concurrency: 3 }, () => {
       await h.tmux.sendKeys('person', ['Enter']);
     };
     await shows(/ALPHA[\s\S]*Hydrogen/i);
-    assert.throws(() => void r.agent.start(), /open in a terminal/);
+    await assert.rejects(r.agent.start(), /open in a terminal/);
     await type('Remember the word CHARLIE as well. Reply only: noted');
     await shows(/^\W*noted/im);
     await type('/exit');

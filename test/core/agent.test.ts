@@ -184,9 +184,9 @@ test('an untested CLI version is mentioned once per version', async ({ agent, ma
   await until(() => mentioned() === 2, 'the second notice');
 });
 
-test('nobody answers for an unattended agent: its questions are declined', async ({ agent, post, state, shown }) => {
+test('nobody answers for a subagent: its questions are declined', async ({ agent, post, state, shown }) => {
   await agent.start();
   const id = await post('ask');
   await until(() => state(id) === 'done', 'the input');
   assert.ok(!shown.some((d) => d.type === 'request'));
-}, { record: { unattended: true } });
+}, { record: { owner: 'parent' } });

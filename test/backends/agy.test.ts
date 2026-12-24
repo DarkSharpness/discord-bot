@@ -141,7 +141,7 @@ describe('Agy: its own features', { concurrency: 4 }, () => {
     const command = await h.backend.terminalCommand!({ run, name, cwd, profile, instructions: '', mcp: [], directory: '' }, session!);
     const terminal = spawn('sh', ['-c', command], { stdio: ['pipe', 'pipe', 'inherit'] });
     await until(() => lockHolder(run.lock), 'the terminal');
-    assert.throws(() => void r.agent.start(), /open in a terminal/);
+    await assert.rejects(r.agent.start(), /open in a terminal/);
     assert.match(await text(spawn('sh', ['-c', command], { stdio: ['ignore', 'pipe', 'inherit'] }).stdout), /open elsewhere/);
     terminal.stdin.end('typed there\nquit\n');
     await until(() => !lockHolder(run.lock), 'the terminal to close');

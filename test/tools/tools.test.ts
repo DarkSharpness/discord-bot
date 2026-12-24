@@ -1,0 +1,244 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { describe, it } from 'node:test';
+import type { Agent } from '../../src/core/agent.ts';
+import type { Input } from '../../src/core/input.ts';
+import { append, read } from '../../src/host/journal.ts';
+import { callsFile, repliesFile } from '../../src/tools/calls.ts';
+import { acceptsAgainAt } from '../../src/tools/send-message.ts';
+import { person, temporary, until } from '../support/agent.ts';
+import { World } from '../support/fleet.ts';
+
+function test(title: string, body: (w: World, dir: string) => Promise<void>): void {
+  it(title, async () => {
+    await using tmp = await temporary();
+    const world = new World(tmp.dir);
+    try {
+      await body(world, tmp.dir);
+    } finally {
+      world.close();
+    }
+  });
+}
+
+const inputs = (agent: Agent, type: string) => agent.record.inputs.filter((i) => i.origin.type === type);
+const got = (agent: Agent, type: string, n = 1) => until(() => inputs(agent, type).length >= n && inputs(agent, type), `${n} ${type} input`);
+
+describe('send_message', { concurrency: 4 }, () => {
+  test('is stored for the other agent, once per call', async (w) => {
+    const [a, b] = [await w.agent('a'), await w.agent('b')];
+    assert.match(await w.call(a, 'send_message', { to: '@B', message: 'hi' }, 'call'), /^Stored for b/);
+    await w.call(a, 'send_message', { to: b.record.id, message: 'hi' }, 'call');
+    assert.deepEqual(b.record.inputs.map((i) => [i.id, i.origin, i.text]), [['call', { type: 'agent', id: a.record.id, name: 'a' }, 'hi']]);
+    await assert.rejects(w.call(a, 'send_message', { to: 'a', message: 'me' }), /no agent "a"/);
+  });
+
+  test('waits for a stopped agent', async (w) => {
+    const [a, b] = [await w.agent('a'), await w.agent('b')];
+    await b.stop();
+    assert.match(await w.call(a, 'send_message', { to: 'b', message: 'reply X' }), /stopped/);
+    assert.equal(b.status, 'stopped');
+    await b.start();
+    await until(() => b.record.said === 'X', 'the answer');
+  });
+
+  test('is refused at the limit until a person writes', async (w) => {
+    const [a, b] = [await w.agent('a'), await w.agent('b')];
+    Object.assign(w.limits, { messages: 2, windowMs: 0 });
+    for (const n of [1, 2]) await w.call(a, 'send_message', { to: 'b', message: `${n}` }, `call-${n}`);
+    await assert.rejects(w.call(a, 'send_message', { to: 'b', message: '3' }), /accepts no more.*once a person/);
+    await w.call(a, 'send_message', { to: 'b', message: '2' }, 'call-2'); // the same call again is no new message
+    await b.post({ id: 'p', origin: person, text: 'go on', files: [] });
+    await w.call(a, 'send_message', { to: 'b', message: '3' });
+    assert.equal(inputs(b, 'agent').length, 3);
+  });
+
+  it('the limit is a sliding window', () => {
+    const at = (n: number): Input => ({ id: `${n}`, origin: { type: 'agent', id: 'a', name: 'a' }, text: '', files: [], at: n, state: { type: 'done' } });
+    const limits = { messages: 2, windowMs: 100 };
+    assert.equal(acceptsAgainAt([at(0), at(50)], 60, limits), 100);
+    assert.equal(acceptsAgainAt([at(0), at(50)], 100, limits), undefined);
+    assert.equal(acceptsAgainAt([at(0), at(50), at(60)], 70, limits), 150);
+  });
+
+  test('its sender is told once if it could not be delivered', async (w) => {
+    const [a, b] = [await w.agent('a'), await w.agent('b')];
+    w.machine.forgetful = true;
+    w.machine.onSubmit = (input, process) => (input.origin.type === 'watch' ? true : (process.kill(1), false));
+    await w.call(a, 'send_message', { to: 'b', message: 'hi' });
+    const [notice] = await got(a, 'watch');
+    assert.match(notice!.text, /not known whether b received/);
+    assert.equal(inputs(b, 'agent')[0]!.state.type, 'unknown');
+  });
+});
+
+describe('spawn_agent, stop_agent, list_agents', { concurrency: 4 }, () => {
+  test('starts one agent per call, with the task as its first message', async (w) => {
+    const a = await w.agent('a', { profile: 'plan' });
+    const args = { name: 'child', dir: '/', task: 'reply X' };
+    for (let n = 0; n < 2; n++) assert.match(await w.call(a, 'spawn_agent', args, 'call'), /Started child/);
+    const child = w.fleet.get('call')!;
+    assert.deepEqual([child.record.parent, child.record.profile, child.record.inputs.length], [a.record.id, 'plan', 1]);
+    await assert.rejects(w.call(a, 'spawn_agent', { ...args, agent: 'nonsense' }), /Unknown agent type/);
+    assert.match(await w.call(a, 'list_agents'), /You are: a[\s\S]*child \[id: call\] · fake/);
+  });
+
+  test('stops what it started and itself, nobody else', async (w) => {
+    const [a, b] = [await w.agent('a'), await w.agent('b')];
+    await w.call(a, 'spawn_agent', { name: 'child', dir: '/', task: 'sleep 60000' }, 'call');
+    await assert.rejects(w.call(a, 'stop_agent', { name: 'b' }), /not an agent you started/);
+    await w.call(a, 'stop_agent', { name: 'child' });
+    assert.equal(w.fleet.get('call')!.status, 'stopped');
+    await b.post({ id: 'work', origin: person, text: 'sleep 200 DONE', files: [] });
+    await until(() => b.status === 'working', 'the turn');
+    await w.call(b, 'stop_agent');
+    await until(() => b.status === 'stopped', 'the end');
+    assert.equal(b.record.said, 'DONE');
+    assert.equal(a.status, 'idle');
+  });
+});
+
+describe('spawn_subagent', { concurrency: 4 }, () => {
+  test('answers each message once and has no process in between', async (w) => {
+    const a = await w.agent('a');
+    assert.match(await w.call(a, 'spawn_subagent', { agent: 'fake', model: 'Some Model', task: 'reply ONE' }, 'call'), /Started some-model-1/);
+    await w.call(a, 'spawn_subagent', { agent: 'fake', model: 'Some Model', task: 'reply ONE' }, 'call');
+    assert.equal((await got(a, 'subagent'))[0]!.text, 'ONE');
+    const subagent = w.fleet.get('call')!;
+    await until(() => subagent.status === 'stopped', 'the end of its process');
+    const session = subagent.record.session;
+    // Both at once: each has a turn and an answer of its own.
+    await Promise.all(['TWO', 'THREE'].map((word) => w.call(a, 'send_message', { to: 'some-model-1', message: `sleep 50 ${word}` })));
+    assert.deepEqual((await got(a, 'subagent', 3)).map((i) => i.text), ['ONE', 'TWO', 'THREE']);
+    await until(() => subagent.status === 'stopped', 'the end of its process');
+    assert.equal(subagent.record.session, session);
+    assert.match(await w.call(a, 'list_agents'), /Your subagents:\nsome-model-1 · waiting for a message/);
+  });
+
+  test('is told apart from a peer, limited in number, and says when it was cut short', async (w) => {
+    const [a, b] = [await w.agent('a'), await w.agent('b')];
+    w.limits.subagents = 1;
+    await w.call(a, 'spawn_subagent', { agent: 'fake', task: 'sleep 60000 X' }, 'call');
+    await assert.rejects(w.call(a, 'spawn_subagent', { agent: 'fake', task: 'reply' }), /which is the limit/);
+    await assert.rejects(w.call(b, 'send_message', { to: 'fake-1', message: 'hi' }), /no agent "fake-1"/);
+    await until(() => w.fleet.get('call')!.status === 'working', 'its turn');
+    await w.call(a, 'stop_agent', { name: 'fake-1' });
+    assert.match((await got(a, 'subagent'))[0]!.text, /fake-1 did not finish \(interrupted\)/);
+  });
+
+  test('a start that fails is reported, and its time is limited', async (w) => {
+    const a = await w.agent('a');
+    w.fleet.backend('fake').launch = async () => { throw new Error('no such model'); };
+    await w.call(a, 'spawn_subagent', { agent: 'fake', task: 'reply' }, 'broken');
+    assert.match((await got(a, 'watch'))[0]!.text, /not delivered: no such model/);
+    delete (w.fleet.backend('fake') as { launch?: unknown }).launch;
+    await w.call(a, 'spawn_subagent', { agent: 'fake', task: 'sleep 60000 X' }, 'slow');
+    await until(() => w.fleet.get('slow')!.status === 'working', 'its turn');
+    await w.supervisor.look(Date.now() + w.limits.subagentMs + 1);
+    assert.match((await got(a, 'subagent'))[0]!.text, /did not finish/);
+  });
+});
+
+describe('watch_agent', { concurrency: 4 }, () => {
+  const start = async (w: World, task: string) => {
+    const a = await w.agent('a');
+    await w.call(a, 'spawn_agent', { name: 'child', dir: '/', task }, 'child');
+    return { a, child: w.fleet.get('child')! };
+  };
+  const MINUTE = 60_000;
+
+  test('tells once that the agent went idle, and counts from its last turn', async (w) => {
+    const { a, child } = await start(w, 'reply FIN');
+    await until(() => child.status === 'idle' && child.record.said, 'its answer');
+    assert.match(await w.call(a, 'watch_agent', { name: 'child', idle_minutes: 1 }), /child is idle\.\nIts last reply:\nFIN\nWatching/);
+    const now = Date.now();
+    await w.supervisor.look(now);
+    await w.supervisor.look(now + MINUTE / 2);
+    assert.equal(inputs(a, 'watch').length, 0);
+    await w.supervisor.look(now + 2 * MINUTE);
+    await w.supervisor.look(now + 4 * MINUTE);
+    assert.deepEqual(inputs(a, 'watch').map((i) => /has been idle for 1 min/.test(i.text)), [true]);
+    assert.deepEqual(a.record.watches, []);
+  });
+
+  test('tells about a stop at once, a prompt after a minute, and a busy agent at the end', async (w) => {
+    const { a, child } = await start(w, 'ask');
+    await until(() => child.status === 'waiting', 'the prompt');
+    const watch = (options = {}) => w.call(a, 'watch_agent', { name: 'child', ...options });
+    await watch();
+    const now = Date.now();
+    await w.supervisor.look(now);
+    assert.equal(inputs(a, 'watch').length, 0);
+    await w.supervisor.look(now + MINUTE);
+    assert.match((await got(a, 'watch'))[0]!.text, /waiting for a person/);
+    await child.answer(child.record.requests[0]!.id, { type: 'dismiss' });
+    await child.post({ id: 'long', origin: person, text: 'sleep 60000', files: [] });
+    await until(() => child.status === 'working', 'the work');
+    await watch({ max_minutes: 10 });
+    await w.supervisor.look(Date.now() + 10 * MINUTE);
+    assert.match((await got(a, 'watch', 2))[1]!.text, /still working, 10 min/);
+    await watch();
+    await child.stop();
+    await w.supervisor.look(Date.now());
+    assert.match((await got(a, 'watch', 3))[2]!.text, /has stopped/);
+    assert.match(await watch(), /Not watching/);
+  });
+
+  test('ends silently when the agent writes first', async (w) => {
+    const { a, child } = await start(w, 'reply FIN');
+    await w.call(a, 'watch_agent', { name: 'child' });
+    await w.call(child, 'send_message', { to: 'a', message: 'done' });
+    assert.deepEqual(a.record.watches, []);
+  });
+});
+
+describe('transport', { concurrency: 4 }, () => {
+  test('is open as soon as an agent starts', async (w) => {
+    const a = await w.agent('a');
+    append(callsFile(a.ref!.dir), { id: 'x', tool: 'list_agents', args: {} });
+    for (const end = Date.now() + 5000; !(await read(repliesFile(a.ref!.dir))).entries.length; ) assert.ok(Date.now() < end, w.log.join());
+    assert.deepEqual(w.log, []);
+  });
+
+  test('calls that were not answered before a restart are carried out once', async (w, dir) => {
+    const [a, b] = [await w.agent('a'), await w.agent('b')];
+    const run = join(dir, 'run');
+    mkdirSync(run);
+    append(callsFile(run), { id: 'old', tool: 'send_message', args: { to: 'b', message: 'old' } });
+    append(repliesFile(run), { id: 'old', ok: true, text: '' });
+    append(callsFile(run), { id: 'new', tool: 'send_message', args: { to: 'b', message: 'new' } });
+    append(callsFile(run), { id: 'bad', tool: 'nonsense', args: {} });
+    w.calls.follow(a, run);
+    await until(() => b.record.inputs.length, 'the message');
+    const replies = async () => (await read(repliesFile(run))).entries.map((e) => [e.record.id, e.record.ok]);
+    for (const end = Date.now() + 5000; (await replies()).length < 3; ) assert.ok(Date.now() < end);
+    w.calls.follow(a, run);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.deepEqual(b.record.inputs.map((i) => i.id), ['new']);
+    assert.deepEqual((await replies()).sort(), [['bad', false], ['new', true], ['old', true]]);
+  });
+
+  test('the MCP server passes calls on, and says so when the outcome is unknown', async (w, dir) => {
+    const a = await w.agent('a');
+    await w.agent('b');
+    const run = join(dir, 'run');
+    mkdirSync(run);
+    const server = spawn(process.execPath, [resolve(import.meta.dirname, '../../src/tools/server.ts'), run], { env: { ...process.env, RELAY_REPLY_MS: '1500' }, stdio: ['pipe', 'pipe', 'inherit'] });
+    const replies = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
+    const ask = async (id: number, method: string, params = {}) => {
+      server.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      return JSON.parse((await replies.next()).value!);
+    };
+    assert.equal((await ask(1, 'initialize')).result.serverInfo.name, 'relay');
+    assert.deepEqual((await ask(2, 'tools/list')).result.tools.map((t: { name: string }) => t.name), ['list_agents', 'send_message', 'spawn_agent', 'watch_agent', 'spawn_subagent', 'stop_agent']);
+    const late = (await ask(3, 'tools/call', { name: 'list_agents' })).result;
+    assert.ok(late.isError && /not known whether/.test(late.content[0].text));
+    w.calls.follow(a, run);
+    const send = (await ask(4, 'tools/call', { name: 'send_message', arguments: { to: 'b', message: 'hi' } })).result;
+    assert.deepEqual([send.isError, send.content[0].text], [undefined, 'Stored for b (now idle).']);
+    server.stdin.end();
+  });
+});

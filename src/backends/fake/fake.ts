@@ -75,11 +75,11 @@ export class FakeProcess {
     const id = randomUUID();
     this.emit({ type: 'turn-start', turn: id });
     this.read(input, id);
-    this.work(id, input, promptText(input));
+    this.work(id, input);
   }
 
-  private work(id: string, input: Input, text: string): void {
-    const [verb, first, second] = text.split(' ');
+  private work(id: string, input: Input): void {
+    const [verb, first, second] = input.text.split(' ');
     const turn: Turn = { id, input, finish: () => {} };
     this.turn = turn;
     turn.finish = (answer = 'ok') => {
@@ -88,7 +88,7 @@ export class FakeProcess {
       const next = this.steered.shift();
       if (!next) return this.end('answered');
       this.read(next, id);
-      this.work(id, next, promptText(next));
+      this.work(id, next);
     };
     if (verb === 'sleep') {
       this.emit({ type: 'tool', step: { summary: `Bash · sleep ${first}` } });

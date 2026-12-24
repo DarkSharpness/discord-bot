@@ -3,9 +3,9 @@
 // Events change the record synchronously, so no lock is needed: whatever awaits
 // must check afterwards that the thing it acted on is still the same.
 import { randomUUID } from 'node:crypto';
-import { rm } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Answer, Backend, ContextReport, Event, LaunchSpec, RunRef, Session } from './backend.ts';
+import type { Answer, Backend, ContextReport, Event, LaunchSpec, Outcome, RunRef, Session, TurnId } from './backend.ts';
 import { UserError } from './errors.ts';
 import { nextInput, prune, stateAfterTurn, stateAfterVerdict, type Input, type InputId, type InputState, type Verdict } from './input.ts';
 import { queuedInputs, statusOf, type AgentRecord, type Display, type Run, type Status } from './record.ts';
@@ -20,7 +20,7 @@ export interface AgentOptions {
   dir: string;
   save(): Promise<void>;
   /** What each launch gets from the rest of the relay. */
-  launchContext(record: AgentRecord): Pick<LaunchSpec, 'instructions' | 'mcp' | 'directory'>;
+  launchContext(record: AgentRecord, run: RunRef): Pick<LaunchSpec, 'instructions' | 'mcp' | 'directory'>;
   /** Checked again just before an input is sent: its sender may have lost access. */
   mayStillPost(input: Input): Promise<boolean>;
   /** Show one item. If it throws, the item is shown again later. */
@@ -75,14 +75,14 @@ export class Agent {
 
   // ---- process ------------------------------------------------------------------
 
-  start(): Promise<void> {
+  async start(): Promise<void> {
     if (this.record.run) throw new UserError(`${this.record.name} is already running.`);
     const run: Run = { id: randomUUID(), startedAt: Date.now(), phase: 'starting', activeAt: Date.now() };
     const ref = this.runRef(run);
     if (this.o.lockHolder(ref.lock)) throw new UserError(`${this.record.name} is still open in a terminal. Quit it there first.`);
     this.record.run = run;
     delete this.record.stopAt;
-    return (this.launching = this.launch(run, ref).finally(() => (this.launching = undefined)));
+    await (this.launching = this.launch(run, ref).finally(() => (this.launching = undefined)));
   }
 
   private async launch(run: Run, ref: RunRef): Promise<void> {
@@ -92,9 +92,10 @@ export class Agent {
       await this.changed();
       // Earlier runs have ended and their journals were read.
       await rm(join(this.o.dir, 'runs'), { recursive: true, force: true });
+      await mkdir(ref.dir, { recursive: true, mode: 0o700 });
       const start = record.session ? { type: 'resume' as const, session: record.session } : record.start;
       const { name, cwd, model, effort, profile } = record;
-      const session = await this.backend.launch({ run: ref, start, name, cwd, model, effort, profile, ...this.o.launchContext(record) });
+      const session = await this.backend.launch({ run: ref, start, name, cwd, model, effort, profile, ...this.o.launchContext(record, ref) });
       this.follow(session, run);
       void this.checkVersion();
     } catch (error) {
@@ -151,7 +152,8 @@ export class Agent {
   }
 
   private stopIfDue(): void {
-    const { stopAt, run, inputs } = this.record;
+    const { run, inputs, owner } = this.record;
+    const stopAt = this.record.stopAt ?? (owner && 'idle');
     if (!stopAt || !run || run.phase !== 'ready' || run.turn) return;
     if (stopAt === 'idle' && (run.background || inputs.some((i) => i.state.type === 'queued' || i.state.type === 'sending'))) return;
     void this.stop().catch((error: Error) => this.o.log(`${this.record.name}: could not stop: ${error.message}`));
@@ -179,6 +181,27 @@ export class Agent {
     }
     await this.changed();
     return !known;
+  }
+
+  /** Change what the relay remembers about this agent. Resolves once it is stored. */
+  update(change: (record: AgentRecord) => void): Promise<void> {
+    change(this.record);
+    return this.changed();
+  }
+
+  /** Resolves once everything so far is stored. */
+  saved(): Promise<void> {
+    return this.o.save();
+  }
+
+  /** A subagent has no process while it has nothing to do. */
+  private wake(): void {
+    const { record } = this;
+    if (!record.owner || record.run || this.launching || !queuedInputs(record).length) return;
+    this.start().catch((error: Error) => {
+      for (const input of queuedInputs(record)) this.setState(input, { type: 'failed', reason: error.message });
+      return this.changed();
+    });
   }
 
   /** Take back an input that was not sent yet. */
@@ -213,7 +236,7 @@ export class Agent {
     const { record, session } = this;
     const { run } = record;
     if (this.checking || !session || run?.phase !== 'ready' || record.stopAt === 'turn-end') return;
-    const next = () => nextInput(record.inputs, { busy: !!run.turn, steer: this.backend.caps.steer });
+    const next = () => nextInput(record.inputs, { busy: !!run.turn, steer: this.backend.caps.steer && !record.owner });
     const input = next();
     if (!input) return;
 
@@ -247,7 +270,10 @@ export class Agent {
       case 'pending': return;
       case 'read': this.setState(input, found); break;
       case 'absent': this.setState(input, { type: 'queued' }); break;
-      case 'unknown': this.setState(input, { type: 'unknown' }); break;
+      case 'unknown':
+        // A person decides, but a subagent has no thread to ask one in.
+        this.setState(input, this.record.owner ? { type: 'failed', reason: 'its process ended, and it is not known whether it had read the message' } : { type: 'unknown' });
+        break;
     }
     await this.changed();
   }
@@ -297,17 +323,18 @@ export class Agent {
         run.activeAt = Date.now();
         return this.display(event);
       case 'turn-end':
-        for (const i of record.inputs) if (i.state.type === 'read' && i.state.turn === event.turn) this.setState(i, stateAfterTurn(event.outcome));
+        this.settleRead(stateAfterTurn(event.outcome), event.turn);
         if (run.turn === event.turn) delete run.turn;
         run.background = event.background;
         run.activeAt = Date.now();
         this.display(event);
+        if (!event.background) this.answerOwner(event.outcome, event.error);
         return this.stopIfDue();
       case 'request':
         if (record.requests.some((r) => r.id === event.request.id)) return;
         record.requests.push(event.request);
         // Nobody is there: the agent has to decide by itself.
-        if (record.unattended) return void this.session?.answer(event.request.id, { type: 'dismiss' });
+        if (record.owner) return void this.session?.answer(event.request.id, { type: 'dismiss' });
         return this.display(event);
       case 'request-closed':
         if (!record.requests.some((r) => r.id === event.id)) return;
@@ -317,12 +344,32 @@ export class Agent {
         if (event.what === null) return void delete run.menu;
         run.menu = event.what;
         return this.display({ type: 'menu', what: event.what });
+      case 'text':
+        record.said = event.text;
+        return this.display(event);
       case 'detached':
         run.phase = 'detached';
         return this.display(event);
       default:
         return this.display(event);
     }
+  }
+
+  /** The turn that read these inputs is over. */
+  private settleRead(state: InputState, turn?: TurnId): void {
+    const { record } = this;
+    for (const input of record.inputs) {
+      if (input.state.type !== 'read' || (turn !== undefined && input.state.turn !== turn)) continue;
+      this.setState(input, state);
+      if (record.owner) (record.unanswered ??= []).push(input.id);
+    }
+  }
+
+  /** A subagent answers with its last words, once nothing it started is still running. */
+  private answerOwner(outcome: Outcome, error?: string): void {
+    const { record } = this;
+    for (const id of record.unanswered ?? []) this.display({ type: 'answer', id, text: record.said ?? '', outcome, ...(error && { error }) });
+    delete record.unanswered;
   }
 
   /** The process is gone: settle everything that depended on it, in one step. */
@@ -332,7 +379,8 @@ export class Agent {
     const input = this.sending();
     // Before anything is stored: after a crash here the whole step is repeated.
     if (input) await this.lookUp(session, input);
-    for (const i of record.inputs) if (i.state.type === 'read') this.setState(i, { type: 'interrupted' });
+    this.settleRead({ type: 'interrupted' });
+    this.answerOwner('interrupted');
     for (const { id } of record.requests) this.display({ type: 'request-closed', id, by: 'gone' });
     record.requests = [];
     record.run = undefined;
@@ -368,6 +416,7 @@ export class Agent {
   /** Save, then see what the change allows. */
   private async changed(): Promise<void> {
     this.watchForStall();
+    this.wake();
     const saved = this.o.save();
     void this.pump().catch((error: Error) => this.o.log(`${this.record.name}: ${error.message}`));
     await saved;

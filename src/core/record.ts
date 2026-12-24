@@ -1,5 +1,5 @@
 // What the relay stores about one agent.
-import type { Cursor, Event, Profile, Request, SessionId, Start, TurnId } from './backend.ts';
+import type { Cursor, Event, Outcome, Profile, Request, SessionId, Start, TurnId } from './backend.ts';
 import type { AgentId, Input, InputId, InputState, Origin } from './input.ts';
 
 /** The agent's current process. Absent while it is stopped. */
@@ -30,7 +30,19 @@ export type Display =
   /** Nothing has happened for a while and a person may have to look. */
   | { type: 'stalled'; what: 'start' | 'input' }
   | { type: 'menu'; what: string }
-  | { type: 'untested-version'; version: string };
+  | { type: 'untested-version'; version: string }
+  /** What a subagent has to say to its owner. `id` names the message it answers. */
+  | { type: 'answer'; id: InputId; text: string; outcome: Outcome; error?: string };
+
+/** The agent wants to hear once when another one needs a look. */
+export interface Watch {
+  id: string;
+  agent: AgentId;
+  name: string;
+  since: number;
+  idleMs: number;
+  until: number;
+}
 
 export interface AgentRecord {
   id: AgentId;
@@ -54,8 +66,15 @@ export interface AgentRecord {
   outbox: Display[];
   /** 'turn-end': after the running turn. 'idle': once it also has nothing left to do. */
   stopAt?: 'turn-end' | 'idle';
-  /** Nobody reads along: its questions are declined. */
-  unattended?: boolean;
+  /** The last thing it said. */
+  said?: string;
+  watches: Watch[];
+  /** The agent that started it. */
+  parent?: AgentId;
+  /** Set for a private subagent: it has no thread, works only for this agent, and runs only while it has something to do. */
+  owner?: AgentId;
+  /** Messages of its owner that a subagent has read but not answered yet. */
+  unanswered?: InputId[];
 }
 
 export type Status = 'stopped' | 'starting' | 'idle' | 'working' | 'waiting' | 'detached';
@@ -70,5 +89,5 @@ export function statusOf({ run, requests }: AgentRecord): Status {
 export const queuedInputs = (record: AgentRecord): Input[] => record.inputs.filter((i) => i.state.type === 'queued');
 
 export function newRecord(o: Pick<AgentRecord, 'id' | 'name' | 'backend' | 'cwd' | 'profile'> & Partial<AgentRecord>): AgentRecord {
-  return { mcps: [], start: { type: 'new' }, inputs: [], requests: [], outbox: [], ...o };
+  return { mcps: [], start: { type: 'new' }, inputs: [], requests: [], outbox: [], watches: [], ...o };
 }

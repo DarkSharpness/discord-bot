@@ -32,6 +32,8 @@ export function toolDetail(input: unknown, cwd: string): string | undefined {
     str('query') ??
     str('description') ??
     str('prompt') ??
+    str('message') ??
+    str('task') ??
     (typeof input === 'string' ? input : undefined);
   return detail?.trim() ? detail.trim().slice(0, 1500) : undefined;
 }

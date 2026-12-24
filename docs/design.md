@@ -149,7 +149,7 @@ first task, subagent answers and watch notices. The first task is simply the fir
 ```rust
 struct Input { id: InputId, origin: Origin, text: String, files: Vec<Path>, state: State }
 
-enum Origin { Person(UserId), Agent(AgentId), Subagent(Id), Watch(AgentId) }
+enum Origin { Person(UserId), Agent(AgentId), Owner(AgentId), Subagent(Id), Watch(AgentId) }
 
 enum State {
     Queued,
@@ -208,7 +208,7 @@ Rule 2 is what makes the Claude lookup possible: at most one input can be in dou
 | Origin | Claude | Codex, Agy |
 |---|---|---|
 | Person | `asUser: true`, the plain text | the plain text |
-| Agent, subagent, watch | not `asUser`, in the `<agent-message>` envelope | in the envelope |
+| Agent, owner, subagent, watch | not `asUser`, in the `<agent-message>` envelope | in the envelope |
 
 In Claude's auto mode this decides what counts as the user's permission. Tested with a rule that
 forbids a deletion unless the user asks for it: [T]
@@ -358,9 +358,10 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
 
 ## 9. MCP tools
 
-Every call has a request ID. The relay stores the effect and the reply together and remembers the
-ID, so a retry returns the first reply and repeats nothing. An error means that nothing happened. If
-the relay does not answer in time, the tool says that the outcome is unknown and what to check.
+Every call has an ID and travels through two append-only files in the run's directory: calls and replies.
+After a restart the relay carries out the calls that have no reply yet. That repeats nothing, because every
+effect carries the ID of its call: the message, the new agent, the watch. An error means that nothing
+happened. If the relay does not answer in time, the tool says that the outcome is unknown and what to check.
 
 | Tool | Success means | Afterwards |
 |---|---|---|
@@ -377,8 +378,15 @@ the relay does not answer in time, the tool says that the outcome is unknown and
 - **Rate limit.** Today, agent messages above the limit wait in the recipient's inbox. With one FIFO
   that would also hold up people behind them. Instead, `send_message` is refused at the limit and says
   when to retry. Subagent answers and watch notices are exempt; they are bounded already.
-- A subagent runs without a thread and its process ends with its turn; the next message resumes it.
-  Its questions are answered automatically: nobody is there, decide and say so.
+- A subagent is an agent with an owner and without a thread. It has a process only while it has something to
+  do; the next message resumes it. Its messages are never steered into a running turn, so that each gets an
+  answer of its own: the last words of its turn, once nothing it started is still running.
+- Its questions are answered automatically: nobody is there, decide and say so. For the same reason an input
+  that would be `Unknown` becomes `Failed` there, and the owner is told.
+- A subagent has no relay tools, the profile of its owner and a time limit per run. `spawn_subagent` therefore
+  needs no permission prompt of its own.
+- Old and new agents do not see each other in `list_agents` while both kinds exist, because the old code gets
+  no adapter (section 11).
 
 ## 10. Failures
 

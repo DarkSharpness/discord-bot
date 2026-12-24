@@ -1,0 +1,103 @@
+// What a relay tool is, and what it may use.
+import type { Agent } from '../core/agent.ts';
+import { UserError } from '../core/errors.ts';
+import type { Fleet } from '../core/fleet.ts';
+
+export interface Limits {
+  /** Agent messages an agent accepts within the window. A person writing to it starts a new one. */
+  messages: number;
+  /** Length of that window; 0: until a person writes. */
+  windowMs: number;
+  /** Subagents working at the same time. 0 turns them off. */
+  subagents: number;
+  /** How long a subagent may work on one message. */
+  subagentMs: number;
+}
+
+export interface NewAgent {
+  /** Names the request: repeated, it returns the same agent. */
+  id: string;
+  name: string;
+  backend: string;
+  dir: string;
+  model?: string;
+}
+
+/** What the tools need from the rest of the relay. */
+export interface ToolHost {
+  fleet: Fleet;
+  limits(): Limits;
+  /** Agents that `from` may see and write to, with the names it knows them by. */
+  reachable(from: Agent): Promise<{ agent: Agent; name: string }[]>;
+  /** Create a peer with a thread of its own, on behalf of the person `by` works for. It is not started. */
+  createPeer(by: Agent, request: NewAgent): Promise<Agent>;
+  /** The directory `path` means for `by`, if it may start something there. */
+  directory(by: Agent, path: string): Promise<string>;
+}
+
+export interface Call {
+  /** Unique, also across relay restarts: effects use it to happen once. */
+  id: string;
+  by: Agent;
+  host: ToolHost;
+}
+
+export type Arguments = Record<string, unknown>;
+
+export interface Tool {
+  name: string;
+  description: string;
+  /** JSON schemas of its arguments. */
+  properties: Record<string, object>;
+  required?: string[];
+  /** An error means that nothing happened. */
+  run(call: Call, args: Arguments): Promise<string>;
+}
+
+export function optional(args: Arguments, key: string): string | undefined {
+  const value = args[key];
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
+export function required(args: Arguments, key: string): string {
+  const value = optional(args, key);
+  if (!value) throw new UserError(`${key} is required.`);
+  return value;
+}
+
+export function minutes(args: Arguments, key: string, otherwise: number): number {
+  const value = args[key] ?? otherwise;
+  if (typeof value !== 'number' || !(value >= 1 && value <= 1440)) throw new UserError(`${key} must be a number from 1 to 1440.`);
+  return value * 60_000;
+}
+
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** One of the subagents of `by`, by its name or id. */
+export function subagent({ by, host }: Call, target: string): Agent | undefined {
+  return host.fleet.subagentsOf(by.record.id).find(({ record }) => same(record.name, target) || same(record.id, target));
+}
+
+/** An agent that `by` may write to, by its name or id. */
+export async function peer({ by, host }: Call, target: string): Promise<{ agent: Agent; name: string } | undefined> {
+  return (await host.reachable(by)).find(({ agent, name }) => same(name, target) || same(agent.record.id, target));
+}
+
+/** An agent that `by` started. */
+export async function child(call: Call, target: string): Promise<{ agent: Agent; name: string }> {
+  const found = await peer(call, target);
+  if (found?.agent.record.parent !== call.by.record.id) throw new UserError(`${target} is not an agent you started.`);
+  return found;
+}
+
+/** Names may be written like a mention. */
+export const plainName = (name: string): string => name.replace(/^@/, '').trim();
+
+/** Subagents that have a process now. */
+export const workingSubagents = (fleet: Fleet): Agent[] => fleet.all.filter(({ record }) => record.owner && record.run);
+
+export function checkSubagentLimit({ host }: Call): void {
+  const { subagents } = host.limits();
+  if (!subagents) throw new UserError('Subagents are turned off on this relay.');
+  if (workingSubagents(host.fleet).length >= subagents) throw new UserError(`${subagents} subagents are working already, which is the limit. Try again when one has answered.`);
+}

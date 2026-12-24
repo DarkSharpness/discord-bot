@@ -7,6 +7,9 @@ export type AgentId = string;
 export type Origin =
   | { type: 'person'; user: string }
   | { type: 'agent'; id: AgentId; name: string }
+  /** To a subagent, from the agent it works for. */
+  | { type: 'owner'; id: AgentId; name: string }
+  /** The answer of a subagent. */
   | { type: 'subagent'; id: AgentId; name: string }
   | { type: 'watch'; id: AgentId; name: string };
 
