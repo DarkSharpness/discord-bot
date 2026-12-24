@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import type { Agent } from '../../src/core/agent.ts';
 import type { Answer, Backend } from '../../src/core/backend.ts';
-import { person, relay, temporary, until, type Relay } from '../support/agent.ts';
+import { failOnce, person, relay, temporary, until, type Relay } from '../support/agent.ts';
 
 export interface Harness {
   backend: Backend;
@@ -177,6 +177,20 @@ export function contract(name: string, open: () => Promise<Harness>, { patience 
         else assert.equal(r.state(id), state);
       });
     }
+
+    test('/restart recovers an agent whose event stream failed', async (h, r) => {
+      failOnce(h.backend, 'turn-start');
+      await r.agent.start();
+      const first = await post(r, h.say.work(patience, 'NEVER'));
+      await until(() => r.agent.status === 'detached', 'the failure', patience);
+      const second = await post(r, h.say.reply('NOVEMBER'));
+      assert.equal(r.state(second), 'queued');
+      await r.agent.restart();
+      assert.ok(['interrupted', 'unknown'].includes(r.state(first)!), r.state(first));
+      if (r.state(first) === 'unknown') await r.agent.resolve(first, 'drop');
+      await reaches(r, second, 'done');
+      assert.equal(said(r, 'NOVEMBER'), 1);
+    });
 
     test('a second process on the same session is refused', async (h, r) => {
       const id = await post(r, h.say.reply('INDIA'));

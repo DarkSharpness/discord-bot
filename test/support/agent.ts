@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Agent } from '../../src/core/agent.ts';
-import type { Backend } from '../../src/core/backend.ts';
+import type { Backend, Event } from '../../src/core/backend.ts';
 import { Document } from '../../src/core/document.ts';
 import type { Input } from '../../src/core/input.ts';
 import { newRecord, type AgentRecord, type Display } from '../../src/core/record.ts';
@@ -20,6 +20,23 @@ export async function until<T>(condition: () => T | undefined | false | null, wh
   }
 }
 
+/** Let the event stream of the next session fail once, at the first event of this type. */
+export function failOnce(backend: Backend, at: Event['type']): void {
+  const launch = backend.launch.bind(backend);
+  backend.launch = async (spec) => {
+    backend.launch = launch;
+    const session = await launch(spec);
+    const events = session.events.bind(session);
+    session.events = async function* (after, signal) {
+      for await (const entry of events(after, signal)) {
+        if (entry.event.type === at) throw new Error('the stream broke');
+        yield entry;
+      }
+    };
+    return session;
+  };
+}
+
 export interface Relay {
   agent: Agent;
   shown: Display[];
@@ -30,7 +47,7 @@ export interface Relay {
 }
 
 /** An agent as the relay runs it, on real files, with everything shown collected in memory. */
-export async function relay(backend: Backend, dir: string, o: { record?: Partial<AgentRecord>; cwd?: string; mayStillPost?(input: Input): Promise<boolean>; show?(item: Display): Promise<void> } = {}): Promise<Relay> {
+export async function relay(backend: Backend, dir: string, o: { record?: Partial<AgentRecord>; cwd?: string; mayStillPost?(input: Input): Promise<boolean>; show?(item: Display): Promise<void>; lockHolder?: typeof lockHolder } = {}): Promise<Relay> {
   const file = join(dir, 'agent.json');
   const document = await Document.load<AgentRecord>(file).catch(() =>
     new Document(file, newRecord({ id: randomUUID(), name: 'tester', backend: backend.name, cwd: o.cwd ?? dir, profile: 'trusted', ...o.record })));
@@ -47,7 +64,7 @@ export async function relay(backend: Backend, dir: string, o: { record?: Partial
       shown.push(structuredClone(item));
     },
     showRetryMs: 20,
-    lockHolder,
+    lockHolder: o.lockHolder ?? lockHolder,
     log: (message) => process.env.RELAY_TEST_LOG && console.error(message),
   });
   return {

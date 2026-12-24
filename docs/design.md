@@ -396,6 +396,7 @@ happened. If the relay does not answer in time, the tool says that the outcome i
 | Relay dies while `Sending` | the receipt is in the journal or history, or the input is looked up |
 | Relay dies while posting to Discord | parts that are in the thread already are skipped, the rest is posted; if unclear, post again. For display, a repeat is better than a gap |
 | CLI dies | `Exited`; running inputs become `Interrupted`; a `Sending` one is looked up once the lock is free |
+| The event stream cannot be read | the agent counts as out of reach and gets nothing new; `/restart` and `/kill` open the run again, end it, read what it still reported and settle its inputs. A subagent is stopped at once |
 | CLI is slow to start | inputs stay queued; one notice after 60 s; nothing is sent again |
 | CLI updates itself | a notice when the version is not one we tested |
 | Dialog open at the terminal | the input stays `Sending`, with one notice (section 6); the receipt comes once it is closed |

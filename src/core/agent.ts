@@ -40,6 +40,9 @@ export class Agent {
   /** Follows the current process; resolves when its end was handled. */
   private following: Promise<void> = Promise.resolve();
   private launching: Promise<void> | undefined;
+  private stopping: Promise<void> | undefined;
+  /** This relay process cannot follow the current run. The run itself may be fine. */
+  private lost = false;
   private readonly closed = new AbortController();
   private checking = false;
   private showing = false;
@@ -52,7 +55,7 @@ export class Agent {
   }
 
   get status(): Status {
-    return statusOf(this.record);
+    return this.lost ? 'detached' : statusOf(this.record);
   }
 
   /** Pick up where an earlier relay process stopped. */
@@ -60,7 +63,12 @@ export class Agent {
     const { run } = this.record;
     void this.drainOutbox();
     if (!run) return;
-    const session = await this.backend.reattach(this.runRef(run));
+    let session: Session;
+    try {
+      session = await this.backend.reattach(this.runRef(run));
+    } catch (error) {
+      return this.lose(run, error as Error);
+    }
     this.follow(session, run);
     // The relay may have stopped between storing "sending" and handing the input over.
     const input = this.sending();
@@ -116,11 +124,33 @@ export class Agent {
   }
 
   /** Resolves once the process is gone and its end was handled. The queue is kept. */
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    return (this.stopping ??= this.stopRun().finally(() => (this.stopping = undefined)));
+  }
+
+  private async stopRun(): Promise<void> {
     await this.launching?.catch(() => {});
-    if (!this.record.run || !this.session) return;
-    await this.session.stop();
+    const { run } = this.record;
+    if (!run) return;
+    const session = this.session ?? (await this.reopen(run));
+    await session?.stop();
     await this.following;
+    if (this.record.run !== run || this.closed.signal.aborted) return;
+    // Nobody followed it to its end: read what it still reported. If even that fails, it is over all the same.
+    if (session) await this.consume(session, run).catch((error: Error) => this.o.log(`${this.record.name}: events lost: ${error.message}`));
+    if (this.record.run === run) await this.ended(session, { type: 'exited', code: null });
+  }
+
+  /** The session of a run that was lost; undefined if it cannot be opened, but its process is gone. */
+  private async reopen(run: Run): Promise<Session | undefined> {
+    const ref = this.runRef(run);
+    try {
+      return await this.backend.reattach(ref);
+    } catch (error) {
+      const pid = this.o.lockHolder(ref.lock);
+      if (pid) throw new UserError(`The relay cannot reach the process of ${this.record.name} (${(error as Error).message}). End process ${pid} on the machine, then use /restart.`);
+      return undefined;
+    }
   }
 
   async restart(changes: Partial<Pick<AgentRecord, 'model' | 'effort' | 'profile'>> = {}): Promise<void> {
@@ -277,9 +307,9 @@ export class Agent {
   }
 
   /** Settle an input that was being sent when the relay or the CLI stopped. */
-  private async lookUp(session: Session, input: Input): Promise<void> {
+  private async lookUp(session: Session | undefined, input: Input): Promise<void> {
     const { state } = input;
-    const found = await session.lookup(input.id).catch(() => ({ type: 'unknown' as const }));
+    const found = (await session?.lookup(input.id).catch(() => undefined)) ?? { type: 'unknown' as const };
     if (input.state !== state) return; // an event told meanwhile
     switch (found.type) {
       case 'pending': return;
@@ -297,21 +327,28 @@ export class Agent {
 
   private follow(session: Session, run: Run): void {
     this.session = session;
-    this.following = this.consume(session, run);
+    this.lost = false;
+    this.following = this.consume(session, run).catch((error: Error) => this.lose(run, error));
+  }
+
+  /** Nothing more is sent to this run or heard from it. /restart and /kill open it again to end it. */
+  private async lose(run: Run, error: Error): Promise<void> {
+    this.o.log(`${this.record.name}: event stream failed: ${error.stack}`);
+    if (this.record.run !== run) return;
+    this.session = undefined;
+    this.lost = true;
+    this.display({ type: 'detached', reason: error.message });
+    await this.changed();
+    // Nobody can restart a subagent, and its owner waits for an answer.
+    if (this.record.owner) void this.stop().catch((e: Error) => this.o.log(`${this.record.name}: could not stop: ${e.message}`));
   }
 
   private async consume(session: Session, run: Run): Promise<void> {
-    try {
-      for await (const { cursor, event } of session.events(run.cursor, this.closed.signal)) {
-        if (event.type === 'exited') return await this.ended(session, event);
-        this.apply(run, event);
-        run.cursor = cursor;
-        void this.changed();
-      }
-    } catch (error) {
-      this.o.log(`${this.record.name}: event stream failed: ${(error as Error).stack}`);
-      this.apply(run, { type: 'detached', reason: (error as Error).message });
-      await this.changed();
+    for await (const { cursor, event } of session.events(run.cursor, this.closed.signal)) {
+      if (event.type === 'exited') return await this.ended(session, event);
+      this.apply(run, event);
+      run.cursor = cursor;
+      void this.changed();
     }
   }
 
@@ -388,9 +425,10 @@ export class Agent {
   }
 
   /** The process is gone: settle everything that depended on it, in one step. */
-  private async ended(session: Session, event: Extract<Event, { type: 'exited' }>): Promise<void> {
+  private async ended(session: Session | undefined, event: Extract<Event, { type: 'exited' }>): Promise<void> {
     const { record } = this;
     this.session = undefined;
+    this.lost = false;
     const input = this.sending();
     // Before anything is stored: after a crash here the whole step is repeated.
     if (input) await this.lookUp(session, input);

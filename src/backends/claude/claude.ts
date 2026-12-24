@@ -86,7 +86,7 @@ export class ClaudeBackend implements Backend {
   }
 
   async reattach(run: RunRef): Promise<Session> {
-    const { cwd } = await readFile(join(run.dir, 'run.json'), 'utf8').then(JSON.parse, () => ({ cwd: '/' }));
+    const { cwd } = await readFile(join(run.dir, 'run.json'), 'utf8').then(JSON.parse).catch(() => ({ cwd: '/' }));
     return new ClaudeSession(this.tmux, run, cwd);
   }
 

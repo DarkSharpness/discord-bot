@@ -5,21 +5,22 @@ import { it } from 'node:test';
 import { FakeBackend, FakeMachine } from '../../src/backends/fake/fake.ts';
 import { STALL_MS } from '../../src/core/agent.ts';
 import type { Origin } from '../../src/core/input.ts';
-import { person, relay, temporary, until } from '../support/agent.ts';
+import { failOnce, person, relay, temporary, until } from '../support/agent.ts';
 
-type Setup = { machine: FakeMachine; post(text: string, origin?: Origin, id?: string): Promise<string> } & Awaited<ReturnType<typeof relay>>;
+type Setup = { machine: FakeMachine; backend: FakeBackend; post(text: string, origin?: Origin, id?: string): Promise<string> } & Awaited<ReturnType<typeof relay>>;
 
 function test(title: string, body: (s: Setup) => Promise<void>, options: Parameters<typeof relay>[2] = {}): void {
   it(title, async () => {
     await using tmp = await temporary();
     const machine = new FakeMachine();
-    const r = await relay(new FakeBackend(machine), tmp.dir, options);
+    const backend = new FakeBackend(machine);
+    const r = await relay(backend, tmp.dir, options);
     const post = async (text: string, origin: Origin = person, id: string = randomUUID()) => {
       await r.agent.post({ id, origin, text, files: [] });
       return id;
     };
     try {
-      await body({ ...r, machine, post });
+      await body({ ...r, machine, backend, post });
     } finally {
       await r.agent.stop();
       r.agent.detach();
@@ -189,4 +190,85 @@ test('nobody answers for a subagent: its questions are declined', async ({ agent
   const id = await post('ask');
   await until(() => state(id) === 'done', 'the input');
   assert.ok(!shown.some((d) => d.type === 'request'));
+}, { record: { owner: 'parent' } });
+
+for (const [at, state] of [['input-read', 'sending'], ['tool', 'read']] as const) {
+  test(`a broken event stream while an input is ${state}: /kill ends the process and settles the input`, async ({ agent, backend, machine, post, state: stateOf }) => {
+    failOnce(backend, at);
+    await agent.start();
+    const id = await post('sleep 60000 A');
+    await until(() => agent.status === 'detached', 'the failure');
+    assert.equal(stateOf(id), state);
+    await agent.stop();
+    assert.deepEqual([agent.status, agent.record.run, stateOf(id)], ['stopped', undefined, 'interrupted']);
+    assert.ok(![...machine.processes.values()].some((p) => p.alive));
+    await agent.start();
+    await until(() => agent.status === 'idle', 'the start');
+  });
+}
+
+test('what the CLI did while the relay could not follow is shown before it stops', async ({ agent, backend, machine, post, state, texts }) => {
+  failOnce(backend, 'turn-start');
+  await agent.start();
+  const id = await post('reply A');
+  await until(() => agent.status === 'detached' && !machine.processes.get(agent.record.run!.id)!.turn, 'the unseen answer');
+  await agent.stop();
+  await until(() => texts().includes('A'), 'the answer');
+  assert.equal(state(id), 'done');
+});
+
+test('an event that can never be handled does not keep a run from ending', async ({ agent, machine, post, state }) => {
+  await agent.start();
+  await until(() => agent.status === 'idle', 'the start');
+  machine.onSubmit = () => false;
+  const id = await post('reply A');
+  await until(() => state(id) === 'sending', 'sending');
+  // `apply` fails on it, however often it is read.
+  machine.processes.get(agent.record.run!.id)!.emit({ get type(): 'turn-start' { throw new Error('damaged'); }, turn: 't' });
+  await until(() => agent.status === 'detached', 'the failure');
+  machine.onSubmit = () => true;
+  await agent.restart();
+  await until(() => state(id) === 'done', 'the input, sent again');
+});
+
+test('/restart recovers an agent that could not be reached after a relay restart', async ({ agent, backend, machine, post, state, restarted }) => {
+  await agent.start();
+  const id = await post('sleep 60000 A');
+  await until(() => state(id) === 'read', 'the receipt');
+  const reattach = backend.reattach.bind(backend);
+  backend.reattach = async () => { throw new Error('unreadable'); };
+  const next = await restarted();
+  assert.equal(next.agent.status, 'detached');
+  backend.reattach = reattach;
+  await next.agent.restart();
+  await until(() => next.agent.status === 'idle', 'the new process');
+  assert.equal(next.state(id), 'interrupted');
+  assert.equal([...machine.processes.values()].filter((p) => p.alive).length, 1);
+  await next.agent.stop();
+  next.agent.detach();
+});
+
+let holder: number | undefined;
+test('a run that stays out of reach ends only once its process is gone', async ({ agent, backend, post, state, restarted }) => {
+  await agent.start();
+  const id = await post('sleep 60000 A');
+  await until(() => state(id) === 'read', 'the receipt');
+  const reattach = backend.reattach.bind(backend);
+  backend.reattach = async () => { throw new Error('unreadable'); };
+  const next = await restarted();
+  holder = 4711;
+  await assert.rejects(next.agent.stop(), /End process 4711/);
+  assert.ok(next.agent.record.run);
+  holder = undefined;
+  await next.agent.stop();
+  assert.deepEqual([next.agent.status, next.state(id)], ['stopped', 'interrupted']);
+  backend.reattach = reattach;
+}, { lockHolder: () => holder });
+
+test('a subagent that cannot be followed is stopped, and its owner is told', async ({ agent, backend, post, shown }) => {
+  failOnce(backend, 'tool');
+  await agent.start();
+  const id = await post('sleep 60000 A');
+  await until(() => shown.some((d) => d.type === 'answer' && d.id === id && d.outcome === 'interrupted'), 'the answer');
+  assert.equal(agent.status, 'stopped');
 }, { record: { owner: 'parent' } });
