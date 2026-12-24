@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Answer, Backend, Event, LaunchSpec, RunRef, Session } from './backend.ts';
+import type { Answer, Backend, ContextReport, Event, LaunchSpec, RunRef, Session } from './backend.ts';
 import { UserError } from './errors.ts';
 import { nextInput, prune, stateAfterTurn, stateAfterVerdict, type Input, type InputId, type InputState, type Verdict } from './input.ts';
 import { queuedInputs, statusOf, type AgentRecord, type Display, type Run, type Status } from './record.ts';
@@ -93,14 +93,24 @@ export class Agent {
       // Earlier runs have ended and their journals were read.
       await rm(join(this.o.dir, 'runs'), { recursive: true, force: true });
       const start = record.session ? { type: 'resume' as const, session: record.session } : record.start;
-      const { name, cwd, model, effort, profile, unattended } = record;
-      const session = await this.backend.launch({ run: ref, start, name, cwd, model, effort, profile, unattended, ...this.o.launchContext(record) });
+      const { name, cwd, model, effort, profile } = record;
+      const session = await this.backend.launch({ run: ref, start, name, cwd, model, effort, profile, ...this.o.launchContext(record) });
       this.follow(session, run);
+      void this.checkVersion();
     } catch (error) {
       record.run = undefined;
       await this.changed();
       throw error;
     }
+  }
+
+  /** CLIs update themselves: say once when this version is not one the relay was tested with. */
+  private async checkVersion(): Promise<void> {
+    const version = await this.backend.untestedVersion().catch(() => undefined);
+    if (!version || version === this.record.noticedVersion) return;
+    this.record.noticedVersion = version;
+    this.display({ type: 'untested-version', version });
+    await this.changed();
   }
 
   /** Resolves once the process is gone and its end was handled. The queue is kept. */
@@ -127,6 +137,11 @@ export class Agent {
   async answer(request: string, answer: Answer): Promise<boolean> {
     if (!this.session || !this.record.requests.some((r) => r.id === request)) return false;
     return this.session.answer(request, answer);
+  }
+
+  context(): Promise<ContextReport> {
+    if (!this.session || this.record.run?.phase !== 'ready') throw new UserError(`${this.record.name} is not running.`);
+    return this.session.context();
   }
 
   async stopAt(when: 'turn-end' | 'idle'): Promise<void> {
@@ -291,6 +306,8 @@ export class Agent {
       case 'request':
         if (record.requests.some((r) => r.id === event.request.id)) return;
         record.requests.push(event.request);
+        // Nobody is there: the agent has to decide by itself.
+        if (record.unattended) return void this.session?.answer(event.request.id, { type: 'dismiss' });
         return this.display(event);
       case 'request-closed':
         if (!record.requests.some((r) => r.id === event.id)) return;

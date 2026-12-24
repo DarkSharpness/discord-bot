@@ -65,8 +65,6 @@ export interface LaunchSpec {
   mcp: McpServer[];
   /** JSON file listing the sessions native cross-agent messages may reach. */
   directory: string;
-  /** Nobody is there to answer: the backend declines questions and approvals. */
-  unattended?: boolean;
 }
 
 /** A saved session outside any run. */
@@ -112,6 +110,7 @@ export type Answer =
   /** Per question: the chosen option ids and, if allowed, free text. */
   | { type: 'answers'; answers: Record<string, { options: string[]; text?: string }> }
   | { type: 'choice'; choice: string }
+  /** Nobody will answer. */
   | { type: 'dismiss' };
 
 /** A tool call: `summary` is "Name · main argument". */
@@ -164,6 +163,7 @@ export interface Session {
   answer(request: RequestId, answer: Answer): Promise<boolean>;
   /** Works after the process is gone, too. */
   lookup(input: InputId): Promise<Lookup>;
+  context(): Promise<ContextReport>;
   /** Resolves once the process is gone. */
   stop(): Promise<void>;
   /** Everything after `after`, then live. Ends after 'exited', or when `signal` fires. */
@@ -192,8 +192,9 @@ export interface Backend {
   reattach(run: RunRef): Promise<Session>;
   /** Answer from a read-only copy; the session is not touched. Returns the copy, too. */
   ask(ref: SessionRef, question: string): Promise<{ text: string; session: SessionId }>;
-  context(ref: SessionRef, run?: RunRef): Promise<ContextReport>;
   models(): Promise<Model[]>;
+  /** The installed CLI's version, if this backend was not tested with it. */
+  untestedVersion(): Promise<string | undefined>;
   /** Command that opens the session in the CLI's own TUI, for a 'borrowed' terminal. */
   terminalCommand?(spec: Omit<LaunchSpec, 'start'>, session: SessionId): Promise<string>;
 }

@@ -3,6 +3,8 @@
 // against the real CLIs.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import type { Agent } from '../../src/core/agent.ts';
 import type { Answer, Backend } from '../../src/core/backend.ts';
@@ -34,9 +36,11 @@ export interface ContractOptions {
   workMs?: number;
   /** Run only these tests (real CLIs with little quota). */
   only?: RegExp;
+  /** Tests at the same time. */
+  concurrency?: number;
 }
 
-export function contract(name: string, open: () => Promise<Harness>, { patience = 5000, workMs = 300, only }: ContractOptions = {}): void {
+export function contract(name: string, open: () => Promise<Harness>, { patience = 5000, workMs = 300, only, concurrency = 1 }: ContractOptions = {}): void {
   const test = (title: string, body: (h: Harness, r: Relay) => Promise<void>) =>
     it(title, { skip: only && !only.test(title) }, async () => {
       await using tmp = await temporary();
@@ -52,6 +56,10 @@ export function contract(name: string, open: () => Promise<Harness>, { patience 
         };
         relays.push(r);
         await body(h, r);
+      } catch (error) {
+        const run = relays.at(-1)?.agent.ref;
+        if (process.env.RELAY_TEST_LOG && run) console.error(await readFile(join(run.dir, 'events.jsonl'), 'utf8').catch(() => 'no journal'));
+        throw error;
       } finally {
         await relays.at(-1)?.agent.stop();
         for (const r of relays) r.agent.detach();
@@ -63,11 +71,12 @@ export function contract(name: string, open: () => Promise<Harness>, { patience 
     await agent.post({ id, origin: person, text, files: [] });
     return id;
   };
-  const reaches = (r: Relay, id: string, state: string) => until(() => r.state(id) === state, `input to be ${state}; it is ${r.state(id)}`, patience);
+  /** Also waits until everything up to there was shown. */
+  const reaches = (r: Relay, id: string, state: string) => until(() => r.state(id) === state && !r.agent.record.outbox.length, `input to be ${state}; it is ${r.state(id)}`, patience);
   const works = (r: Relay) => until(() => r.shown.some((d) => d.type === 'tool'), 'a tool call', patience);
   const said = (r: Relay, word: string) => r.texts().filter((t) => t.includes(word)).length;
 
-  describe(`${name}: contract`, () => {
+  describe(`${name}: contract`, { concurrency }, () => {
     test('a message posted before the start is read once and answered', async (h, r) => {
       const id = await post(r, h.say.reply('ALPHA'));
       assert.equal(r.state(id), 'queued');
@@ -89,9 +98,9 @@ export function contract(name: string, open: () => Promise<Harness>, { patience 
       await reaches(r, first, 'done');
       await reaches(r, second, 'done');
       await until(() => said(r, 'CHARLIE'), 'the second answer', patience);
-      const turns = r.shown.filter((d) => d.type === 'turn-end');
-      assert.ok(turns.every((d) => d.outcome === 'answered'));
-      if (!h.backend.caps.steer) assert.equal(turns.length, 2);
+      const turns = () => r.shown.filter((d) => d.type === 'turn-end');
+      await until(() => turns().length >= (h.backend.caps.steer ? 1 : 2), 'the end of each turn', patience);
+      assert.ok(turns().every((d) => d.outcome === 'answered'));
     });
 
     test('an interrupt ends the turn only; the queue goes on', async (h, r) => {

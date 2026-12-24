@@ -1,11 +1,12 @@
 // The host layer with real processes, in a tmux server of its own.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import type { RunRef } from '../../src/core/backend.ts';
 import { append, follow, read } from '../../src/host/journal.ts';
+import { eventsFile, pidFile } from '../../src/host/keeper.ts';
 import { lockHolder } from '../../src/host/lock.ts';
 import { followRun, keeperOf, kept, startRun, stopRun } from '../../src/host/run.ts';
 import { Tmux } from '../../src/host/tmux.ts';
@@ -119,6 +120,23 @@ describe('run', () => {
     await done;
     assert.deepEqual(seen.at(-1), { type: 'exited', code: null });
     await until(() => !alive(cli), 'the CLI to die');
+  });
+
+  it('reports the end only once the lock is free', async () => {
+    await using tmp = await temporary();
+    const run = setup(tmp.dir, 'leaving');
+    mkdirSync(run.dir, { recursive: true });
+    // Stands in for a keeper that has written its last record but still lives.
+    const keeper = spawn('flock', ['-n', '--no-fork', run.lock, 'sleep', '30'], { stdio: 'ignore' });
+    await until(() => lockHolder(run.lock) === keeper.pid, 'the lock');
+    writeFileSync(pidFile(run.dir), String(keeper.pid));
+    append(eventsFile(run.dir), { type: 'exited', code: 0 });
+    const { seen, done } = collect(run);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.deepEqual(seen, []);
+    keeper.kill('SIGKILL');
+    await done;
+    assert.deepEqual(seen, [{ type: 'exited', code: 0 }]);
   });
 
   it('ends a run that never started', async () => {

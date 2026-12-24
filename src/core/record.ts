@@ -29,7 +29,8 @@ export type Display =
   | { type: 'session-changed' }
   /** Nothing has happened for a while and a person may have to look. */
   | { type: 'stalled'; what: 'start' | 'input' }
-  | { type: 'menu'; what: string };
+  | { type: 'menu'; what: string }
+  | { type: 'untested-version'; version: string };
 
 export interface AgentRecord {
   id: AgentId;
@@ -46,11 +47,14 @@ export interface AgentRecord {
   start: Start;
   session?: SessionId;
   run?: Run;
+  /** The untested CLI version its thread was told about. */
+  noticedVersion?: string;
   inputs: Input[];
   requests: Request[];
   outbox: Display[];
   /** 'turn-end': after the running turn. 'idle': once it also has nothing left to do. */
   stopAt?: 'turn-end' | 'idle';
+  /** Nobody reads along: its questions are declined. */
   unattended?: boolean;
 }
 

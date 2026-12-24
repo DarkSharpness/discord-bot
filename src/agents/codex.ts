@@ -8,8 +8,8 @@ import { readJsonl, reverseLines } from '../jsonl.ts';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { run } from './process.ts';
-import { summarizeTool, toolDetail } from './tools.ts';
+import { runToEnd as run } from '../host/process.ts';
+import { summarizeTool, toolDetail } from '../backends/steps.ts';
 import { withAppServer } from './codex-app-server.ts';
 import type { AgentAdapter, AskRequest, ContextRequest, DiscoveredSubagent, LaunchRequest, LaunchSpec, ModelChoice, TranscriptItem } from './types.ts';
 

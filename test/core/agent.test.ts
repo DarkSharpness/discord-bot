@@ -146,30 +146,47 @@ it('a slow start and a slow delivery are mentioned once each, and nothing is sen
   machine.startMs = 3 * STALL_MS;
   const r = await relay(new FakeBackend(machine), tmp.dir);
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-  const settle = async () => {
-    for (let i = 0; i < 50; i++) await new Promise((resolve) => setImmediate(resolve));
-  };
-  const pass = async (ms: number) => {
-    await settle();
-    t.mock.timers.tick(ms);
-    await settle();
+  // Real time: the mocked timers do not cover the disk.
+  const eventually = async (condition: () => boolean) => {
+    for (const deadline = performance.now() + 5000; !condition(); await new Promise((resolve) => setImmediate(resolve))) {
+      if (performance.now() > deadline) throw new Error('timed out');
+    }
   };
   const stalls = () => r.shown.flatMap((d) => (d.type === 'stalled' ? [d.what] : []));
   let submitted = 0;
   machine.onSubmit = () => (submitted++, false);
   await r.agent.start();
   await r.agent.post({ id: 'a', origin: person, text: 'reply A', files: [] });
-  await pass(STALL_MS - 1);
+  t.mock.timers.tick(STALL_MS - 1);
   assert.deepEqual(stalls(), []);
-  await pass(1);
-  assert.deepEqual(stalls(), ['start']);
-  await pass(2 * STALL_MS);
-  assert.equal(r.state('a'), 'sending');
-  await pass(STALL_MS);
-  await pass(STALL_MS);
+  t.mock.timers.tick(1);
+  await eventually(() => stalls().length === 1);
+  t.mock.timers.tick(2 * STALL_MS);
+  await eventually(() => r.state('a') === 'sending' && submitted === 1);
+  t.mock.timers.tick(STALL_MS);
+  await eventually(() => stalls().length === 2);
+  t.mock.timers.tick(5 * STALL_MS);
   assert.deepEqual(stalls(), ['start', 'input']);
   assert.equal(submitted, 1);
   t.mock.timers.reset();
   await r.agent.stop();
   r.agent.detach();
 });
+
+test('an untested CLI version is mentioned once per version', async ({ agent, machine, shown }) => {
+  machine.untestedVersion = '9.9';
+  const mentioned = () => shown.filter((d) => d.type === 'untested-version').length;
+  await agent.start();
+  await until(() => mentioned() === 1, 'the notice');
+  await agent.restart();
+  machine.untestedVersion = '9.10';
+  await agent.restart();
+  await until(() => mentioned() === 2, 'the second notice');
+});
+
+test('nobody answers for an unattended agent: its questions are declined', async ({ agent, post, state, shown }) => {
+  await agent.start();
+  const id = await post('ask');
+  await until(() => state(id) === 'done', 'the input');
+  assert.ok(!shown.some((d) => d.type === 'request'));
+}, { record: { unattended: true } });

@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { run } from './process.ts';
-import { summarizeTool, toolDetail } from './tools.ts';
+import { runToEnd as run } from '../host/process.ts';
+import { summarizeTool, toolDetail } from '../backends/steps.ts';
 import type { AgentAdapter, AskRequest, ContextRequest, DiscoveredSubagent, HookSignal, LaunchRequest, LaunchSpec, ModelChoice, TranscriptItem } from './types.ts';
 
 type Json = Record<string, any>;

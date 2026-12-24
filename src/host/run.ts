@@ -58,15 +58,18 @@ export async function stopRun(tmux: Tmux, run: RunRef): Promise<void> {
 
 /**
  * The records of a run's event journal, always ended by an 'exited' record,
- * even if the keeper was killed before it could write one.
+ * even if the keeper was killed before it could write one. That record comes
+ * once the lock is free: only then is the run over for everyone who asks.
  */
 export async function* followRun(tmux: Tmux, run: RunRef, offset: number, signal: AbortSignal): AsyncGenerator<Entry> {
   const finished = async () => ((await pidOf(run)) === undefined ? !(await tmux.has(run.tmux)) : !(await keeperOf(run)));
   await mkdir(run.dir, { recursive: true, mode: 0o700 });
   for await (const entry of follow(eventsFile(run.dir), offset, signal, finished)) {
+    const last = entry.record.type === 'exited';
+    while (last && (await keeperOf(run))) await sleep(POLL_MS);
     yield entry;
     offset = entry.end;
-    if (entry.record.type === 'exited') return;
+    if (last) return;
   }
   if (!signal.aborted) yield { record: { type: 'exited', code: null }, end: offset };
 }

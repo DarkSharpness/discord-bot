@@ -35,3 +35,14 @@ export function toolDetail(input: unknown, cwd: string): string | undefined {
     (typeof input === 'string' ? input : undefined);
   return detail?.trim() ? detail.trim().slice(0, 1500) : undefined;
 }
+
+/** A tool call as the relay shows it. */
+export function stepOf(name: string, input: unknown, cwd: string): { summary: string; detail?: string; description?: string } {
+  const detail = toolDetail(input, cwd);
+  const description = (input as { description?: unknown } | null)?.description;
+  return {
+    summary: summarizeTool(name, input, cwd),
+    ...(detail && { detail }),
+    ...(typeof description === 'string' && description.trim() && { description: description.trim() }),
+  };
+}

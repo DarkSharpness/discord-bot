@@ -16,7 +16,7 @@ import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { modelArgs } from './agents/codex.ts';
-import { summarizeTool, toolDetail } from './agents/tools.ts';
+import { summarizeTool, toolDetail } from './backends/steps.ts';
 import { UserError } from './agent-session.ts';
 import type { Step } from './format/activity.ts';
 

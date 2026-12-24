@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 /** Run a command to completion with `input` on stdin; killed after `timeoutMs`. */
-export function run(binary: string, argv: string[], o: { cwd: string; input: string; timeoutMs: number }): Promise<{ stdout: string; stderr: string; code: number | null }> {
+export function runToEnd(binary: string, argv: string[], o: { cwd: string; input: string; timeoutMs: number }): Promise<{ stdout: string; stderr: string; code: number | null }> {
   return new Promise((resolve, reject) => {
     const child = spawn(binary, argv, { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
@@ -21,4 +21,11 @@ export function run(binary: string, argv: string[], o: { cwd: string; input: str
     });
     child.stdin.end(o.input);
   });
+}
+
+/** The version `binary --version` reports, unless it is one of `tested`. */
+export async function untestedVersion(binary: string, tested: readonly string[]): Promise<string | undefined> {
+  const { stdout } = await runToEnd(binary, ['--version'], { cwd: '/', input: '', timeoutMs: 30_000 });
+  const version = stdout.match(/\d+(?:\.\d+)+/)?.[0];
+  return version && !tested.includes(version) ? version : undefined;
 }

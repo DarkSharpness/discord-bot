@@ -1,0 +1,171 @@
+// The Claude backend without Claude: its journals, bridge and hook script.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { text } from 'node:stream/consumers';
+import { describe, it } from 'node:test';
+import { ClaudeSession } from '../../src/backends/claude/session.ts';
+import type { Event, Request } from '../../src/core/backend.ts';
+import type { Input } from '../../src/core/input.ts';
+import { append, read } from '../../src/host/journal.ts';
+import { Tmux } from '../../src/host/tmux.ts';
+import { person, temporary, until } from '../support/agent.ts';
+
+const source = resolve(import.meta.dirname, '../../src/backends/claude');
+const tmux = new Tmux({ socket: `relay-none-${process.pid}` });
+
+/** A run whose process has ended, with these events in its journal. */
+function ended(dir: string, events: object[]): ClaudeSession {
+  mkdirSync(dir, { recursive: true });
+  for (const event of events) append(join(dir, 'events.jsonl'), event);
+  return new ClaudeSession(tmux, { id: 'r', dir, lock: join(dir, 'lock'), tmux: 'none' }, '/work');
+}
+
+const input: Input = { id: 'a', origin: person, text: 'hi', files: [], at: 0, state: { type: 'queued' } };
+const own = { kind: 'plugin', name: 'discord-relay', asUser: true };
+
+describe('lookup after the process ended', () => {
+  const history = (dir: string, rows: object[]) => {
+    const file = join(dir, 'history.jsonl');
+    writeFileSync(file, rows.map((r) => JSON.stringify(r)).join('\n') + '\n{"cut');
+    return file;
+  };
+  const row = (seconds: number, origin: object = own) => ({ type: 'user', uuid: `row-${seconds}`, timestamp: new Date(seconds * 1000).toISOString(), origin });
+
+  it('knows an input that was never handed over or never taken', async () => {
+    await using tmp = await temporary();
+    const session = ended(join(tmp.dir, 'run'), []);
+    assert.deepEqual(await session.lookup('a'), { type: 'absent' });
+    await session.submit(input, 'new-turn');
+    assert.deepEqual(await session.lookup('a'), { type: 'absent' });
+  });
+
+  it('trusts the receipt in the journal', async () => {
+    await using tmp = await temporary();
+    const session = ended(join(tmp.dir, 'run'), [{ type: 'taken', id: 'a', at: 1 }, { type: 'input-read', input: 'a', turn: 't' }]);
+    await session.submit(input, 'new-turn');
+    assert.deepEqual(await session.lookup('a'), { type: 'read', turn: 't' });
+  });
+
+  it('otherwise finds a prompt of ours in the history that is newer than the hand-over', async () => {
+    await using tmp = await temporary();
+    const cases: [object[], object][] = [
+      [[row(5), row(20, { kind: 'human' })], { type: 'absent' }],
+      [[row(5), row(20)], { type: 'read', turn: 'row-20' }],
+      [[{ type: 'attachment', uuid: 'x', timestamp: new Date(20_000).toISOString(), attachment: { type: 'queued_command', origin: own } }], { type: 'read', turn: 'x' }],
+    ];
+    for (const [n, [rows, expected]] of cases.entries()) {
+      const session = ended(join(tmp.dir, `run-${n}`), [{ type: 'ready', session: 's', transcript: history(tmp.dir, rows) }, { type: 'taken', id: 'a', at: 10_000 }]);
+      await session.submit(input, 'steer');
+      assert.deepEqual(await session.lookup('a'), expected);
+    }
+  });
+});
+
+it('translates the reports of the mod and the hooks into events', async () => {
+  await using tmp = await temporary();
+  const session = ended(join(tmp.dir, 'run'), [
+    { type: 'started', pid: 1 },
+    { type: 'prompt', text: 'typed', origin: { kind: 'composer' } },
+    { type: 'prompt', text: 'hello', origin: { kind: 'peer', name: 'other' } },
+    { type: 'prompt', text: '<task-notification>', origin: { kind: 'task-notification' } },
+    { type: 'said', text: 'Hi' },
+    { type: 'called', tool: 'Read', input: { file_path: '/work/a.ts' } },
+    { type: 'called', agent: 'sub', tool: 'Bash', input: { command: 'ls', description: 'List' } },
+    { type: 'subagent', id: 'sub', label: 'Explore', state: 'ended' },
+    { type: 'state', status: 'waiting', waitingFor: 'permission prompt' },
+    { type: 'state', status: 'waiting', waitingFor: 'dialog open' },
+    { type: 'background', count: 2 },
+    { type: 'turn-complete', turn: 't', reason: 'answer', point: 'p' },
+    { type: 'turn-complete', turn: 'u', reason: 'error', answer: 'overloaded' },
+    { type: 'exited', code: 0 },
+  ]);
+  const events: Event[] = [];
+  for await (const { event } of session.events(undefined, new AbortController().signal)) events.push(event);
+  assert.deepEqual(events, [
+    { type: 'terminal-input', text: 'typed' },
+    { type: 'terminal-input', text: 'hello', from: 'other' },
+    { type: 'text', text: 'Hi' },
+    { type: 'tool', step: { summary: 'Read · a.ts', detail: 'a.ts' } },
+    { type: 'subagent', id: 'sub', label: 'Explore', state: 'ended', steps: [{ summary: 'Bash · ls', detail: 'ls', description: 'List' }] },
+    { type: 'menu', what: null },
+    { type: 'menu', what: 'dialog open' },
+    { type: 'turn-end', turn: 't', outcome: 'answered', background: 2, point: 'p' },
+    { type: 'turn-end', turn: 'u', outcome: 'error', background: 2, error: 'overloaded' },
+    { type: 'exited', code: 0 },
+  ]);
+});
+
+describe('bridge', () => {
+  const open = (dir: string) => spawn('sh', [join(source, 'mod/bridge.sh')], { env: { ...process.env, RELAY_RUN_DIR: dir }, stdio: ['pipe', 'pipe', 'inherit'] });
+
+  it('repeats what was taken before the commands, and reports that the mod is gone', async () => {
+    await using tmp = await temporary();
+    append(join(tmp.dir, 'commands.jsonl'), { type: 'submit', id: 'a' });
+    append(join(tmp.dir, 'events.jsonl'), { type: 'taken', id: 'a', at: 1 });
+    const bridge = open(tmp.dir);
+    let printed = '';
+    bridge.stdout.on('data', (chunk) => (printed += chunk));
+    await until(() => /submit/.test(printed), 'the command');
+    append(join(tmp.dir, 'commands.jsonl'), { type: 'submit', id: 'b' });
+    await until(() => /"b"/.test(printed), 'the second command');
+    assert.deepEqual(printed.split('\n').filter(Boolean).map((l) => JSON.parse(l).type), ['taken', 'submit', 'submit']);
+    bridge.stdin.end(`${JSON.stringify({ type: 'said', text: 'last' })}\n`);
+    await once(bridge, 'exit');
+    assert.deepEqual((await read(join(tmp.dir, 'events.jsonl'), 1)).entries.map((e) => e.record.type), ['taken', 'said', 'detached']);
+  });
+
+  it('stays silent if the mod was loaded again', async () => {
+    await using tmp = await temporary();
+    const first = open(tmp.dir);
+    await until(() => { try { return readFileSync(join(tmp.dir, 'bridge'), 'utf8'); } catch { return ''; } }, 'the first bridge');
+    const second = open(tmp.dir);
+    await until(() => readFileSync(join(tmp.dir, 'bridge'), 'utf8').trim() === String(second.pid), 'the second bridge');
+    first.stdin.end();
+    await once(first, 'exit');
+    assert.equal(readFileSync(join(tmp.dir, 'events.jsonl'), 'utf8').trim(), '');
+    second.kill();
+  });
+});
+
+describe('hook script', () => {
+  const run = (dir: string, event: object) => {
+    const child = spawn(process.execPath, [join(source, 'hooks.ts')], { env: { ...process.env, RELAY_RUN_DIR: dir }, stdio: ['pipe', 'pipe', 'inherit'] });
+    child.stdin.end(JSON.stringify(event));
+    return text(child.stdout);
+  };
+  const requested = (dir: string) => until(() => {
+    try {
+      return readFileSync(join(dir, 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.type === 'request')?.request as Request;
+    } catch {
+      return undefined;
+    }
+  }, 'the request');
+  const questions = [{ question: 'Color?', header: 'C', multiSelect: true, options: [{ label: 'red', description: 'r' }, { label: 'blue', description: 'b' }] }];
+
+  it('turns an answer from the relay into the tool\'s answers', async () => {
+    await using tmp = await temporary();
+    const output = run(tmp.dir, { hook_event_name: 'PermissionRequest', tool_name: 'AskUserQuestion', tool_input: { questions } });
+    const request = await requested(tmp.dir);
+    append(join(tmp.dir, 'commands.jsonl'), { type: 'answer', request: request.id, answer: { type: 'answers', answers: { 0: { options: ['red', 'blue'], text: 'or none' } } } });
+    assert.deepEqual(JSON.parse(await output).hookSpecificOutput.decision, { behavior: 'allow', updatedInput: { questions, answers: { 'Color?': 'red, blue, or none' } } });
+  });
+
+  it('ends without a decision once the terminal has answered', async () => {
+    await using tmp = await temporary();
+    const output = run(tmp.dir, { hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'rm x' } });
+    const request = await requested(tmp.dir);
+    assert.equal(request.type === 'approval' && request.title, 'Bash · rm x');
+    append(join(tmp.dir, 'events.jsonl'), { type: 'state', status: 'busy' });
+    assert.equal(await output, '');
+    assert.deepEqual((await read(join(tmp.dir, 'events.jsonl'), 1)).entries.at(-1)!.record, { type: 'request-closed', id: request.id, by: 'terminal' });
+  });
+
+  it('counts what still runs when a turn ends', async () => {
+    await using tmp = await temporary();
+    await run(tmp.dir, { hook_event_name: 'Stop', background_tasks: [{ status: 'running' }, { status: 'completed' }], session_crons: [{}] });
+    assert.deepEqual((await read(join(tmp.dir, 'events.jsonl'), 1)).entries[0]!.record, { type: 'background', count: 2 });
+  });
+});

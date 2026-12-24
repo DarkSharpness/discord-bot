@@ -147,6 +147,7 @@ export class FakeMachine {
   onSubmit: (input: Input, process: FakeProcess) => boolean = () => true;
   /** Makes lookups fail as if there were no records. */
   forgetful = false;
+  untestedVersion: string | undefined;
 
   openedBy(session: SessionId): FakeProcess | undefined {
     return [...this.processes.values()].find((p) => p.alive && p.session === session);
@@ -178,6 +179,10 @@ class FakeSession implements Session {
     if (this.machine.forgetful) return { type: 'unknown' };
     const turn = this.process.history.read.get(input);
     return turn ? { type: 'read', turn } : { type: 'absent' };
+  }
+
+  async context(): Promise<ContextReport> {
+    return { used: 1, total: 100, categories: [], limits: [] };
   }
 
   async stop(): Promise<void> {
@@ -243,11 +248,11 @@ export class FakeBackend implements Backend {
     return { text: `${question} (after ${this.machine.histories.get(session)?.texts.length ?? 0} inputs)`, session: randomUUID() };
   }
 
-  async context(): Promise<ContextReport> {
-    return { used: 1, total: 100, categories: [], limits: [] };
-  }
-
   async models(): Promise<{ value: string; label: string }[]> {
     return [{ value: 'fake', label: 'fake' }];
+  }
+
+  async untestedVersion(): Promise<string | undefined> {
+    return this.machine.untestedVersion;
   }
 }

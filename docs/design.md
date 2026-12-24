@@ -72,8 +72,8 @@ trait Backend {
     fn launch(&self, spec: LaunchSpec) -> Result<Session>;   // spec.start says how
     fn reattach(&self, run: RunRef) -> Result<Session>;      // after a relay restart
     fn ask(&self, id: SessionId, question: &str) -> Result<String>;   // side question
-    fn context(&self, id: SessionId) -> Result<ContextReport>;
     fn models(&self) -> Vec<Model>;
+    fn untested_version(&self) -> Option<String>;
 }
 
 trait Session {
@@ -81,6 +81,7 @@ trait Session {
     fn interrupt(&self) -> Result<()>;
     fn answer(&self, request: RequestId, answer: Answer) -> Result<()>;
     fn lookup(&self, input: InputId) -> Lookup;
+    fn context(&self) -> Result<ContextReport>;
     fn stop(&self) -> Result<()>;                            // returns once the process is gone
     fn events(&self, after: Cursor) -> Stream<(Cursor, Event)>;
 }
@@ -101,7 +102,7 @@ struct Caps {
 |---|---|---|---|
 | `steer` | yes | yes | no: ACP can, but gives no receipt for it |
 | `receipt` | yes | yes | no: only the end of the turn |
-| `remote_approval` | no on accounts with the built-in organization guard (8.1) | yes | yes |
+| `remote_approval` | yes, through the settings-file hook (8.1) | yes | yes |
 | `terminal` | shared | shared | borrowed |
 
 A `RunRef` names one process: its directory (journals, settings, sockets), the agent's lock and the tmux
@@ -196,7 +197,7 @@ What the thread shows: ⏳ queued or sending, 👀 read, ✅ done, ⏹️ interr
 
 | | Our ID travels as | Read when | Lookup after a crash |
 |---|---|---|---|
-| Claude | the mod's call for that input | `$.prompt.submit` resolves [T] | the mod's journal, then plugin-origin prompts in history newer than the last confirmed one [?] |
+| Claude | the mod's call for that input | `$.prompt.submit` resolves [T] | the mod's journal, then a prompt of plugin origin in the history that is newer than the hand-over [T] |
 | Codex | `clientUserMessageId` | the `userMessage` item carries our ID; the RPC reply alone is not proof [T] | the thread history has the ID [T] |
 | Agy | nothing usable | no receipt; the prompt's response means done | `Unknown` if the process died during the turn |
 
@@ -241,8 +242,8 @@ Not every menu is a request. What can be answered where:
 | Menu | Claude | Codex | Agy |
 |---|---|---|---|
 | Question from the agent (1/2/3, free text) | both [T] | both; blocking questions tested in Plan mode only [T] | Discord [T] |
-| Permission prompt | terminal or `/keys` (8.1) | both [T] | Discord [T] |
-| Plan approval | [?] | [?] | [?] |
+| Permission prompt | both [T] | both [T] | Discord [T] |
+| Plan approval | both [T] | [?] | [?] |
 | The CLI's own menus: login, folder trust, usage limit, `/model` | terminal or `/keys` | terminal or `/keys` | terminal |
 
 The last row never reaches the relay as a request. The relay must still not leave a person guessing:
@@ -294,9 +295,23 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
   reload it skips every taken input. Taken but not read means: look it up.
 - If the mod stops while Claude lives, the bridge writes `Detached`. The queue stops and the thread is
   told. Claude Code unloads mods that crash three times. [D]
-- **Permission prompts.** The built-in guard on our Team account skips a mod's permission hook [T],
-  so these prompts are answered at the terminal or with `/keys`. They are rare in auto mode.
-  Questions are not affected.
+- The mod is copied into the run's directory at launch, so an update of the relay does not change a mod that
+  is loaded.
+- **Questions, permission prompts and plans** come through the `PermissionRequest` hook in the settings file
+  that the relay passes with `--settings`. [T] The hook waits for the relay's answer while the terminal shows
+  its own dialog; the first answer wins. Claude Code does not end the hook when the terminal answers, so it
+  watches the session state in the journal and ends itself.
+- The mod does not take part in that. The built-in guard on our Team account skips a mod's hooks on
+  permission requests, on `session.append` and on `classic.Stop`, and tells the model so; and it does not let a
+  mod pass on a tool call that is not allowed yet. [T] The mod registers none of these hooks. A `Stop` hook in
+  the settings file counts what still runs in the background when a turn ends.
+- Tool calls are reported from the finished model step (`turn.step`), because `tool.call` never fired for
+  Bash. [T]
+- **Slash commands** run through `$.command.run`. [T] They have no turn, so the mod reports one for them.
+  Only what a command returns as text reaches the thread; `/context`, for example, draws only in the terminal,
+  and the relay has its own context report.
+- The interactive CLI ignores `--resume-session-at`, so a fork at a point is made by one short turn in print
+  mode. [T] It leaves a marker message in the fork.
 
 ### 8.2 Codex
 
@@ -402,15 +417,15 @@ permission profiles, and the guards on native cross-agent messages.
 
 | # | Question | If the answer is no |
 |---|---|---|
-| 1 | Claude: does the history after `--resume` show plugin prompts well enough for the lookup? | `Unknown`, ask the person |
-| 2 | Claude: can a permission hook in the settings file, which is documented, answer from Discord? | terminal or `/keys` only |
-| 3 | Claude: do slash commands such as `/compact` work through the mod? | offer only those the mod API has |
-| 4 | Claude: does the mod load reliably with other plugins and in untrusted directories? | the launch fails with a clear message |
+| 1 | ~~Claude: does the history show plugin prompts well enough for the lookup?~~ Yes: each has its origin and time. [T] | |
+| 2 | ~~Claude: can a permission hook in the settings file answer from Discord?~~ Yes. [T] | |
+| 3 | ~~Claude: do slash commands such as `/compact` work through the mod?~~ Yes, with the limits in 8.1. [T] | |
+| 4 | ~~Claude: does the mod load with other plugins and in untrusted directories?~~ Yes; one run each. [T] | |
 | 5 | Codex: is a half-typed draft left alone when a Discord message arrives? | document it |
 | 6 | Codex: what do questions need outside Plan mode? | questions in Plan mode only |
 | 7 | Agy: do hooks show that background work has ended? | `background` stays unknown |
-| 8 | Claude: can plan approval be answered from Discord like a question? Codex and Agy: same question | terminal, or a reply in words |
-| 9 | Claude: does the mod report that the CLI waits at a menu of its own? | only the 60 s notice |
+| 8 | Codex and Agy: can plan approval be answered from Discord like a question? ~~Claude~~: yes [T] | terminal, or a reply in words |
+| 9 | ~~Claude: does the mod report that the CLI waits at a menu of its own?~~ Yes, `session.state` says what it waits for. [T] | |
 | 10 | All: does a session created by the old relay resume under the new backend with its full history? Test on copies first | that agent stays on the old code, or starts anew with a summary |
 | 11 | ~~All: is the lock released and not inherited by commands the agent started?~~ Yes, with the keeper of section 7. [T] | |
 
