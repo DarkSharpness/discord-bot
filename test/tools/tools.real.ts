@@ -27,7 +27,7 @@ describe('relay tools', { concurrency: 3 }, () => {
     it(name, { skip: !only.test(name) }, async () => {
       await using tmp = await temporary();
       const socket = `relay-tools-${name}-${process.pid}`;
-      const world = new World(tmp.dir, { [name]: open(new Tmux({ socket, drop: INHERITED_IDENTITY })) }, (run) => [process.execPath, SERVER, run]);
+      const world = new World(tmp.dir, { [name]: open(new Tmux({ socket, drop: INHERITED_IDENTITY })) }, (run) => [process.execPath, SERVER, run, 'relay']);
       const cwd = process.cwd();
       const agent = await world.agent('tester', { backend: name, model, cwd });
       const peer = await world.agent('peer');

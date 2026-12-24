@@ -1,5 +1,6 @@
 // /help: a private guide card with one page per topic, switched by buttons.
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
+import { componentId } from './ui.ts';
 
 export const HELP_TOPICS = ['start', 'collab', 'side', 'files', 'manage', 'owner'] as const;
 export type HelpTopic = (typeof HELP_TOPICS)[number];
@@ -72,7 +73,33 @@ relay 给 Claude 原生 \`SendMessage\` 和 agy 原生 \`send_message\` 都装�
 • \`/fork channel:...\`：仅 owner 可选择其他服务器的文字频道跨服 fork。`,
 };
 
+/** What differs in threads of the rewritten relay (docs/design.md). */
+const NEW_PAGES: Partial<typeof PAGES> = {
+  start: (root) => `**快速上手**
+1. 在频道里执行 \`/new dir:${root}/项目名\`：开一个子区，里面住着一个 agent（\`claude\` / \`codex\` / \`agy\`）。目录必须在 \`${root}\` 下（不存在会自动创建）；其他目录只有 owner 能用。可选 \`agent\`、\`name\`、\`model\`、\`mode\`、\`mcps\`、\`prompt\`。
+2. 在子区里 **@bot + 内容** 就是和它说话；回复 relay 发的消息也算。\`/listen on:True\` 可省掉每次 @，\`/prefs listen:True\` 设为个人默认。
+3. 消息上的表情：⏳ 排队或发送中 · 👀 已读到（agy 没有这一步）· ✅ 这一轮完成 · ⏹️ 被打断 · 🗑️ 已撤回 · ❌ 没有送达 · ❓ 不确定是否送达，按提示里的按钮决定，后面的消息会等着。
+4. **撤回**：排队中的消息（包括别的 agent 发来的 📨）点 ↩️，或删掉自己的消息。
+5. agent 停着时也能发消息，会排队，恢复后依次送达。
+6. **工具调用**折叠成一行，点 **Show N steps** 看步骤和完整参数。
+7. **提问、权限、计划确认**直接显示为按钮，也可以自己写答案；终端和 Discord 谁先答算谁的。
+8. 附件会存到本地交给它；它回复里的图片和长文会自动上传、分段。
+9. \`@bot /compact\` 压缩上下文。/clear、/reset、/new、/resume、/rewind 已禁用，新会话请在频道里用 Discord 的 /new。`,
+
+  manage: () => `**管理 agent**
+• \`/status\`：当前子区或本服所有 agent 的状态。\`/subagents\`：近期 subagent 和步骤。\`/context\`：上下文占用和额度。
+• \`/interrupt\`：只打断当前这一轮，然后继续处理排队的消息。已经启动的命令可能还在跑。
+• \`/kill\` 停进程保对话，\`/restart\` 恢复，\`/close\` 停止并归档。\`/restart\` 和 \`/new\` 的 \`mode\` 可选 trusted 或 plan。以上和 \`/rename\`、\`/avatar\`、\`/listen\` 限会话管理者或 owner。
+• \`/prefs\`：你新建 agent 时的默认设置。
+• \`/screen\` 看 Claude、Codex 的终端，\`/keys\` 按键（仅 owner）。平时用不到，只有登录、额度这类 CLI 自己的菜单才需要。
+• **在本机终端里用**：
+  - Claude、Codex：\`tmux attach -t <会话名>\`（会话名见 owner 的 /status），和 Discord 同时可用。
+  - agy：先 \`/kill\`，运行子区里给出的命令，用完退出，再 \`/restart\`。`,
+};
+
 export interface HelpContext {
+  /** The thread's agent belongs to the rewritten relay. */
+  rewrite?: boolean;
   /** One line about this channel's agent, or how to start one. */
   status: string;
   root: string;
@@ -88,15 +115,16 @@ export function helpCard(topic: HelpTopic, o: HelpContext): { content: string; c
   const prev = topics[(idx - 1 + topics.length) % topics.length]!;
   const next = topics[(idx + 1) % topics.length]!;
   const toc = topics.map((t, n) => (t === current ? `**${n + 1}.${LABELS[t]}**` : `${n + 1}.${LABELS[t]}`)).join(' · ');
-  const content = `${o.status}\n\n${PAGES[current](o.root)}\n\n-# ${toc}\n-# 完整说明：<https://github.com/DarkSharpness/discord-bot/blob/main/docs/guide.md>`.slice(0, 2000);
+  const content = `${o.status}\n\n${((o.rewrite && NEW_PAGES[current]) || PAGES[current])(o.root)}\n\n-# ${toc}\n-# 完整说明：<https://github.com/DarkSharpness/discord-bot/blob/main/docs/guide.md>`.slice(0, 2000);
+  const id = (page: string) => (o.rewrite ? componentId('help', page) : `relay:help:${o.channelId}:-:${page}`);
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-    new ButtonBuilder().setCustomId(`relay:help:${o.channelId}:-:${prev}`).setLabel('◀ 上一页').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId(id(prev)).setLabel('◀ 上一页').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
-      .setCustomId(`relay:help:${o.channelId}:-:cur`)
+      .setCustomId(id('cur'))
       .setLabel(`${idx + 1} / ${topics.length} · ${LABELS[current]}`)
       .setStyle(ButtonStyle.Primary)
       .setDisabled(true),
-    new ButtonBuilder().setCustomId(`relay:help:${o.channelId}:-:${next}`).setLabel('下一页 ▶').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId(id(next)).setLabel('下一页 ▶').setStyle(ButtonStyle.Secondary),
   );
   return { content, components: [row] };
 }

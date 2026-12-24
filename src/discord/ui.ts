@@ -1,0 +1,40 @@
+// Buttons and other small pieces of messages. A component's id is
+// `agent:<action>:<argument>`; it belongs to the agent of the thread it is in.
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, type MessageActionRowComponentBuilder } from 'discord.js';
+
+/** Only the person who asked sees the reply. */
+export const PRIVATE = { flags: MessageFlags.Ephemeral } as const;
+
+export type Row = ActionRowBuilder<MessageActionRowComponentBuilder>;
+
+export type Action =
+  | 'answer' | 'pick' | 'write' // a question, see requests.ts
+  | 'resolve' // an input whose fate is unknown
+  | 'steps' | 'subagents' | 'stop-subagent'
+  | 'screen' | 'key'
+  | 'restart' | 'fork' | 'help';
+
+export const componentId = (action: Action, argument: string | number = ''): string => `agent:${action}:${argument}`;
+
+export function parseComponentId(id: string): { action: Action; argument: string } | undefined {
+  const [, action, argument] = id.match(/^agent:([a-z-]+):(.*)$/s) ?? [];
+  return action ? { action: action as Action, argument: argument! } : undefined;
+}
+
+export function button(action: Action, argument: string | number, label: string, style = ButtonStyle.Secondary): ButtonBuilder {
+  return new ButtonBuilder().setCustomId(componentId(action, argument)).setLabel(label.slice(0, 80) || '…').setStyle(style);
+}
+
+/** Up to five buttons per row. */
+export function rows(buttons: MessageActionRowComponentBuilder[]): Row[] {
+  const out: Row[] = [];
+  for (let i = 0; i < buttons.length; i += 5) out.push(new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(buttons.slice(i, i + 5)));
+  return out;
+}
+
+export const quote = (text: string, max = 300): string => (text.length > max ? `${text.slice(0, max)}…` : text).split('\n').map((line) => `> ${line}`).join('\n');
+
+export function duration(ms: number): string {
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  return seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`;
+}

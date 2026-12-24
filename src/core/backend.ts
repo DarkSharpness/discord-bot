@@ -67,6 +67,13 @@ export interface LaunchSpec {
   directory: string;
 }
 
+/** A session as other sessions of the same CLI see it. */
+export interface LocalSession {
+  session: SessionId;
+  name: string;
+  cwd?: string;
+}
+
 /** A saved session outside any run. */
 export interface SessionRef {
   session: SessionId;
@@ -197,6 +204,8 @@ export interface Backend {
   models(): Promise<Model[]>;
   /** The installed CLI's version, if this backend was not tested with it. */
   untestedVersion(): Promise<string | undefined>;
+  /** Sessions on this machine that native messages of this CLI can reach, those of the relay included. */
+  localSessions?(): LocalSession[];
   /** Command that opens the session in the CLI's own TUI, for a 'borrowed' terminal. */
   terminalCommand?(spec: Omit<LaunchSpec, 'start'>, session: SessionId): Promise<string>;
 }

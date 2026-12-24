@@ -7,21 +7,21 @@ import { join } from 'node:path';
 import type { Agent } from '../core/agent.ts';
 import { UserError } from '../core/errors.ts';
 import { append, follow } from '../host/journal.ts';
-import type { Arguments, Tool, ToolHost } from './tool.ts';
+import { TOOL_SETS } from './index.ts';
+import type { Arguments, ToolHost } from './tool.ts';
 
 export const callsFile = (dir: string) => join(dir, 'calls.jsonl');
 export const repliesFile = (dir: string) => join(dir, 'replies.jsonl');
 
 export class ToolCalls {
   private readonly host: ToolHost;
-  private readonly tools: ReadonlyMap<string, Tool>;
+  private readonly tools = new Map(Object.values(TOOL_SETS).flat().map((tool) => [tool.name, tool]));
   private readonly log: (message: string) => void;
   /** Per agent, the run whose calls are being answered. */
   private readonly following = new Map<string, AbortController>();
 
-  constructor(host: ToolHost, tools: readonly Tool[], log: (message: string) => void) {
+  constructor(host: ToolHost, log: (message: string) => void) {
     this.host = host;
-    this.tools = new Map(tools.map((tool) => [tool.name, tool]));
     this.log = log;
   }
 

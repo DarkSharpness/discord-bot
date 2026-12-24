@@ -48,7 +48,7 @@ export function agentWindow(deliveries: readonly number[], now: number, limit: n
   return { recent, nextAt: windowMs > 0 ? recent[recent.length - limit]! + windowMs : Infinity };
 }
 
-/** Pick a name not used in the server yet: `claude`, `claude-2`, ... */
+/** Pick a name not used in the server yet: `helper`, `helper-2`, ... */
 export function uniqueName(base: string, taken: readonly string[]): string {
   const clean = base.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 28) || 'agent';
   const used = new Set(taken.map((t) => t.toLowerCase()));

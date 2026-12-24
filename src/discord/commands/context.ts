@@ -1,0 +1,33 @@
+import type { ChatInputCommandInteraction, Client } from 'discord.js';
+import type { Config } from '../../config.ts';
+import { UserError } from '../../core/errors.ts';
+import type { Fleet } from '../../core/fleet.ts';
+import type { Tmux } from '../../host/tmux.ts';
+import type { Access } from '../access.ts';
+import type { Folders } from '../folders.ts';
+import type { ServerSettings } from '../settings.ts';
+import type { AgentThread } from '../thread.ts';
+import type { Threads } from '../threads.ts';
+
+/** What commands and buttons work with. */
+export interface Context {
+  client: Client;
+  config: Config;
+  fleet: Fleet;
+  threads: Threads;
+  access: Access;
+  folders: Folders;
+  settings: ServerSettings;
+  tmux: Tmux;
+}
+
+export type Command = (c: Context, i: ChatInputCommandInteraction) => Promise<unknown>;
+
+/** The agent of the thread in which something was used. */
+export function here({ threads }: Pick<Context, 'threads'>, i: { channelId: string | null }): AgentThread {
+  const thread = threads.in(i.channelId);
+  if (!thread) throw new UserError('There is no agent in this channel. Use /new to start one.');
+  return thread;
+}
+
+export const text = (i: ChatInputCommandInteraction, name: string): string | undefined => i.options.getString(name)?.trim() || undefined;

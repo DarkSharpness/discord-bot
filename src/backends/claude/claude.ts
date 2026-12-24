@@ -5,11 +5,12 @@ import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Backend, Caps, LaunchSpec, Model, Profile, RunRef, Session, SessionId, SessionRef } from '../../core/backend.ts';
+import type { Backend, Caps, LaunchSpec, LocalSession, Model, Profile, RunRef, Session, SessionId, SessionRef } from '../../core/backend.ts';
 import { untestedVersion } from '../../host/process.ts';
 import { kept, startRun } from '../../host/run.ts';
 import type { Tmux } from '../../host/tmux.ts';
 import { askCopy, copyUpTo } from './headless.ts';
+import { localSessions } from './registry.ts';
 import { ClaudeSession } from './session.ts';
 
 const TESTED = ['2.1.358'];
@@ -95,6 +96,10 @@ export class ClaudeBackend implements Backend {
 
   untestedVersion(): Promise<string | undefined> {
     return untestedVersion(this.binary, TESTED);
+  }
+
+  localSessions(): LocalSession[] {
+    return localSessions().map(({ sessionId: session, name, cwd }) => ({ session, name, cwd }));
   }
 
   async models(): Promise<Model[]> {

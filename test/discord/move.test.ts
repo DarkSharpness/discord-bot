@@ -1,0 +1,106 @@
+// The way from the old relay code to the new one and back, on made-up records.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { it } from 'node:test';
+import { FakeBackend, FakeMachine } from '../../src/backends/fake/fake.ts';
+import { loadDefaults, type Config } from '../../src/config.ts';
+import { Relay } from '../../src/discord/bot.ts';
+import { convert, gone, losses, obstacle } from '../../src/discord/move.ts';
+import { Room } from '../../src/discord/room.ts';
+import type { RoomRecord } from '../../src/store.ts';
+import { temporary, until } from '../support/agent.ts';
+import { FakeChannel, FakeClient, FakeGuild, FakeThread, interaction } from '../support/discord.ts';
+
+function oldRoom(o: { mode?: string; channel?: string; guild?: string } = {}): RoomRecord {
+  const record = Room.newRecord({ channelId: o.channel ?? 'c', guildId: o.guild ?? 'g', name: 'veteran', kind: 'claude', cwd: '/', model: 'opus', mode: o.mode ?? 'auto', mcps: ['discord-reader'] });
+  Object.assign(record, { createdBy: 'ann', listen: true, spawnedBy: { id: 'boss', name: 'boss' }, relayMessages: ['11', '12'], checkpoints: [{ messageIds: ['11'], sessionId: 'S', uuid: 'U', at: 1 }] });
+  Object.assign(record.agent, {
+    sessionId: 'S',
+    inbox: [
+      { id: 'i1', noticeId: '21', origin: 'human', userId: 'ann', from: 'user', fromId: 'ann', text: 'reply ONE', at: 1 },
+      { id: 'i2', noticeId: '22', from: 'boss', fromId: 'boss', text: 'reply TWO', at: 2 },
+      { id: 'i3', from: 'watch on x', fromId: 'watch:x', text: 'startup', at: 3, startupAlert: { childAgentId: 'x', launchedAt: 1 } },
+      { id: 'i4', from: 'opus-1', fromId: 'subagent:key', text: 'answer', at: 4, attempting: true },
+    ],
+  });
+  return record;
+}
+
+it('converts everything that belongs to an agent', () => {
+  const { agent, thread } = convert(oldRoom());
+  assert.deepEqual([agent.name, agent.backend, agent.model, agent.profile, agent.mcps, agent.session, agent.parent], ['veteran', 'claude', 'opus', 'trusted', ['discord-reader'], 'S', 'boss']);
+  assert.deepEqual(agent.inputs.map((i) => [i.id, i.ref, i.origin.type, i.state.type]), [['21', '21', 'person', 'queued'], ['22', '22', 'agent', 'queued'], ['i4', undefined, 'subagent', 'unknown']]);
+  assert.deepEqual([thread.manager, thread.listen, thread.posted, thread.points], ['ann', true, ['11', '12'], [{ messages: ['11'], session: 'S', point: 'U' }]]);
+});
+
+it('a mode of the CLI needs a choice first; busy agents stay', () => {
+  assert.throws(() => convert(oldRoom({ mode: 'acceptEdits' })), /neither plan nor trusted/);
+  assert.equal(convert(oldRoom({ mode: 'acceptEdits' }), 'plan').agent.profile, 'plan');
+  const record = oldRoom();
+  assert.match(obstacle({ record, state: 'working' }, 0)!, /not idle/);
+  assert.match(obstacle({ record, state: 'idle' }, 1)!, /private subagents/);
+  assert.equal(obstacle({ record, state: 'idle' }, 0), undefined);
+  Object.assign(record.agent, { status: 'running', progress: { background: 2, timers: 1 } });
+  assert.match(losses(record).join(), /2 background commands.*1 scheduled/);
+});
+
+it('notices when the old process does not go away', async () => {
+  const child = spawn('sleep', ['30'], { detached: true, stdio: 'ignore' });
+  await assert.rejects(gone([child.pid!], 200), new RegExp(`still there \\(pid ${child.pid}\\)`));
+  child.kill();
+  await gone([child.pid!]);
+});
+
+it('/move takes an agent over and gives it back; /new follows the setting', async () => {
+  await using tmp = await temporary();
+  const config: Config = { ...(await loadDefaults()), dataDir: join(tmp.dir, 'data'), token: '', owners: ['owner'], allowedUsers: ['owner', 'ann'], workspaceRoots: [tmp.dir], agentIdentities: false };
+  const relay = new Relay(config);
+  const client = new FakeClient();
+  const room = new FakeThread(new FakeChannel(new FakeGuild(client, 'Home'), 'general'), 'veteran', 11);
+  Object.assign(relay.client, { channels: client.channels, guilds: client.guilds, user: client.user });
+  const machine = new FakeMachine();
+  (relay['rewritten']['o'].backends as Map<string, unknown>).set('claude', new FakeBackend(machine));
+  const record = oldRoom({ channel: room.id, guild: room.guildId });
+  record.agent.inbox.pop();
+  relay['store'].data.rooms[room.id] = record;
+  relay.rooms.set(room.id, new Room(record, relay['ctx']));
+  const use = async (user: string, command: string, options = {}) => {
+    const asked = interaction(room, user, { command, options });
+    await relay['onInteraction'](asked.interaction);
+    return asked.replies.at(-1)!;
+  };
+  const { threads } = relay['rewritten'];
+  try {
+    assert.match(await use('ann', 'move'), /limited to the relay owner/);
+    assert.match(await use('owner', 'move'), /would move to the rewritten relay/);
+    assert.equal(threads.all.length, 0);
+
+    assert.match(await use('owner', 'move', { confirm: true }), /Moved veteran/);
+    const { agent } = threads.in(room.id)!;
+    assert.deepEqual([relay.rooms.size, relay['store'].data.rooms, agent.record.id], [0, {}, record.agent.id]);
+    await until(() => /ONE$/.test(room.text.split('\n---\n').find((t) => /ONE/.test(t)) ?? '') && /\nTWO$/m.test(room.text), 'the waiting messages');
+    assert.equal(agent.record.session, 'S');
+
+    // The old code would start a real process here.
+    Room.prototype.restart = async function () {};
+    await agent.post({ id: '31', ref: '31', origin: { type: 'person', user: 'ann' }, text: 'x', files: [] });
+    await until(() => agent.record.inputs.every((i) => i.state.type === 'done'), 'the end of the work');
+    await agent.stop();
+    await agent.post({ id: '32', ref: '32', origin: { type: 'person', user: 'ann' }, text: 'later', files: ['/f'] });
+    assert.match(await use('owner', 'move', { confirm: true }), /Moved veteran back/);
+    const back = relay['store'].data.rooms[room.id]!;
+    assert.deepEqual([back.agent.id, back.agent.sessionId, back.agent.mode, back.createdBy, back.checkpoints!.some((p) => p.uuid === 'U')], [record.agent.id, 'S', 'auto', 'ann', true]);
+    assert.deepEqual(back.agent.inbox.map((m) => [m.origin, m.userId, m.noticeId, m.text]), [['human', 'ann', '32', 'later\n\nAttached files:\n- /f']]);
+    assert.deepEqual([threads.all.length, relay.rooms.size, existsSync(join(config.dataDir, 'agents', record.agent.id))], [0, 1, false]);
+
+    const asks = (command: string, where: FakeChannel | FakeThread = room.parent) => relay['isForRewritten'](interaction(where, 'ann', { command }).interaction);
+    assert.equal(asks('new'), false);
+    config.rewrite = true;
+    assert.deepEqual([asks('new'), asks('status'), asks('new', room)], [true, false, false]);
+  } finally {
+    await Promise.all(threads.all.map((t) => t.agent.stop()));
+    relay['rewritten'].stop();
+  }
+});

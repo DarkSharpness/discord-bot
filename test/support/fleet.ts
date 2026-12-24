@@ -7,7 +7,7 @@ import { Fleet } from '../../src/core/fleet.ts';
 import { newRecord, type AgentRecord, type Display } from '../../src/core/record.ts';
 import { lockHolder } from '../../src/host/lock.ts';
 import { ToolCalls } from '../../src/tools/calls.ts';
-import { TOOLS } from '../../src/tools/index.ts';
+import { TOOL_SETS } from '../../src/tools/index.ts';
 import { agentInstructions, SUBAGENT_INSTRUCTIONS } from '../../src/tools/instructions.ts';
 import { notify, Supervisor } from '../../src/tools/notices.ts';
 import type { Limits, ToolHost } from '../../src/tools/tool.ts';
@@ -47,9 +47,11 @@ export class World {
       limits: () => this.limits,
       reachable: async (from) => this.fleet.all.filter((a) => a !== from && !a.record.owner).map((agent) => ({ agent, name: agent.record.name })),
       createPeer: (by, { id, name, backend, dir: cwd, model }) => this.fleet.create(newRecord({ id, name, backend, cwd, model, profile: by.record.profile, parent: by.record.id })),
+      readable: () => this.fleet.all.map((agent) => ({ agent, channel: '#general' })),
+      messages: async () => [],
       directory: async (_, path) => path,
     };
-    this.calls = new ToolCalls(this.host, TOOLS, log);
+    this.calls = new ToolCalls(this.host, log);
     this.supervisor = new Supervisor(this.fleet, () => this.limits, log);
   }
 
@@ -61,7 +63,7 @@ export class World {
 
   /** Carry out one tool call, as the relay does. */
   call(by: Agent, tool: string, args: Record<string, unknown> = {}, id: string = randomUUID()): Promise<string> {
-    return TOOLS.find((t) => t.name === tool)!.run({ id, by, host: this.host }, args);
+    return TOOL_SETS.relay!.find((t) => t.name === tool)!.run({ id, by, host: this.host }, args);
   }
 
   close(): void {

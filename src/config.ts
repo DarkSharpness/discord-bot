@@ -50,6 +50,8 @@ export interface Config {
   agents: Record<string, AgentLaunchConfig>;
   /** Optional MCP servers selectable per session via /new mcps (inherited on /fork). */
   mcps: Record<string, OptionalMcpConfig>;
+  /** New threads use the rewritten relay (docs/design.md). Threads keep the one they were opened with. */
+  rewrite: boolean;
   /** Show tool calls as a compact, edited "activity" message. */
   /** Tool calls: 'compact' (one folded line per run, steps behind a button), 'full' (a line per call), 'off'. */
   showTools: 'compact' | 'full' | 'off';
@@ -91,6 +93,7 @@ export function defaultDataDir(): string {
 
 /** Settings re-read from config.json while the relay runs (see Relay.watchConfig). */
 export const HOT_SETTINGS = [
+  'rewrite',
   'allowedUsers',
   'allowedGuilds',
   'owners',

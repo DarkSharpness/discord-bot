@@ -38,6 +38,10 @@ export class Fleet {
     return this.all.filter((a) => a.record.owner === owner);
   }
 
+  get backends(): Backend[] {
+    return [...this.o.backends.values()];
+  }
+
   backend(name: string): Backend {
     const backend = this.o.backends.get(name);
     if (!backend) throw new UserError(`Unknown agent type "${name}". Available: ${[...this.o.backends.keys()].join(', ')}.`);
@@ -81,6 +85,20 @@ export class Fleet {
     return agent;
   }
 
+  /** Stop an agent together with its subagents, which work only for it. */
+  async stop(agent: Agent): Promise<void> {
+    for (const subagent of this.subagentsOf(agent.record.id)) await subagent.stop();
+    await agent.stop();
+  }
+
+  /** Subagents never keep rights that their owner no longer has. */
+  async restart(agent: Agent, changes: Partial<Pick<AgentRecord, 'model' | 'effort' | 'profile'>> = {}): Promise<void> {
+    const { profile } = { ...agent.record, ...changes };
+    for (const subagent of this.subagentsOf(agent.record.id)) await subagent.update((record) => { record.profile = profile; });
+    await this.stop(agent);
+    await agent.restart(changes);
+  }
+
   /** Forget a stopped agent. Its conversation stays with its CLI. */
   async remove(id: AgentId): Promise<void> {
     const agent = this.agents.get(id);
@@ -91,8 +109,10 @@ export class Fleet {
       await this.remove(subagent.record.id);
     }
     agent.detach();
+    // The last write; whatever still runs must not create the directory again.
+    const saved = agent.saved();
     this.agents.delete(id);
-    await agent.saved();
+    await saved;
     await rm(this.dirOf(id), { recursive: true, force: true });
   }
 
@@ -103,7 +123,7 @@ export class Fleet {
       record, launchContext, lockHolder, log, showRetryMs,
       backend: this.backend(record.backend),
       dir: this.dirOf(record.id),
-      save: () => document.save(),
+      save: async () => { if (this.agents.has(record.id)) await document.save(); },
       mayStillPost: (input) => this.o.mayStillPost(agent, input),
       show: (item) => this.o.show(agent, item),
     });

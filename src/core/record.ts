@@ -5,6 +5,8 @@ import type { AgentId, Input, InputId, InputState, Origin } from './input.ts';
 /** The agent's current process. Absent while it is stopped. */
 export interface Run {
   id: string;
+  /** Its tmux session, named after the agent at the time. */
+  tmux: string;
   startedAt: number;
   phase: 'starting' | 'ready' | 'detached';
   /** The last event handled. Saved together with its effects. */
@@ -25,7 +27,9 @@ export interface Run {
 /** Something to show, in order. It leaves the outbox only after it was shown. */
 export type Display =
   | Extract<Event, { type: 'text' | 'tool' | 'subagent' | 'compacting' | 'compacted' | 'warning' | 'terminal-input' | 'detached' | 'exited' | 'turn-start' | 'turn-end' | 'request' | 'request-closed' }>
-  | { type: 'input'; id: InputId; origin: Origin; state: InputState; ref?: string }
+  | { type: 'input'; id: InputId; origin: Origin; state: InputState }
+  /** It sent a message to another agent. */
+  | { type: 'sent'; to: string; text: string }
   | { type: 'session-changed' }
   /** Nothing has happened for a while and a person may have to look. */
   | { type: 'stalled'; what: 'start' | 'input' }

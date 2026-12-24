@@ -161,3 +161,19 @@ Claude、Codex 和 agy agent 均支持 `/ask` 和 `/fork`。
   - 选择 `[server]` 跨服 relay agent：仅放行 Relay MCP 的 `list_agents` / `send_message`（以 `<服务器名>/<agent名>` 标识，原生工具绝不放行）；默认单向 `→`，`bidirectional:true` 开启双向 `↔`；
   - 选择 `[local claude]` / `[local agy]`（或直接贴本机 agy UUID）：单向放行对应原生工具。
 - `/peers revoke session [bidirectional]`：撤销放行。
+
+## 8. 新版 relay（试用）
+
+配置里 `rewrite: true` 之后（改了立即生效），**新开的子区**用重写后的 relay，已有子区不变。关掉后，已经用新版开的子区仍留在新版。新版子区里的 `/help` 显示新版说明。和上面的不同之处：
+
+- **消息状态**只按 CLI 的回执显示：⏳ 排队或发送中，👀 已读到（agy 没有这一步），✅ 完成，⏹️ 被打断，🗑️ 已撤回，❌ 没有送达，❓ 不确定是否送达。❓ 时后面的消息会等着，由人点按钮决定：已送达、重发、丢弃。
+- agent **停着或启动中**也可以发消息，会按顺序排队。只要还没发出去，三种 CLI 的消息都能用 ↩️ 撤回。
+- **提问、权限、计划确认**直接是按钮，也可以自己写答案。终端和 Discord 谁先答算谁的。计划确认只有 Claude 有按钮；agy 用文字回复即可。
+- `/interrupt` 只打断当前这一轮，接着处理排队的消息。
+- agent 之间的消息超过上限时，发送方会被拒绝并得知何时可以再试，不再排在收件箱里。
+- `/screen`、`/keys` 平时用不到，只有登录、额度这类 CLI 自己的菜单才需要；agy 没有。
+- **Codex** 的终端和 Discord 可以同时用。从 Discord 发给 Codex 的斜杠指令只有 `/compact` 有效。
+- **agy 在本机终端里用**：先 `/kill`，运行子区里给出的命令，用完退出，再 `/restart`。终端里说的话不会贴到 Discord，但它自己记得。
+- `/kill` 和 `/restart` 会一并停掉它的私有 subagent。
+- 新旧两种子区里的 agent 暂时不能互相发消息。
+- `/move`（仅 owner，开着 `rewrite` 时才有）：把旧子区的 agent 搬到新版，接着原来的对话；再执行一次可以搬回去。先不带 `confirm` 执行，会列出影响。它必须空闲；还在跑的后台命令和定时唤醒可能会随旧进程结束。

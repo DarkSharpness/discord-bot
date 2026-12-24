@@ -1,0 +1,390 @@
+// Shows one agent in its Discord thread. Everything arrives as display items,
+// in order; an item that could not be shown is offered again later.
+import { join } from 'node:path';
+import type { Config } from '../config.ts';
+import type { Agent } from '../core/agent.ts';
+import type { Outcome, Point, SessionId } from '../core/backend.ts';
+import type { Document } from '../core/document.ts';
+import type { Input, InputId, InputState } from '../core/input.ts';
+import type { Display } from '../core/record.ts';
+import { countSteps } from '../format/activity.ts';
+import { renderReply } from '../format/render.ts';
+import { Activity, StepFile } from './activity.ts';
+import { isHopeless, type Chat } from './chat.ts';
+import { withinRoots } from './files.ts';
+import { withName, type Identity, type Post } from './poster.ts';
+import { Requests, type OpenRequest } from './requests.ts';
+import { button, duration, quote, rows } from './ui.ts';
+
+export interface Avatar {
+  url: string;
+  /** The message an uploaded image is attached to: its signed URL expires and is read again from there. */
+  channelId?: string;
+  messageId?: string;
+}
+
+/** A subagent's work, as /subagents lists it. */
+export interface SubagentRun {
+  id: string;
+  label: string;
+  startedAt: number;
+  endedAt?: number;
+  /** File with its steps. */
+  steps?: string;
+}
+
+/** What the relay stores about an agent's thread. */
+export interface ThreadRecord {
+  channel: string;
+  guild: string;
+  /** Who may restart, stop and rename the agent, besides the owner. */
+  manager?: string;
+  /** Every message here goes to the agent, without a mention. */
+  listen?: boolean;
+  avatar?: Avatar;
+  /** Recent messages of the relay, oldest first. */
+  posted: string[];
+  /** The last of them when the last item had been shown completely. */
+  shownUntil?: string;
+  /** Replies of the running turn. */
+  turn: string[];
+  /** Where finished turns can be forked, found by their replies. */
+  points: { messages: string[]; session: SessionId; point: Point }[];
+  requests: Record<string, OpenRequest>;
+  subagents: SubagentRun[];
+}
+
+export const newThreadRecord = (o: Pick<ThreadRecord, 'channel' | 'guild'> & Partial<ThreadRecord>): ThreadRecord =>
+  ({ posted: [], turn: [], points: [], requests: {}, subagents: [], ...o });
+
+export interface ThreadOptions {
+  agent: Agent;
+  document: Document<ThreadRecord>;
+  /** The agent's directory. */
+  dir: string;
+  chat: Chat;
+  config: Config;
+  /** Name and picture of an agent's messages. */
+  identity(agent: Agent): Promise<Identity>;
+  /** The agent with this id. */
+  other(id: string): Agent | undefined;
+  log(message: string): void;
+}
+
+const REACTION: Record<InputState['type'], string[]> = {
+  queued: ['⏳', '↩️'],
+  sending: ['⏳'],
+  read: ['👀'],
+  done: ['✅'],
+  interrupted: ['⏹️'],
+  recalled: ['🗑️'],
+  failed: ['❌'],
+  unknown: ['❓'],
+};
+
+const TYPING_MS = 8000;
+const KEEP_POSTED = 300;
+const KEEP_POINTS = 100;
+const KEEP_SUBAGENTS = 20;
+
+export class AgentThread {
+  readonly agent: Agent;
+  readonly record: ThreadRecord;
+  readonly requests: Requests;
+  /** Where the steps of its tool calls are kept. */
+  readonly stepsDir: string;
+  private readonly o: ThreadOptions;
+  private readonly activity: Activity;
+  /** After a restart or a failure, part of the next item may already be in the thread. */
+  private unsure = true;
+  private closed = false;
+  private compacting: string | undefined;
+  private typing: NodeJS.Timeout | undefined;
+  private readonly reactions = new Map<string, string>();
+  /** The steps of private subagents that are working now. */
+  private readonly subagentSteps = new Map<string, StepFile>();
+  /** Messages from people are taken one after the other, although attachments take time. */
+  private accepting: Promise<unknown> = Promise.resolve();
+
+  constructor(options: ThreadOptions) {
+    this.o = options;
+    this.agent = options.agent;
+    this.record = options.document.data;
+    this.stepsDir = join(options.dir, 'steps');
+    const post = (post: Post) => this.post(post);
+    const edit = (message: string, post: Post) => options.chat.edit(message, post);
+    this.requests = new Requests({ agent: this.agent, open: this.record.requests, post, edit });
+    this.activity = new Activity({
+      dir: this.stepsDir,
+      mode: () => options.config.showTools,
+      post: async (post) => this.post(post, await options.identity(this.agent)),
+      edit,
+      log: (message) => options.log(`${this.agent.record.name}: ${message}`),
+    });
+  }
+
+  get id(): string {
+    return this.record.channel;
+  }
+
+  async save(): Promise<void> {
+    if (!this.closed) await this.o.document.save();
+  }
+
+  /** Run after all earlier calls. */
+  inOrder<T>(task: () => Promise<T>): Promise<T> {
+    const result = this.accepting.then(task);
+    this.accepting = result.catch(() => {});
+    return result;
+  }
+
+  // ---- posting ------------------------------------------------------------------
+
+  private async post(post: Post, as?: Identity): Promise<string> {
+    const id = await this.o.chat.post(post, as);
+    this.record.posted.push(id);
+    this.record.posted.splice(0, this.record.posted.length - KEEP_POSTED);
+    return id;
+  }
+
+  /** Something the relay itself has to say. */
+  async notice(content: string, extra: Omit<Post, 'content'> = {}): Promise<string> {
+    await this.activity.close();
+    return this.post({ content: content.slice(0, 2000), ...extra });
+  }
+
+  /** Post a text, skipping parts that an earlier attempt got through. */
+  private async say(parts: readonly Post[], as?: Identity): Promise<string[]> {
+    await this.activity.close();
+    // A thread's id is older than all its messages.
+    const { shownUntil = this.id } = this.record;
+    const there = this.unsure ? await this.o.chat.after(shownUntil).catch(() => []) : [];
+    const ids: string[] = [];
+    for (const part of parts) {
+      const found = part.content.trim() ? there.findIndex((m) => [part.content, withName(part.content, as)].some((text) => m.content.trim() === text.trim())) : -1;
+      ids.push(found < 0 ? await this.post(part, as) : there.splice(found, 1)[0]!.id);
+    }
+    return ids;
+  }
+
+  /** `embeds`: local images may be uploaded. Not for text the agent did not write itself. */
+  private render(text: string, { embeds, header }: { embeds: boolean; header?: string }): Promise<Post[]> {
+    const { config } = this.o;
+    return renderReply(text, {
+      cwd: this.agent.record.cwd,
+      maxParts: config.maxReplyParts,
+      maxUploadBytes: config.maxUploadBytes,
+      header,
+      // The relay's token lives in its data directory.
+      allowEmbed: async (path) => embeds && !(await withinRoots(path, [config.dataDir], [])),
+    });
+  }
+
+  // ---- what the agent does --------------------------------------------------------
+
+  async show(item: Display): Promise<void> {
+    if (this.closed) return;
+    try {
+      await this.draw(item);
+    } catch (error) {
+      if (!isHopeless(error)) {
+        this.unsure = true;
+        throw error;
+      }
+      this.o.log(`${this.agent.record.name}: ${item.type} can not be shown: ${(error as Error).message}`);
+    }
+    this.updateTyping();
+    if (item.type === 'tool') return;
+    this.unsure = false;
+    this.record.shownUntil = this.record.posted.at(-1);
+    await this.save();
+  }
+
+  private async draw(item: Display): Promise<void> {
+    const { record, requests, o: { chat } } = this;
+    const { name } = this.agent.record;
+    switch (item.type) {
+      case 'input': return this.showInput(item.id, item.state);
+      case 'text':
+        record.turn.push(...(await this.say(await this.render(item.text, { embeds: true }), await this.o.identity(this.agent))));
+        return;
+      case 'tool': return this.activity.add(item.step);
+      case 'turn-start':
+        record.turn = [];
+        return;
+      case 'turn-end': return this.endTurn(item);
+      case 'request': {
+        if (item.request.type === 'plan') await this.say(await this.render(item.request.plan, { embeds: false }), await this.o.identity(this.agent));
+        await this.activity.close();
+        const person = this.agent.record.inputs.findLast((i) => i.origin.type === 'person')?.origin;
+        return requests.show(item.request, person?.type === 'person' ? person.user : undefined);
+      }
+      case 'request-closed': return requests.close(item.id, item.by);
+      case 'subagent': return this.showSubagent(item);
+      case 'terminal-input': {
+        const from = item.from ? `📨 from **${item.from}**, a native message` : '🖥️ from the terminal';
+        await this.say(await this.render(item.text, { embeds: false, header: `-# ${from}` }));
+        return;
+      }
+      case 'sent':
+        await this.say(await this.render(item.text, { embeds: false, header: `-# 📤 to **${item.to}**` }), await this.o.identity(this.agent));
+        return;
+      case 'compacting':
+        this.compacting = await this.notice('-# 🗜️ Compacting the conversation…');
+        return;
+      case 'compacted': {
+        const text = `-# 🗜️ Conversation compacted${item.auto ? ' automatically' : ''}${item.tokens ? ` (from ${Math.round(item.tokens / 1000)}k tokens)` : ''}`;
+        if (this.compacting) await chat.edit(this.compacting, { content: text });
+        else await this.notice(text);
+        this.compacting = undefined;
+        return;
+      }
+      case 'warning': return void (await this.notice(`⚠️ ${item.text}`));
+      case 'session-changed':
+        return void (await this.notice(`-# 🔀 **${name}** continues in another session now.`));
+      case 'menu': return void (await this.notice(`⌨️ **${name}** waits at a menu of its own (${item.what}). ${this.whereToLook}`));
+      case 'stalled':
+        return void (await this.notice(item.what === 'start'
+          ? `⏳ **${name}** is taking long to start. Messages wait in its queue. ${this.whereToLook}`
+          : `⏳ **${name}** has not taken the last message yet; it will not be sent twice. ${this.whereToLook}`));
+      case 'untested-version':
+        return void (await this.notice(`-# ℹ️ This relay was not tested with ${this.agent.record.backend} ${item.version}. If something looks wrong, say so.`));
+      case 'detached': return void (await this.notice(`⚠️ The relay lost its connection to **${name}** (${item.reason}). It may still be working. /restart connects again.`));
+      case 'exited': return this.showExit(item.code);
+      case 'answer': return; // only subagents have it, and they have no thread
+    }
+  }
+
+  private get whereToLook(): string {
+    return this.agent.backend.caps.terminal === 'shared' ? '/screen shows its terminal.' : 'If this lasts, stop it with /kill and open it in a terminal.';
+  }
+
+  private async endTurn({ outcome, error, point }: { outcome: Outcome; error?: string; point?: Point }): Promise<void> {
+    const { record } = this;
+    await this.activity.close();
+    if (outcome === 'interrupted') await this.notice('-# ⏹️ Interrupted');
+    if (outcome === 'error') await this.notice(`⚠️ The turn failed${error ? `: ${error}` : '.'}`);
+    const { session } = this.agent.record;
+    if (point && session && record.turn.length) {
+      record.points.push({ messages: record.turn, session, point });
+      record.points.splice(0, record.points.length - KEEP_POINTS);
+    }
+    record.turn = [];
+  }
+
+  private async showExit(code: number | null): Promise<void> {
+    if (this.agent.record.run) return; // restarted meanwhile
+    const { name } = this.agent.record;
+    const command = await this.agent.terminalCommand();
+    const how = code ? ` with code ${code}` : '';
+    const waiting = this.agent.queued ? ` Waiting messages: ${this.agent.queued}.` : '';
+    const terminal = command ? `\nTo work with it in a terminal, run this. Quit there before you resume it here.\n\`\`\`sh\n${command}\n\`\`\`` : '';
+    await this.notice(`⏹️ **${name}** stopped${how}. Its conversation is kept.${waiting}${terminal}`, { components: rows([button('restart', '', 'Resume')]) });
+  }
+
+  // ---- messages to the agent ------------------------------------------------------
+
+  private async showInput(id: InputId, state: InputState): Promise<void> {
+    const input = this.agent.record.inputs.find((i) => i.id === id);
+    // The thread shows when a subagent starts and ends; its answer is for the agent.
+    if (!input || input.origin.type === 'subagent') return;
+    if (!input.ref) {
+      const ref = await this.postInput(input);
+      await this.agent.update(() => { input.ref = ref; });
+    }
+    await this.react(input);
+    const link = `https://discord.com/channels/${this.record.guild}/${this.record.channel}/${input.ref}`;
+    if (state.type === 'failed') await this.notice(`❌ [This message](${link}) was not delivered: ${state.reason}`);
+    if (state.type === 'unknown') {
+      const verdict = (what: string, label: string) => button('resolve', `${what}.${id}`, label);
+      await this.notice(
+        `❓ The process ended just when [this message](${link}) was being delivered, so it is not known whether **${this.agent.record.name}** read it. Later messages wait until you decide.`,
+        { components: rows([verdict('arrived', 'It arrived'), verdict('again', 'Send again'), verdict('drop', 'Drop')]) },
+      );
+    }
+  }
+
+  /** The state now, which may be newer than the item. */
+  private async react({ ref, state }: Input): Promise<void> {
+    const emojis = REACTION[state.type];
+    if (this.reactions.get(ref!) === emojis.join()) return;
+    this.reactions.set(ref!, emojis.join());
+    // The message may have been deleted, and nothing depends on a reaction.
+    await this.o.chat.react(ref!, emojis).catch((error: Error) => this.o.log(`${this.agent.record.name}: no reaction: ${error.message}`));
+  }
+
+  /** Inputs that did not come from a message here are shown first. */
+  private async postInput({ origin, text }: Input): Promise<string> {
+    if (origin.type === 'person') return (await this.say([{ content: `-# 📋 First message, from <@${origin.user}>\n${quote(text, 1800)}` }]))[0]!;
+    if (origin.type === 'watch') return (await this.say([{ content: `-# 👁️ ${text.split('\n')[0]!.slice(0, 500)}` }]))[0]!;
+    const sender = this.o.other(origin.id);
+    const as = { ...(sender && (await this.o.identity(sender))), name: `📨 ${origin.name}` };
+    return (await this.say(await this.render(text, { embeds: false }), as))[0]!;
+  }
+
+  // ---- subagents ------------------------------------------------------------------
+
+  /** One of the CLI's own. */
+  private async showSubagent({ id, label, state, steps = [] }: Extract<Display, { type: 'subagent' }>): Promise<void> {
+    if (state !== 'ended') return this.subagentStarted(id, `🤖 subagent **${label}** started${state === 'launched' ? '; its end is not reported' : ''}`, label);
+    const file = new StepFile(this.stepsDir);
+    for (const step of steps) await file.add(step);
+    await this.subagentEnded(id, `🤖 subagent **${label}** done`, file);
+  }
+
+  /** What a private subagent of this agent has to show. */
+  async showPrivate(subagent: Agent, item: Display): Promise<void> {
+    const { id, name, backend, model } = subagent.record;
+    switch (item.type) {
+      case 'turn-start':
+        this.subagentSteps.set(id, new StepFile(this.stepsDir));
+        return this.subagentStarted(id, `🧩 **${name}** (${[backend, model].filter(Boolean).join(' · ')}) started`, name);
+      case 'tool': return this.subagentSteps.get(id)?.add(item.step);
+      case 'answer': {
+        const how = item.outcome === 'answered' ? 'answered' : `did not finish (${item.error ?? item.outcome})`;
+        await this.subagentEnded(id, `🧩 **${name}** ${how}`, this.subagentSteps.get(id));
+        this.subagentSteps.delete(id);
+        return;
+      }
+      case 'input':
+        if (item.state.type === 'failed') await this.notice(`-# 🧩 **${name}** did not get its message: ${item.state.reason}`);
+    }
+  }
+
+  private async subagentStarted(id: string, line: string, label: string): Promise<void> {
+    this.record.subagents = [...this.record.subagents, { id, label, startedAt: Date.now() }].slice(-KEEP_SUBAGENTS);
+    await this.notice(`-# ${line}`);
+  }
+
+  private async subagentEnded(id: string, line: string, file: StepFile | undefined): Promise<void> {
+    const run = this.record.subagents.findLast((s) => s.id === id && !s.endedAt);
+    if (run) Object.assign(run, { endedAt: Date.now(), ...(file?.steps.length && { steps: file.id }) });
+    const facts = [file?.steps.length && countSteps(file.steps), run && duration(Date.now() - run.startedAt)].filter(Boolean);
+    await this.notice(`-# ${[line, ...facts].join(' · ')}`, { components: file?.button });
+  }
+
+  // ---- typing ----------------------------------------------------------------------
+
+  private updateTyping(): void {
+    const working = this.agent.status === 'working';
+    if (working === !!this.typing) return;
+    clearInterval(this.typing);
+    this.typing = undefined;
+    if (!working) return;
+    const pulse = () => void (this.agent.status === 'working' ? this.o.chat.typing().catch(() => {}) : this.updateTyping());
+    this.typing = setInterval(pulse, TYPING_MS).unref();
+    pulse();
+  }
+
+  detach(): void {
+    clearInterval(this.typing);
+  }
+
+  /** Nothing is shown or stored from now on. */
+  async close(): Promise<void> {
+    this.detach();
+    const saved = this.save();
+    this.closed = true;
+    await saved;
+  }
+}

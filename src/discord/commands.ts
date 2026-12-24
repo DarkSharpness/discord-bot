@@ -4,8 +4,16 @@ import { ApplicationCommandType, ContextMenuCommandBuilder, SlashCommandBuilder 
 /** Message context-menu commands (right click / long press → Apps). */
 export const FORK_HERE = '🔀 Fork from here';
 
-export function commandDefinitions(kinds: string[]) {
+/** Only while old and new relay code exist side by side, see move.ts. */
+const MOVE = new SlashCommandBuilder()
+  .setName('move')
+  .setDescription('Owner only: move this agent to the rewritten relay, or back')
+  .addBooleanOption((o) => o.setName('confirm').setDescription('Do it (without this, only say what would happen)'))
+  .addStringOption((o) => o.setName('mode').setDescription('Permission profile, if the agent has none').addChoices(...profiles.map(value => ({ name: value, value }))));
+
+export function commandDefinitions(kinds: string[], { rewrite = false } = {}) {
   return [
+    ...(rewrite ? [MOVE] : []),
     new SlashCommandBuilder()
       .setName('new')
       .setDescription('Start an agent in a new thread')

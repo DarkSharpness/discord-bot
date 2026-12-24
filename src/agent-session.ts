@@ -1,3 +1,4 @@
+import { UserError } from './core/errors.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { access, constants, mkdir, rename, stat, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
@@ -82,7 +83,7 @@ export interface SessionContext {
 }
 
 /** Error whose message is meant for the Discord user. */
-export class UserError extends Error {}
+export { UserError };
 
 /** Keep the failure stage and part number without exposing request bodies or webhook URLs. */
 export class ReplyDeliveryError extends Error {

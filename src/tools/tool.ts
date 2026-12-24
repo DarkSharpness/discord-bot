@@ -31,8 +31,20 @@ export interface ToolHost {
   reachable(from: Agent): Promise<{ agent: Agent; name: string }[]>;
   /** Create a peer with a thread of its own, on behalf of the person `by` works for. It is not started. */
   createPeer(by: Agent, request: NewAgent): Promise<Agent>;
+  /** Agents whose threads `by` may read. */
+  readable(by: Agent): { agent: Agent; channel: string }[];
+  /** Messages in the thread of `agent`, the newest up to `before`. */
+  messages(agent: Agent, limit: number, before?: string): Promise<ThreadMessage[]>;
   /** The directory `path` means for `by`, if it may start something there. */
   directory(by: Agent, path: string): Promise<string>;
+}
+
+export interface ThreadMessage {
+  id: string;
+  at: number;
+  author: string;
+  text: string;
+  files: string[];
 }
 
 export interface Call {

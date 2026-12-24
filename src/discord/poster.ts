@@ -22,6 +22,9 @@ export interface Post {
   ping?: string[];
 }
 
+/** Without a webhook the bot posts, and the text says for whom. */
+export const withName = (content: string, as?: Identity): string => (as ? `**${as.name}**\n${content}`.slice(0, 2000) : content);
+
 const WEBHOOK_NAME = 'Agent Relay';
 
 /**
@@ -53,7 +56,7 @@ export class Poster {
         allowedMentions,
       });
     }
-    const content = as ? `**${as.name}**\n${post.content}`.slice(0, 2000) : post.content;
+    const content = withName(post.content, as);
     return channel.send({ content: content || undefined, files: post.files, components: post.components, allowedMentions });
   }
 

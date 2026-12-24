@@ -33,7 +33,12 @@ import { subagentDuration, SubagentManager } from '../subagents.ts';
 import { formatReadableMessages, parseMcpSelection } from '../mcp/reader.ts';
 import { agentMessage } from '../instructions.ts';
 import { localSessions } from '../backends/claude/registry.ts';
-import { hasAgySession, localAgySessions } from '../agy-registry.ts';
+import { createBackends, INHERITED_IDENTITY } from '../backends/index.ts';
+import { Tmux } from '../host/tmux.ts';
+import type { Profile } from '../core/backend.ts';
+import { convert, gone, losses, obstacle } from './move.ts';
+import { Service } from './service.ts';
+import { hasAgySession, localAgySessions } from '../backends/agy/registry.ts';
 import { findMenu } from '../screen.ts';
 import { Store, type RoomAvatar } from '../store.ts';
 import * as tmux from '../tmux.ts';
@@ -77,6 +82,9 @@ export class Relay {
   private readonly legacyDirectories = new Map<string, string[]>();
   private readonly directories = new Map<string, string>();
   private readonly lastHint = new Map<string, number>();
+  /** Threads of the rewritten relay. Everything about them happens there. */
+  private readonly rewritten: Service;
+  private readonly tmux: Tmux;
 
   constructor(config: Config) {
     this.config = config;
@@ -91,6 +99,19 @@ export class Relay {
       finished: async (sub, output) => {
         // No room: its thread was closed meanwhile, so nobody is waiting.
         await this.ctx.agentRoom(sub.owner)?.subagentFinished(sub, output);
+      },
+      log: (message) => this.ctx.log(message),
+    });
+    this.tmux = new Tmux({ drop: INHERITED_IDENTITY, size: config.terminal });
+    this.rewritten = new Service({
+      client: this.client,
+      config,
+      settings: this.store,
+      tmux: this.tmux,
+      backends: createBackends(this.tmux, config.agents),
+      neighbours: {
+        names: (guildId) => this.takenNames(guildId),
+        running: (guildId) => this.roomsIn(guildId).filter((r) => r.record.agent.status === 'running').length,
       },
       log: (message) => this.ctx.log(message),
     });
@@ -124,6 +145,7 @@ export class Relay {
   async start(): Promise<void> {
     await this.store.load();
     await this.subagents.load();
+    await this.rewritten.load();
     // Already running CLIs retain their old shared directory until restarted.
     const dir = join(this.config.dataDir, 'directory');
     const files = await readdir(dir).catch((e) => {
@@ -135,6 +157,8 @@ export class Relay {
       if (guild) this.legacyDirectories.set(guild, [...(this.legacyDirectories.get(guild) ?? []), join(dir, name)]);
     }
     await this.store.save(); // persist migrations
+    // A move that was cut short: the new code has the agent already.
+    for (const { channel } of this.rewritten.threads.all.map((t) => t.record)) delete this.store.data.rooms[channel];
     for (const record of Object.values(this.store.data.rooms)) {
       const room = new Room(record, this.ctx);
       room.session.prepareRestore();
@@ -144,11 +168,14 @@ export class Relay {
     this.client.once(Events.ClientReady, async (client) => {
       for (const room of this.rooms.values()) room.restore();
       this.subagents.watch();
+      await this.rewritten.start();
       this.ctx.log(`Logged in as ${client.user.tag}; ${this.rooms.size} agent(s) restored`);
       for (const guild of client.guilds.cache.values()) await this.registerCommands(guild);
     });
     this.client.on(Events.GuildCreate, (guild) => void this.registerCommands(guild));
+    this.client.on(Events.MessageDelete, (m) => void this.rewritten.onDelete(m).catch((e) => this.ctx.log(`recall: ${e.message}`)));
     this.client.on(Events.MessageDelete, (m) => void this.rooms.get(m.channelId)?.recall(m.id).catch((e) => this.ctx.log(`recall: ${e.message}`)));
+    this.client.on(Events.MessageReactionAdd, (reaction, user) => { if (!user.bot) void this.rewritten.onReaction(reaction, user.id).catch((e) => this.ctx.log(`reaction: ${e.message}`)); });
     this.client.on(Events.MessageReactionAdd, (reaction, user) => void this.onReaction(reaction.message, reaction.emoji.name, user.id, user.bot).catch((e) => this.ctx.log(`reaction: ${e.message}`)));
     this.client.on(Events.MessageCreate, (m) => void this.onMessage(m).catch((e) => this.ctx.log(`message: ${e.message}`)));
     this.client.on(Events.InteractionCreate, (i) => void this.onInteraction(i));
@@ -176,6 +203,7 @@ export class Relay {
         const fresh = await loadConfig(this.config.dataDir);
         const changed = HOT_SETTINGS.filter((k) => JSON.stringify(fresh[k]) !== JSON.stringify(this.config[k]));
         for (const key of changed) (this.config as unknown as Record<string, unknown>)[key] = fresh[key];
+        if (changed.includes('rewrite')) for (const guild of this.client.guilds.cache.values()) await this.registerCommands(guild);
         if (changed.length) this.ctx.log(`config reloaded: ${changed.join(', ')}`);
       } catch (error) {
         this.ctx.log(`config.json not reloaded (${(error as Error).message}); keeping the current settings`);
@@ -189,6 +217,7 @@ export class Relay {
     this.subagents.stopWatching();
     unwatchFile(this.configFile);
     for (const room of this.rooms.values()) room.session.stopWatching();
+    this.rewritten.stop();
     await this.directoryRefresh;
     await this.store.save();
     await this.client.destroy();
@@ -223,7 +252,7 @@ export class Relay {
   private async registerCommands(guild: Guild): Promise<void> {
     if (!this.servesGuild(guild.id)) return;
     try {
-      await guild.commands.set(commandDefinitions(Object.keys(adapters)));
+      await guild.commands.set(commandDefinitions(Object.keys(adapters), this.config));
     } catch (error) {
       this.ctx.log(`Could not register commands in ${guild.name}: ${(error as Error).message}`);
     }
@@ -456,6 +485,7 @@ export class Relay {
   private async onMessage(m: Message): Promise<void> {
     if (m.author.bot || m.webhookId || !m.inGuild() || !this.servesGuild(m.guildId)) return;
     if (!this.allowed(m.author.id, m.guildId)) return;
+    if (this.rewritten.threads.in(m.channelId)) return this.rewritten.onMessage(m);
     const room = this.rooms.get(m.channelId);
     const me = this.client.user!.id;
     const botRole = m.guild.members.me?.roles.botRole?.id;
@@ -538,15 +568,26 @@ export class Relay {
 
   private async onInteraction(i: Interaction): Promise<void> {
     if (!this.servesGuild(i.guildId)) return;
+    if (i.isChatInputCommand() && i.commandName === 'move') return this.answer(i, () => this.cmdMove(i));
+    if (this.isForRewritten(i)) return this.rewritten.onInteraction(i);
+    await this.answer(i, () => this.dispatch(i));
+  }
+
+  private async dispatch(i: Interaction): Promise<void> {
+    if (i.isAutocomplete()) return await this.autocomplete(i);
+    if (!this.allowed(i.user.id, i.guildId)) {
+      if (i.isRepliable()) await i.reply({ content: 'You are not allowed to control agents here.', flags: EPHEMERAL });
+      return;
+    }
+    if (i.isChatInputCommand()) return await this.command(i);
+    if (i.isButton()) return await this.button(i);
+    if (i.isMessageContextMenuCommand()) return await this.fromHere(i);
+  }
+
+  /** Run it, and tell the person if it fails. */
+  private async answer(i: Interaction, task: () => Promise<void>): Promise<void> {
     try {
-      if (i.isAutocomplete()) return await this.autocomplete(i);
-      if (!this.allowed(i.user.id, i.guildId)) {
-        if (i.isRepliable()) await i.reply({ content: 'You are not allowed to control agents here.', flags: EPHEMERAL });
-        return;
-      }
-      if (i.isChatInputCommand()) return await this.command(i);
-      if (i.isButton()) return await this.button(i);
-      if (i.isMessageContextMenuCommand()) return await this.fromHere(i);
+      await task();
     } catch (error) {
       const message = error instanceof UserError ? error.message : `Error: ${(error as Error).message}`;
       if (!(error instanceof UserError)) this.ctx.log(`interaction: ${(error as Error).stack}`);
@@ -554,6 +595,56 @@ export class Relay {
       const reply = { content: `⚠️ ${message}`.slice(0, 2000) };
       await (i.deferred || i.replied ? i.followUp({ ...reply, flags: EPHEMERAL }) : i.reply({ ...reply, flags: EPHEMERAL })).catch(() => {});
     }
+  }
+
+  /** Its own threads, and /new once the setting is on. */
+  private isForRewritten(i: Interaction): boolean {
+    if (this.rewritten.threads.in(i.channelId)) return true;
+    return this.config.rewrite && !this.rooms.has(i.channelId ?? '') && (i.isChatInputCommand() || i.isAutocomplete()) && i.commandName === 'new';
+  }
+
+  /** /move, in a thread of either code. */
+  private async cmdMove(i: ChatInputCommandInteraction): Promise<void> {
+    this.ownerOnly(i.user.id, '/move');
+    const confirmed = i.options.getBoolean('confirm');
+    const back = this.rewritten.threads.in(i.channelId);
+    if (back) {
+      if (!confirmed) return void (await i.reply({ content: `**${back.agent.record.name}** would go back to the old relay code and resume the same conversation. Run \`/move confirm:True\` to do it.`, flags: EPHEMERAL }));
+      await i.deferReply({ flags: EPHEMERAL });
+      await this.rewritten.moveBack(i.channelId, async (record) => {
+        this.store.data.rooms[i.channelId] = record;
+        await this.store.save();
+      });
+      const room = new Room(this.store.data.rooms[i.channelId]!, this.ctx);
+      this.rooms.set(i.channelId, room);
+      await room.restart();
+      return void (await i.editReply(`Moved ${room.name} back.`));
+    }
+    const room = this.roomFor(i);
+    const profile = (i.options.getString('mode') ?? undefined) as Profile | undefined;
+    const why = obstacle(room, room.subagents.filter((s) => s.status === 'running').length);
+    if (why) throw new UserError(why);
+    convert(room.record, profile); // fails before anything is stopped
+    if (!confirmed) {
+      const facts = losses(room.record).map((line) => `- ${line}`).join('\n');
+      return void (await i.reply({ content: `**${room.name}** would move to the rewritten relay and resume the same conversation:\n${facts}\nRun \`/move confirm:True\` to do it.`, flags: EPHEMERAL }));
+    }
+    await i.deferReply({ flags: EPHEMERAL });
+    const leaders = await this.tmux.leaders(room.record.agent.tmux);
+    await room.session.kill();
+    await gone(leaders);
+    // The old room must not take another message while its records are converted.
+    this.rooms.delete(room.id);
+    try {
+      await this.rewritten.moveHere(room.record, profile);
+    } catch (error) {
+      this.rooms.set(room.id, room);
+      throw error;
+    }
+    // If the relay ends before this is stored, start() drops the old record.
+    delete this.store.data.rooms[room.id];
+    await this.store.save();
+    await i.editReply(`Moved ${room.name}.`);
   }
 
   private roomFor(i: { channelId: string | null }): Room {
@@ -709,6 +800,7 @@ export class Relay {
 
   private takenNames(guildId: string | null, except?: Room): string[] {
     return this.roomsIn(guildId).filter((r) => r !== except).map((r) => r.name)
+      .concat(this.rewritten.threads.names(guildId ?? ''))
       .concat([...(this.pendingNames.get(guildId ?? '') ?? [])]);
   }
 
@@ -1390,12 +1482,14 @@ export class Relay {
     const room = this.rooms.get(channelId);
     if (!room) {
       const rooms = await this.visibleRooms(guildId, userId);
-      if (rooms.length === 0) return 'No agents in this server yet. Use /new.';
+      const others = await this.rewritten.list(guildId, userId);
+      if (rooms.length + others.length === 0) return 'No agents in this server yet. Use /new.';
       return rooms
         .map((r) => {
           const m = r.record.agent.model ?? r.record.agent.detectedModel;
           return `<#${r.id}> **${r.name}** · ${r.record.agent.kind}${m ? ` · ${m}` : ''} · ${icon[r.state]}${r.record.agent.inbox.length ? ` · ${r.record.agent.inbox.length} queued` : ''}`;
         })
+        .concat(others)
         .join('\n');
     }
     const a = room.record.agent;

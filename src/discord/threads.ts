@@ -1,0 +1,254 @@
+// All agents that have a Discord thread: opening, forking, renaming and closing them.
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { ChannelType, ThreadAutoArchiveDuration, type Client, type GuildTextBasedChannel, type ThreadChannel } from 'discord.js';
+import type { Config } from '../config.ts';
+import type { Agent } from '../core/agent.ts';
+import type { AgentId } from '../core/input.ts';
+import type { Profile, Start } from '../core/backend.ts';
+import { Document } from '../core/document.ts';
+import { UserError } from '../core/errors.ts';
+import type { Fleet } from '../core/fleet.ts';
+import { newRecord, type AgentRecord } from '../core/record.ts';
+import type { Access } from './access.ts';
+import { identityOf } from './avatars.ts';
+import { DiscordChat } from './chat.ts';
+import type { Folders } from './folders.ts';
+import { Poster } from './poster.ts';
+import { NAME, uniqueName } from './routing.ts';
+import { AgentThread, newThreadRecord, type Avatar, type ThreadRecord } from './thread.ts';
+
+/** The agents of the old relay code, as long as both exist. */
+export interface Neighbours {
+  names(guild: string): string[];
+  running(guild: string): number;
+}
+
+export interface NewThread {
+  /** Names the request: repeated, it returns the same agent. */
+  id?: AgentId;
+  /** A channel, or a thread without an agent. */
+  channel: GuildTextBasedChannel;
+  privately?: boolean;
+  name: string;
+  backend: string;
+  cwd: string;
+  model?: string;
+  profile: Profile;
+  mcps?: string[];
+  start?: Start;
+  /** Who asked for it. */
+  user?: string;
+  manager?: string;
+  parent?: AgentId;
+  listen?: boolean;
+  avatar?: Avatar;
+  /** Added to the first message in the thread. */
+  about?: string;
+}
+
+const FILE = 'thread.json';
+
+export class Threads {
+  private readonly client: Client;
+  private readonly config: Config;
+  private readonly fleet: Fleet;
+  private readonly access: Access;
+  private readonly folders: Folders;
+  private readonly neighbours: Neighbours;
+  private readonly log: (message: string) => void;
+  private readonly poster: Poster;
+  private readonly byAgent = new Map<AgentId, AgentThread>();
+  /** Names of agents that are being created, by server. */
+  private readonly reserved = new Set<string>();
+  private readonly opening = new Set<string>();
+
+  constructor(o: { client: Client; config: Config; fleet: Fleet; access: Access; folders: Folders; neighbours: Neighbours; log(message: string): void }) {
+    this.client = o.client;
+    this.config = o.config;
+    this.fleet = o.fleet;
+    this.access = o.access;
+    this.folders = o.folders;
+    this.neighbours = o.neighbours;
+    this.log = o.log;
+    this.poster = new Poster(o.client, o.config.agentIdentities);
+  }
+
+  async load(): Promise<void> {
+    for (const agent of this.fleet.all) {
+      if (agent.record.owner) continue;
+      const document = await Document.load<ThreadRecord>(join(this.fleet.dirOf(agent.record.id), FILE)).catch(() => undefined);
+      if (document) this.add(agent, document);
+      else this.log(`${agent.record.name} has no thread`);
+    }
+  }
+
+  private add(agent: Agent, document: Document<ThreadRecord>): AgentThread {
+    const thread = new AgentThread({
+      agent, document,
+      dir: this.fleet.dirOf(agent.record.id),
+      chat: new DiscordChat(this.client, this.poster, document.data.channel),
+      config: this.config,
+      identity: (other) => identityOf(this.client, this.config, other, this.of(other.record.id)),
+      other: (id) => this.fleet.get(id),
+      log: this.log,
+    });
+    this.byAgent.set(agent.record.id, thread);
+    return thread;
+  }
+
+  get all(): AgentThread[] {
+    return [...this.byAgent.values()];
+  }
+
+  of(agent: AgentId): AgentThread | undefined {
+    return this.byAgent.get(agent);
+  }
+
+  in(channel: string | null): AgentThread | undefined {
+    return this.all.find((thread) => thread.id === channel);
+  }
+
+  inGuild(guild: string | null): AgentThread[] {
+    return this.all.filter((thread) => thread.record.guild === guild);
+  }
+
+  // ---- names ---------------------------------------------------------------------
+
+  names(guild: string): string[] {
+    const reserved = [...this.reserved].filter((r) => r.startsWith(`${guild}/`)).map((r) => r.slice(guild.length + 1));
+    return [...this.inGuild(guild).map((t) => t.agent.record.name), ...reserved];
+  }
+
+  /** `wanted` if it is free, or a free name made from `base`. */
+  freeName(guild: string, wanted: string | undefined, base: string, except?: AgentThread): string {
+    const taken = [...this.names(guild), ...this.neighbours.names(guild)].filter((name) => name !== except?.agent.record.name);
+    if (!wanted) return uniqueName(base.slice(0, 28), taken);
+    if (!NAME.test(wanted)) throw new UserError('A name may use letters, digits, - and _ (at most 32).');
+    if (taken.some((name) => name.toLowerCase() === wanted.toLowerCase())) throw new UserError(`An agent named ${wanted} already exists in this server.`);
+    return wanted;
+  }
+
+  // ---- opening -------------------------------------------------------------------
+
+  /** Create an agent with its thread. It is not started. */
+  async open(o: NewThread): Promise<AgentThread> {
+    const known = o.id && this.of(o.id);
+    if (known) return known;
+    const guild = o.channel.guildId;
+    const name = this.freeName(guild, o.name, o.backend);
+    const [slot, place] = [`${guild}/${name}`, o.channel.id];
+    if (o.channel.isThread()) {
+      if (this.in(place) || this.opening.has(place)) throw new UserError('This thread already has an agent.');
+      this.opening.add(place);
+    }
+    this.reserved.add(slot);
+    try {
+      return await this.create(o, name);
+    } finally {
+      this.reserved.delete(slot);
+      this.opening.delete(place);
+    }
+  }
+
+  private async create(o: NewThread, name: string): Promise<AgentThread> {
+    const { id = randomUUID(), backend, cwd, model, profile, mcps, start, parent } = o;
+    this.fleet.backend(backend);
+    const channel = await this.newThread(o, name);
+    // The record of the thread first: an agent without one could not be shown.
+    const document = new Document(join(this.fleet.dirOf(id), FILE), newThreadRecord({ channel: channel.id, guild: channel.guildId, manager: o.manager, listen: o.listen, avatar: o.avatar }));
+    await document.save();
+    const agent = await this.fleet.create(newRecord({ id, name, backend, cwd, model, profile, parent, ...(mcps && { mcps }), ...(start && { start }) }));
+    const thread = this.add(agent, document);
+    const facts = [backend, model, profile, mcps?.length && `mcps: ${mcps.join(', ')}`].filter(Boolean).join(' · ');
+    const talk = o.listen ? '👂 Every message here goes to it (start with `//` to talk without it).' : 'Mention me in this thread to talk to it.';
+    await thread.notice([`🚀 **${name}** (${facts}) in ${await this.folders.shown(cwd)}`, ...(o.about ? [`-# ${o.about}`] : []), `${talk} New here? \`/help\``].join('\n'))
+      .catch((error: Error) => this.log(`${name}: not announced: ${error.message}`));
+    return thread;
+  }
+
+  /** Take over an agent whose records were made elsewhere (move.ts). It is not started. */
+  async adopt(agent: AgentRecord, thread: ThreadRecord): Promise<AgentThread> {
+    this.fleet.backend(agent.backend);
+    const document = new Document(join(this.fleet.dirOf(agent.id), FILE), thread);
+    await document.save();
+    return this.add(await this.fleet.create(agent), document);
+  }
+
+  /** Forget a stopped agent, but leave its Discord thread alone. */
+  async release(thread: AgentThread): Promise<void> {
+    const { id } = thread.agent.record;
+    await thread.close();
+    await this.fleet.remove(id);
+    this.byAgent.delete(id);
+  }
+
+  private async newThread({ channel, privately, user }: NewThread, name: string): Promise<ThreadChannel> {
+    if (channel.isThread()) return channel;
+    const options = { name, autoArchiveDuration: ThreadAutoArchiveDuration.OneWeek };
+    let thread: ThreadChannel;
+    if (channel.type === ChannelType.GuildText && privately) thread = await channel.threads.create({ ...options, type: ChannelType.PrivateThread, invitable: false });
+    else if (!privately && (channel.type === ChannelType.GuildText || channel.type === ChannelType.GuildAnnouncement)) thread = await channel.threads.create(options);
+    else throw new UserError(privately ? 'A private thread needs a text channel.' : 'Agents start in a text channel or a thread.');
+    // Without being added, nobody would find a private thread.
+    if (user) await thread.members.add(user).catch((error: Error) => { if (privately) throw error; });
+    return thread;
+  }
+
+  /** The channel that holds this thread. */
+  async parentOf(thread: AgentThread): Promise<GuildTextBasedChannel> {
+    const channel = await this.client.channels.fetch(thread.id);
+    const parent = channel?.isThread() ? channel.parent : undefined;
+    if (!parent?.isTextBased()) throw new UserError("Could not find this thread's channel.");
+    return parent;
+  }
+
+  /** A new agent that continues a copy of the conversation of `source`. */
+  async fork(source: AgentThread, start: Extract<Start, { type: 'fork' }>, { user, name, to }: { user: string; name?: string; to?: string }): Promise<AgentThread> {
+    const { record: agent } = source.agent;
+    const { guild, listen, avatar, manager } = source.record;
+    const owner = this.access.isOwner(user);
+    if (!owner && !(await this.folders.inWorkspace(agent.cwd))) throw new UserError('Only the relay owner can fork outside the workspace.');
+
+    const channel = to ? await this.client.channels.fetch(to).catch(() => null) : await this.parentOf(source);
+    if (!channel || channel.isDMBased() || (channel.type !== ChannelType.GuildText && channel.type !== ChannelType.GuildAnnouncement)) throw new UserError('Choose a text or announcement channel.');
+    if (!this.access.serves(channel.guildId)) throw new UserError('This relay does not serve that server.');
+    if (channel.guildId !== guild) this.access.ownerOnly(user, 'Forking to another server');
+    const scope = this.access.scope(source.id);
+    if (!scope.parentId) throw new UserError("Cannot verify who may see this thread's channel.");
+    if (!owner) {
+      if (!channel.permissionsFor(user)?.has(['ViewChannel', 'SendMessagesInThreads'])) throw new UserError('You cannot write in threads of that channel.');
+      if (scope.isPrivate && channel.id !== scope.parentId) throw new UserError('A private conversation must stay in its channel.');
+    }
+
+    const here = channel.guildId === guild;
+    const fork = await this.open({
+      channel, user, manager, listen, start,
+      privately: !!scope.privateThreadId,
+      name: this.freeName(channel.guildId, name, `${agent.name}-fork`),
+      backend: agent.backend, cwd: agent.cwd, model: agent.model, profile: agent.profile, mcps: [...agent.mcps],
+      avatar: avatar && { ...avatar },
+      about: `🔀 Forked from **${agent.name}** (${here ? `<#${source.id}>` : `[there](https://discord.com/channels/${guild}/${source.id})`}). It knows that conversation; the original is not affected.`,
+    });
+    await source.notice(`-# 🔀 **${fork.agent.record.name}** was forked from this conversation → ${here ? `<#${fork.id}>` : 'another server'}`).catch(() => {});
+    return fork;
+  }
+
+  // ---- changing -------------------------------------------------------------------
+
+  /** False if Discord did not accept the new title; it allows two changes in ten minutes. */
+  async rename(thread: AgentThread, name: string): Promise<boolean> {
+    this.freeName(thread.record.guild, name, name, thread);
+    await thread.agent.update((record) => { record.name = name; });
+    const channel = await this.client.channels.fetch(thread.id);
+    return !!channel?.isThread() && channel.setName(name).then(() => true, () => false);
+  }
+
+  /** Stop the agent, forget it, and archive its thread. */
+  async close(thread: AgentThread): Promise<void> {
+    await this.fleet.stop(thread.agent);
+    await this.release(thread);
+    const channel = await this.client.channels.fetch(thread.id).catch(() => null);
+    if (channel?.isThread()) await channel.setArchived(true).catch(() => {});
+  }
+}

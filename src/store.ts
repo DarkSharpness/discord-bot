@@ -202,8 +202,8 @@ export interface TrackedMessage {
 /** A local non-relay session (outside Discord) that agents of one server may message natively. */
 export interface AllowedPeer {
   sessionId: string;
-  /** 'claude' (default for older entries) or 'agy'. */
-  kind?: 'claude' | 'agy';
+  /** The CLI it belongs to. */
+  kind: string;
   /** Name and directory when it was allowed, for display. */
   name: string;
   cwd: string;
@@ -235,6 +235,7 @@ export interface State {
 
 /** Bring state written by older versions up to date. */
 function migrate(state: State): State {
+  for (const peer of Object.values(state.peers).flat()) peer.kind ??= 'claude';
   const taken = new Map<string, Set<string>>();
   for (const room of Object.values(state.rooms)) {
     const old = room as RoomRecord & { agents?: AgentRecord[]; authorship?: Record<string, string>; defaultHandle?: string; title?: string };

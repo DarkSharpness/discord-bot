@@ -29,7 +29,7 @@ export const spawnSubagent: Tool = {
     const owner = by.record.id;
     const subagent = host.fleet.get(id) ?? (await host.fleet.create(newRecord({
       id, backend, cwd, owner, model, effort: optional(args, 'effort'),
-      name: freeName(model ?? backend, host.fleet.subagentsOf(owner).map((s) => s.record.name)),
+      name: freeName(model ?? backend, [...host.fleet.subagentsOf(owner).map((s) => s.record.name), ...(await host.reachable(by)).map((r) => r.name)]),
       profile: by.record.profile,
     })));
     await subagent.post({ id: `task-${id}`, origin: { type: 'owner', id: owner, name: by.record.name }, text, files: [] });

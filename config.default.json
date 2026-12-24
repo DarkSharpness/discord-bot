@@ -31,6 +31,7 @@
       "description": "Read same-server public Discord agent sessions (messages + session_id/transcript)"
     }
   },
+  "rewrite": false,
   "showTools": "compact",
   "agentIdentities": true,
   "maxAgentTurns": 100,

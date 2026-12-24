@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { describe, it } from 'node:test';
+import { after, describe, it } from 'node:test';
 import type { Agent } from '../../src/core/agent.ts';
 import type { Input } from '../../src/core/input.ts';
 import { append, read } from '../../src/host/journal.ts';
@@ -226,7 +226,8 @@ describe('transport', { concurrency: 4 }, () => {
     await w.agent('b');
     const run = join(dir, 'run');
     mkdirSync(run);
-    const server = spawn(process.execPath, [resolve(import.meta.dirname, '../../src/tools/server.ts'), run], { env: { ...process.env, RELAY_REPLY_MS: '1500' }, stdio: ['pipe', 'pipe', 'inherit'] });
+    const server = spawn(process.execPath, [resolve(import.meta.dirname, '../../src/tools/server.ts'), run, 'relay'], { env: { ...process.env, RELAY_REPLY_MS: '1500' }, stdio: ['pipe', 'pipe', 'inherit'] });
+    after(() => server.kill());
     const replies = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
     const ask = async (id: number, method: string, params = {}) => {
       server.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
@@ -238,7 +239,7 @@ describe('transport', { concurrency: 4 }, () => {
     assert.ok(late.isError && /not known whether/.test(late.content[0].text));
     w.calls.follow(a, run);
     const send = (await ask(4, 'tools/call', { name: 'send_message', arguments: { to: 'b', message: 'hi' } })).result;
-    assert.deepEqual([send.isError, send.content[0].text], [undefined, 'Stored for b (now idle).']);
+    assert.deepEqual([send.isError, send.content[0].text], [undefined, 'Stored for b, which was idle.']);
     server.stdin.end();
   });
 });

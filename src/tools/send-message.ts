@@ -39,18 +39,23 @@ export const sendMessage: Tool = {
     const found = await peer(call, to);
     if (!found) throw new UserError(`There is no agent "${to}" that you can message. See list_agents.`);
     const { agent, name } = found;
-    const { limits } = host;
-    const again = agent.record.inputs.some((i) => i.id === call.id) ? undefined : acceptsAgainAt(agent.record.inputs, Date.now(), limits());
+    const limits = host.limits();
+    const again = agent.record.inputs.some((i) => i.id === call.id) ? undefined : acceptsAgainAt(agent.record.inputs, Date.now(), limits);
     if (again !== undefined) {
       const when = again === Infinity ? 'once a person has written to it' : `in ${Math.max(1, Math.ceil((again - Date.now()) / 60_000))} min`;
-      throw new UserError(`${name} has received ${limits().messages} messages from agents and accepts no more for now. The message was not sent. Try again ${when}, or put what you have to say into one message.`);
+      throw new UserError(`${name} has received ${limits.messages} messages from agents and accepts no more for now. The message was not sent. Try again ${when}, or put what you have to say into one message.`);
     }
-    await agent.post({ id: call.id, origin: { type: 'agent', id, name: sender }, text, files: [] });
+    // Before this message sets it to work.
+    const now = workOf(agent).text;
+    // The name under which the receiver can reply.
+    const from = (await host.reachable(agent)).find((r) => r.agent === by)?.name ?? sender;
+    const added = await agent.post({ id: call.id, origin: { type: 'agent', id, name: from }, text, files: [] });
+    if (added) await by.announce({ type: 'sent', to: name, text });
     // It has reported: there is nothing left to watch for.
     if (agent.record.watches.some((w) => w.agent === by.record.id)) {
       await agent.update((record) => { record.watches = record.watches.filter((w) => w.agent !== by.record.id); });
     }
     if (agent.status === 'stopped') return `Stored for ${name}, which is stopped: it reads the message once a person starts it again.`;
-    return `Stored for ${name} (now ${workOf(agent).text}).`;
+    return `Stored for ${name}, which was ${now}.`;
   },
 };

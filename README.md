@@ -38,7 +38,7 @@ For log records above 32 MiB, the relay reads a bounded header. Known Codex tool
 
 The defaults for every setting are in [`config.default.json`](config.default.json). Keep your own values in `config.json` in the data directory, which overrides them key by key; do not edit the shipped file.
 
-`config.json` keys (all optional, but at least one of `allowedUsers` / `allowedGuilds` is required). Access lists, limits, `workspaceRoots`, `showTools` and `requireMention` take effect when the file is saved; the other keys need a restart:
+`config.json` keys (all optional, but at least one of `allowedUsers` / `allowedGuilds` is required). Access lists, limits, `workspaceRoots`, `showTools`, `rewrite` and `requireMention` take effect when the file is saved; the other keys need a restart:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -50,6 +50,7 @@ The defaults for every setting are in [`config.default.json`](config.default.jso
 | `workspaceRoots` | `[$HOME]` | Suggestions for the `dir` option; a missing `dir` inside one of these is created. |
 | `defaultAgent` | `"claude"` | Agent kind used when `/new` gets no `agent`. |
 | `agents` | claude, codex, agy | Per kind: `command`, extra `args`, default `model`, `mode` (defaults to Claude `auto`, Codex/agy `bypass`), and webhook `avatarURL`. |
+| `rewrite` | `false` | New threads use the rewritten relay ([design](docs/design.md), section 11). Existing threads stay as they are. |
 | `showTools` | `"compact"` | Tool calls between two pieces of agent text: `"compact"` folds them into one line with a **Show N steps** button opening a single paginated ephemeral card (Level 1 compact summary with shortened paths → Level 2 full details + `↩ Back to message` link); `"full"` shows a line per call; `"off"` hides them. |
 | `agentIdentities` | `true` | Post replies through a webhook under each agent's name. |
 | `maxAgentsPerServer` | `12` | Running agents per server above which `spawn_agent` is refused. |

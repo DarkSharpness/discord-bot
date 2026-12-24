@@ -77,7 +77,8 @@ export class Agent {
 
   async start(): Promise<void> {
     if (this.record.run) throw new UserError(`${this.record.name} is already running.`);
-    const run: Run = { id: randomUUID(), startedAt: Date.now(), phase: 'starting', activeAt: Date.now() };
+    const { name, id } = this.record;
+    const run: Run = { id: randomUUID(), tmux: `relay-${name}-${id.slice(0, 6)}`, startedAt: Date.now(), phase: 'starting', activeAt: Date.now() };
     const ref = this.runRef(run);
     if (this.o.lockHolder(ref.lock)) throw new UserError(`${this.record.name} is still open in a terminal. Quit it there first.`);
     this.record.run = run;
@@ -164,9 +165,17 @@ export class Agent {
     return this.record.run && this.runRef(this.record.run);
   }
 
-  private runRef(run: Run): RunRef {
-    const { name, id } = this.record;
-    return { id: run.id, dir: join(this.o.dir, 'runs', run.id), lock: join(this.o.dir, 'lock'), tmux: `relay-${name}-${id.slice(0, 6)}` };
+  private runRef({ id, tmux }: Pick<Run, 'id' | 'tmux'>): RunRef {
+    return { id, dir: join(this.o.dir, 'runs', id), lock: join(this.o.dir, 'lock'), tmux };
+  }
+
+  /** The command that opens a stopped agent's session in the CLI's own TUI, if that is the way to do it. */
+  async terminalCommand(): Promise<string | undefined> {
+    const { record, backend } = this;
+    if (!backend.terminalCommand || record.run || !record.session) return undefined;
+    const { name, cwd, model, effort, profile } = record;
+    const run = this.runRef({ id: 'terminal', tmux: '' });
+    return backend.terminalCommand({ run, name, cwd, model, effort, profile, ...this.o.launchContext(record, run) }, record.session);
   }
 
   // ---- input --------------------------------------------------------------------
@@ -186,6 +195,12 @@ export class Agent {
   /** Change what the relay remembers about this agent. Resolves once it is stored. */
   update(change: (record: AgentRecord) => void): Promise<void> {
     change(this.record);
+    return this.changed();
+  }
+
+  /** Show something in this agent's thread that did not come from its session. */
+  announce(item: Display): Promise<void> {
+    this.display(item);
     return this.changed();
   }
 
@@ -400,13 +415,15 @@ export class Agent {
     if (this.showing) return;
     this.showing = true;
     const { outbox } = this.record;
+    let failed: Display | undefined;
     while (outbox.length && !this.closed.signal.aborted) {
       try {
         await this.o.show(outbox[0]!);
         outbox.shift();
         await this.o.save();
       } catch (error) {
-        this.o.log(`${this.record.name}: could not show ${outbox[0]?.type}: ${(error as Error).message}`);
+        if (outbox[0] !== failed) this.o.log(`${this.record.name}: could not show ${outbox[0]?.type}: ${(error as Error).message}`);
+        failed = outbox[0];
         await new Promise((resolve) => setTimeout(resolve, this.o.showRetryMs ?? 5000).unref());
       }
     }
@@ -447,6 +464,6 @@ export class Agent {
   }
 }
 
-function shownInput({ id, origin, state, ref }: Input): Display {
-  return { type: 'input', id, origin, state, ...(ref !== undefined && { ref }) };
+function shownInput({ id, origin, state }: Input): Display {
+  return { type: 'input', id, origin, state };
 }

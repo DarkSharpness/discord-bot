@@ -394,7 +394,7 @@ happened. If the relay does not answer in time, the tool says that the outcome i
 |---|---|
 | Relay restarts | processes keep running; events are read on from the stored cursor |
 | Relay dies while `Sending` | the receipt is in the journal or history, or the input is looked up |
-| Relay dies while posting to Discord | the thread is checked for that post; if unclear, post again. For display, a repeat is better than a gap |
+| Relay dies while posting to Discord | parts that are in the thread already are skipped, the rest is posted; if unclear, post again. For display, a repeat is better than a gap |
 | CLI dies | `Exited`; running inputs become `Interrupted`; a `Sending` one is looked up once the lock is free |
 | CLI is slow to start | inputs stay queued; one notice after 60 s; nothing is sent again |
 | CLI updates itself | a notice when the version is not one we tested |
@@ -425,6 +425,32 @@ this proves too slow.
 
 The old code is frozen meanwhile. It gets no fixes and no adapter to the new interface.
 
+**Side by side (step 6).** `discord/service.ts` is the whole new relay: it gets Discord's events and owns
+everything else about its agents. During the trial the old `bot.ts` keeps the Discord client, the command
+registration and the watching of `config.json`, and passes on
+
+- every event in a thread that belongs to the new code, always;
+- `/new` outside an old thread, if the setting `rewrite` is on. It is off by default and needs no restart.
+
+Turning the setting off again leaves the threads opened meanwhile where they are. `/peers` and `/file` used outside
+a thread are still answered by the old code. Both kinds share `state.json` for personal defaults and `/peers`,
+and names are unique across both. The new code keeps one directory per agent, `agents/<id>/`:
+
+| File | Written by |
+|---|---|
+| `agent.json` | `core/`: queue, session, process, what is still to be shown |
+| `thread.json` | `discord/`: thread, manager, avatar, recent messages, fork points |
+| `directory.json` | `discord/`: whom native messages may reach |
+| `lock`, `runs/<id>/` | `host/` and the backend |
+| `steps/`, `attachments/` | `discord/` |
+| `old.json` | the record before a move |
+
+**Step 7 deletes** `src/agents/`, `src/mcp/`, `src/agent-session.ts`, `src/subagents.ts`, `src/instructions.ts`,
+`src/jsonl.ts`, `src/tmux.ts`, `src/hooks/{hook,inject}.ts`, `src/discord/{room,panels,move}.ts`, most of
+`src/discord/bot.ts` (what remains: client, commands, configuration), the old pages in `help.ts`, the room part of
+`store.ts`, and the native modes in `profiles.ts`. `src/hooks/{guard,agy-guard}.ts` must stay until no process
+started by the old code is left, because those name the files by their path.
+
 **Moving an existing agent.** Conversations belong to the CLIs, so an agent moves by being stopped
 and resumed under the new backend with the same native session ID. Its thread, name, avatar,
 directory, model, permission profile, optional MCP servers and waiting messages are carried over.
@@ -433,8 +459,13 @@ directory, model, permission profile, optional MCP servers and waiting messages 
   first, because two writers lose messages.
 - Commands still running in the background and scheduled wake-ups may end with the old process. The
   relay lists what it knows of before it moves an agent.
-- Old private subagents (`spawn_subagent`) are not moved. They can finish under the old code.
+- Old private subagents (`spawn_subagent`) are not moved. While one is running, its agent cannot move either,
+  because the answer would find nobody.
+- A message the old code may have typed already arrives as `Unknown`, so a person decides.
 - The old record is kept, so an agent can go back the same way until the old code is deleted.
+- An agent whose mode is neither `plan` nor `trusted` moves only after one of them was chosen.
+- The owner does it with `/move` in the agent's thread, which first says what would happen. The command exists only
+  while `rewrite` is on.
 
 **Kept after a review:** Markdown and image rendering, file upload, posting, configuration,
 permission profiles, and the guards on native cross-agent messages.
@@ -445,6 +476,10 @@ permission profiles, and the guards on native cross-agent messages.
 - `/interrupt` behaves the same everywhere.
 - Status reactions come from receipts. ❓ means unknown, not "took too long".
 - An agent over the message limit is refused instead of queued.
+- Questions, permission prompts and plans have their own buttons instead of a picture of the terminal.
+- `/subagents` lists the last ten, without pages.
+- `list_readable_sessions` gives the native session id but no longer the path of the transcript.
+- `/kill` and `/restart` also stop the agent's private subagents.
 
 ## 12. To verify before building on it
 

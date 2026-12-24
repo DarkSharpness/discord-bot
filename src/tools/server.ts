@@ -1,15 +1,15 @@
 // The MCP server that each agent's CLI starts. It offers the relay's tools and
 // passes every call on to the relay (see calls.ts).
 //
-//   node server.ts <run directory>
+//   node server.ts <run directory> <tool set>
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { append, follow } from '../host/journal.ts';
 import { callsFile, repliesFile } from './calls.ts';
-import { TOOLS } from './index.ts';
+import { TOOL_SETS } from './index.ts';
 
 const REPLY_MS = Number(process.env.RELAY_REPLY_MS ?? 120_000);
-const [dir] = process.argv.slice(2) as [string];
+const [dir, set] = process.argv.slice(2) as [string, string];
 
 const waiting = new Map<string, (reply: { ok: boolean; text: string }) => void>();
 
@@ -36,11 +36,11 @@ function call(tool: string, args: unknown): Promise<{ ok: boolean; text: string 
   });
 }
 
-const list = TOOLS.map(({ name, description, properties, required = [] }) => ({ name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false } }));
+const list = TOOL_SETS[set]!.map(({ name, description, properties, required = [] }) => ({ name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false } }));
 
 async function handle(method: string, params: Record<string, any>): Promise<object> {
   switch (method) {
-    case 'initialize': return { protocolVersion: params.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'relay', version: '2.0.0' } };
+    case 'initialize': return { protocolVersion: params.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: set, version: '2.0.0' } };
     case 'ping': return {};
     case 'tools/list': return { tools: list };
     case 'tools/call': {

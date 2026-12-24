@@ -6,7 +6,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Backend, Caps, LaunchSpec, Lookup, Model, Profile, RunRef, Session, SessionId, SessionRef } from '../../core/backend.ts';
+import type { Backend, Caps, LaunchSpec, LocalSession, Lookup, Model, Profile, RunRef, Session, SessionId, SessionRef } from '../../core/backend.ts';
 import { locked, LOCK_TAKEN } from '../../host/lock.ts';
 import { runToEnd, untestedVersion } from '../../host/process.ts';
 import { startRun } from '../../host/run.ts';
@@ -16,6 +16,7 @@ import type { Json } from '../journal-session.ts';
 import { finish, overStdio } from '../rpc.ts';
 import type { HostConfig } from './host.ts';
 import { ACP, INITIALIZE, replyFrom } from './protocol.ts';
+import { localAgySessions } from './registry.ts';
 
 const TESTED = ['1.6.4'];
 const HOST = fileURLToPath(new URL('./host.ts', import.meta.url));
@@ -101,6 +102,10 @@ export class AgyBackend implements Backend {
       clearTimeout(timer);
       await finish(child);
     }
+  }
+
+  localSessions(): LocalSession[] {
+    return localAgySessions(15).map(({ sessionId: session }) => ({ session, name: `agy-${session.slice(0, 8)}` }));
   }
 
   async models(): Promise<Model[]> {

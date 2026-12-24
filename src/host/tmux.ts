@@ -57,6 +57,12 @@ export class Tmux {
     return this.run('has-session', '-t', `=${session}`).then(() => true, () => false);
   }
 
+  /** The first process of each of its windows. */
+  async leaders(session: string): Promise<number[]> {
+    const out = await this.run('list-panes', '-s', '-t', `=${session}`, '-F', '#{pane_pid}').catch(() => '');
+    return out.split('\n').filter(Boolean).map(Number);
+  }
+
   async kill(session: string): Promise<void> {
     await this.run('kill-session', '-t', `=${session}`).catch(() => {});
   }

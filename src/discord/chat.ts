@@ -1,0 +1,66 @@
+// One Discord thread, reduced to what showing an agent in it needs.
+import { DiscordAPIError, type Client, type Message, type SendableChannels, type ThreadChannel } from 'discord.js';
+import type { Identity, Post, Poster } from './poster.ts';
+
+export interface Chat {
+  /** Returns the id of the new message. */
+  post(post: Post, as?: Identity): Promise<string>;
+  edit(message: string, post: Pick<Post, 'content' | 'components'>): Promise<void>;
+  /** Make these the relay's only reactions on a message. */
+  react(message: string, emojis: string[]): Promise<void>;
+  typing(): Promise<void>;
+  /** The messages after this one. */
+  after(message: string): Promise<{ id: string; content: string }[]>;
+}
+
+/** Repeating the call cannot help: the message or its thread is gone, or Discord does not accept the content. */
+export function isHopeless(error: unknown): boolean {
+  return error instanceof DiscordAPIError && [400, 404, 413].includes(error.status);
+}
+
+export class DiscordChat implements Chat {
+  private readonly client: Client;
+  private readonly poster: Poster;
+  private readonly id: string;
+
+  constructor(client: Client, poster: Poster, id: string) {
+    this.client = client;
+    this.poster = poster;
+    this.id = id;
+  }
+
+  private async thread(): Promise<ThreadChannel & SendableChannels> {
+    const channel = await this.client.channels.fetch(this.id);
+    if (!channel?.isThread() || !channel.isSendable()) throw new Error(`Thread ${this.id} is not available`);
+    if (channel.archived) await channel.setArchived(false);
+    return channel;
+  }
+
+  private async message(id: string): Promise<Message> {
+    return (await this.thread()).messages.fetch(id);
+  }
+
+  async post(post: Post, as?: Identity): Promise<string> {
+    return (await this.poster.send(await this.thread(), post, as)).id;
+  }
+
+  async edit(id: string, { content, components }: Pick<Post, 'content' | 'components'>): Promise<void> {
+    await this.poster.edit(await this.thread(), await this.message(id), content, components);
+  }
+
+  async react(id: string, emojis: string[]): Promise<void> {
+    const message = await this.message(id);
+    const mine = message.reactions.cache.filter((r) => r.me);
+    for (const emoji of emojis) if (!mine.some((r) => r.emoji.name === emoji)) await message.react(emoji);
+    for (const reaction of mine.values()) if (!emojis.includes(reaction.emoji.name!)) await reaction.users.remove(this.client.user!.id);
+  }
+
+  async typing(): Promise<void> {
+    await (await this.thread()).sendTyping();
+  }
+
+  async after(id: string): Promise<{ id: string; content: string }[]> {
+    const found = await (await this.thread()).messages.fetch({ after: id, limit: 100 });
+    return [...found.values()].map(({ id, content }) => ({ id, content }));
+  }
+}
