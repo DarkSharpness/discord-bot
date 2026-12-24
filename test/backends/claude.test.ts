@@ -64,6 +64,20 @@ describe('lookup after the process ended', () => {
   });
 });
 
+it('asks the mod to give an input back, and believes only its answer', async () => {
+  await using tmp = await temporary();
+  const [commands, events] = ['commands.jsonl', 'events.jsonl'].map((f) => join(tmp.dir, 'run', f)) as [string, string];
+  const session = ended(join(tmp.dir, 'run'), [{ type: 'ready', session: 's' }]);
+  for (const answer of ['input-recalled', 'failed']) {
+    const result = session.recall('a');
+    const { id } = await until(() => { try { return readFileSync(commands, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).at(-1); } catch { return undefined; } }, 'the command');
+    append(events, { type: 'taken', id, at: 1 });
+    append(events, { type: answer, id, input: 'a' });
+    assert.equal(await result, answer === 'input-recalled');
+    writeFileSync(commands, '');
+  }
+});
+
 it('translates the reports of the mod and the hooks into events', async () => {
   await using tmp = await temporary();
   const session = ended(join(tmp.dir, 'run'), [
@@ -71,6 +85,9 @@ it('translates the reports of the mod and the hooks into events', async () => {
     { type: 'prompt', text: 'typed', origin: { kind: 'composer' } },
     { type: 'prompt', text: 'hello', origin: { kind: 'peer', name: 'other' } },
     { type: 'prompt', text: '<task-notification>', origin: { kind: 'task-notification' } },
+    { type: 'taken', id: 'a', at: 1 },
+    { type: 'input-recalled', id: 'c', input: 'a' },
+    { type: 'still-running', command: 'sleep 9' },
     { type: 'said', text: 'Hi' },
     { type: 'called', tool: 'Read', input: { file_path: '/work/a.ts' } },
     { type: 'called', agent: 'sub', tool: 'Bash', input: { command: 'ls', description: 'List' } },
@@ -87,6 +104,9 @@ it('translates the reports of the mod and the hooks into events', async () => {
   assert.deepEqual(events, [
     { type: 'terminal-input', text: 'typed' },
     { type: 'terminal-input', text: 'hello', from: 'other' },
+    { type: 'input-taken', input: 'a' },
+    { type: 'input-recalled', id: 'c', input: 'a' } as Event,
+    { type: 'still-running', command: 'sleep 9' },
     { type: 'text', text: 'Hi' },
     { type: 'tool', step: { summary: 'Read · a.ts', detail: 'a.ts' } },
     { type: 'subagent', id: 'sub', label: 'Explore', state: 'ended', steps: [{ summary: 'Bash · ls', detail: 'ls', description: 'List' }] },
@@ -105,16 +125,18 @@ describe('bridge', () => {
     await using tmp = await temporary();
     append(join(tmp.dir, 'commands.jsonl'), { type: 'submit', id: 'a' });
     append(join(tmp.dir, 'events.jsonl'), { type: 'taken', id: 'a', at: 1 });
+    append(join(tmp.dir, 'events.jsonl'), { type: 'said', text: 'x' });
+    append(join(tmp.dir, 'events.jsonl'), { type: 'input-recalled', id: 'r', input: 'c' });
     const bridge = open(tmp.dir);
     let printed = '';
     bridge.stdout.on('data', (chunk) => (printed += chunk));
     await until(() => /submit/.test(printed), 'the command');
     append(join(tmp.dir, 'commands.jsonl'), { type: 'submit', id: 'b' });
     await until(() => /"b"/.test(printed), 'the second command');
-    assert.deepEqual(printed.split('\n').filter(Boolean).map((l) => JSON.parse(l).type), ['taken', 'submit', 'submit']);
+    assert.deepEqual(printed.split('\n').filter(Boolean).map((l) => JSON.parse(l).type), ['taken', 'input-recalled', 'submit', 'submit']);
     bridge.stdin.end(`${JSON.stringify({ type: 'said', text: 'last' })}\n`);
     await once(bridge, 'exit');
-    assert.deepEqual((await read(join(tmp.dir, 'events.jsonl'), 1)).entries.map((e) => e.record.type), ['taken', 'said', 'detached']);
+    assert.deepEqual((await read(join(tmp.dir, 'events.jsonl'), 1)).entries.map((e) => e.record.type), ['taken', 'said', 'input-recalled', 'said', 'detached']);
   });
 
   it('stays silent if the mod was loaded again', async () => {

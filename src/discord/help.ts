@@ -78,8 +78,8 @@ const NEW_PAGES: Partial<typeof PAGES> = {
   start: (root) => `**快速上手**
 1. 在频道里执行 \`/new dir:${root}/项目名\`：开一个子区，里面住着一个 agent（\`claude\` / \`codex\` / \`agy\`）。目录必须在 \`${root}\` 下（不存在会自动创建）；其他目录只有 owner 能用。可选 \`agent\`、\`name\`、\`model\`、\`mode\`、\`mcps\`、\`prompt\`。
 2. 在子区里 **@bot + 内容** 就是和它说话；回复 relay 发的消息也算。\`/listen on:True\` 可省掉每次 @，\`/prefs listen:True\` 设为个人默认。
-3. 消息上的表情：⏳ 排队或发送中 · 👀 已读到（agy 没有这一步）· ✅ 这一轮完成 · ⏹️ 被打断 · 🗑️ 已撤回 · ❌ 没有送达 · ❓ 不确定是否送达，按提示里的按钮决定，后面的消息会等着。
-4. **撤回**：排队中的消息（包括别的 agent 发来的 📨）点 ↩️，或删掉自己的消息。
+3. 消息上的表情：⏳ 还在等 · 📬 已交给 CLI · 👀 已读到（agy 没有这一步）· ✅ 这一轮完成 · ⏹️ 被打断 · 🗑️ 已撤回 · ❌ 没有送达 · ❓ 不确定是否送达，按提示里的按钮决定，后面的消息会等着。
+4. **撤回**：消息旁边有 ↩️ 时点它（别的 agent 发来的 📨 也行），或删掉自己的消息。
 5. agent 停着时也能发消息，会排队，恢复后依次送达。agent 之间的长消息（📤 📨）折叠成一行标题，点 **Show message** 看全文。
 6. **工具调用**折叠成一行，点 **Show N steps** 看步骤和完整参数。
 7. **提问、权限、计划确认**直接显示为按钮，也可以自己写答案；终端和 Discord 谁先答算谁的。约 10 分钟没人答会提醒一次。
@@ -88,7 +88,7 @@ const NEW_PAGES: Partial<typeof PAGES> = {
 
   manage: () => `**管理 agent**
 • \`/status\`：当前子区或本服所有 agent 的状态，等人回答的排在前面。\`/subagents\`：近期 subagent 和步骤。\`/context\`：上下文占用和额度。
-• \`/interrupt\`：只打断当前这一轮，然后继续处理排队的消息。已经启动的命令可能还在跑。
+• \`/interrupt\`：打断当前这一轮和它正在等的命令，然后继续处理排队的消息。
 • \`/kill\` 停进程保对话，\`/restart\` 恢复，\`/close\` 停止并归档。\`/restart\` 和 \`/new\` 的 \`mode\` 可选 trusted 或 plan。以上和 \`/rename\`、\`/avatar\`、\`/listen\` 限会话管理者或 owner。
 • \`/prefs\`：你新建 agent 时的默认设置。
 • \`/screen\` 看 Claude、Codex 的终端，\`/keys\` 按键（仅 owner）。平时用不到，只有登录、额度这类 CLI 自己的菜单才需要。

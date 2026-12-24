@@ -8,17 +8,35 @@ type Json = Record<string, any>
 type Submit = { type: 'submit'; id: string; text: string; asUser: boolean; steer: boolean }
 type Command =
   | Submit
+  | { type: 'recall'; id: string; input: string }
   | { type: 'interrupt'; id: string }
   | { type: 'context'; id: string }
 
 /** Longest string reported from a tool call's arguments. */
 const MAX_ARGUMENT = 2000
+/** Longest time that a hand-over may hold up the agent. */
+const HAND_OVER_MS = 2000
 
 let bridge: any
 let sent: Promise<unknown> = Promise.resolve()
 /** Commands carried out before, also by an earlier load of this mod. */
 const taken = new Set<string>()
 let turn: string | undefined
+
+/** One answer of the model and its tool calls. Once all of them have ended, the agent reads on. */
+interface Step {
+  calls?: number
+  ended: number
+  over?: true
+}
+let step: Step = { ended: 0 }
+/** Messages for the running turn. They can be taken back until the agent reads on. */
+const held: Submit[] = []
+
+/** Set while an interrupt waits for the end of the turn. */
+let turnEnded = () => {}
+/** Commands that this interrupt has moved to the background instead of ending them. */
+const pushed: { task: string; command: string }[] = []
 
 /**
  * An organization's guard refuses to pass on a tool call that is not allowed
@@ -57,13 +75,80 @@ async function context($: EngineInterface, id: string): Promise<void> {
   report($, { type: 'context', id, model: await $.session.model(), usage: await $.session.usage({ breakdown: 'summary' }) })
 }
 
+// ---- messages for the running turn ---------------------------------------------------
+
+/** Hand-overs that are due, each with what to do afterwards. */
+const due: (() => void)[] = []
+let wake = () => {}
+
+/** Hand over what is held: to the running turn, or as a new one. */
+function release(): Promise<void> {
+  return new Promise(resolve => {
+    due.push(resolve)
+    wake()
+  })
+}
+
+/** The engine refuses submissions from hooks that hold up the turn, so this runs beside them. */
+async function deliver($: EngineInterface): Promise<void> {
+  for (;;) {
+    const done = due.shift()
+    if (!done) {
+      await new Promise<void>(resolve => { wake = resolve })
+      continue
+    }
+    for (const c of held.splice(0)) {
+      await take($, c.id)
+      // It resolves only when the agent has read it.
+      void submit($, { ...c, steer: turn !== undefined })
+    }
+    // The engine has queued them all when it answers the next call.
+    await $.clock.now()
+    done()
+  }
+}
+
+/** Called when a tool call or the answer has ended. The agent reads on when this returns. */
+async function readOn($: EngineInterface, s: Step): Promise<void> {
+  if (s !== step || !s.calls || s.ended < s.calls) return
+  s.over = true
+  if (held.length) await Promise.race([release(), $.clock.sleep(HAND_OVER_MS)])
+}
+
+function recall($: EngineInterface, { id, input }: Command & { type: 'recall' }): void {
+  const at = held.findIndex(c => c.id === input)
+  if (at < 0) return report($, { type: 'failed', id, reason: 'The agent has it already.' })
+  held.splice(at, 1)
+  report($, { type: 'input-recalled', id, input })
+}
+
+// ---- commands ----------------------------------------------------------------------
+
+/** End the turn as Esc does. The engine keeps the running command alive when a mod asks, so it is ended as well. */
+async function interrupt($: EngineInterface): Promise<void> {
+  if (!turn) return
+  const ended = new Promise<void>(resolve => { turnEnded = resolve })
+  await $.turn.abort({ turnId: turn })
+  await ended
+  for (const { task, command } of pushed.splice(0)) {
+    const { deny } = await $.tool.call({ tool: 'TaskStop', task_id: task }).catch(error => ({ deny: String(error) }))
+    if (deny) report($, { type: 'still-running', command })
+  }
+}
+
+async function take($: EngineInterface, id: string): Promise<void> {
+  report($, { type: 'taken', id, at: await $.clock.now() })
+}
+
 async function carryOut($: EngineInterface, c: Command): Promise<void> {
   if (taken.has(c.id)) return
   taken.add(c.id)
-  report($, { type: 'taken', id: c.id, at: await $.clock.now() })
+  if (c.type === 'submit' && c.steer && turn && !step.over && !(c.asUser && c.text.startsWith('/'))) return void held.push(c)
+  await take($, c.id)
   switch (c.type) {
     case 'submit': return submit($, c)
-    case 'interrupt': return turn ? $.turn.abort({ turnId: turn }).catch(() => {}) : undefined
+    case 'recall': return recall($, c)
+    case 'interrupt': return interrupt($)
     case 'context': return context($, c.id)
   }
 }
@@ -91,6 +176,7 @@ async function listen($: EngineInterface): Promise<void> {
       if (!line.trim()) continue
       const record = JSON.parse(line)
       if (record.type === 'taken') taken.add(record.id)
+      else if (record.type === 'input-recalled') taken.add(record.input)
       else void carryOut($, record).catch(error => report($, { type: 'failed', id: record.id, reason: String(error) }))
     }
   }
@@ -111,6 +197,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const result = await next(e)
     await connect($)
+    $.clock.after(1, () => void deliver($))
     return result
   })
 
@@ -136,20 +223,51 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     if (!e.agentId) {
       turn = undefined
+      step = { ended: 0 }
+      turnEnded()
+      if (held.length) void release()
       report($, { type: 'turn-complete', turn: e.turnId, reason: e.reason, ...((e.reason === 'error' || e.reason === 'refusal') && { answer: e.answer }), point: await lastRow($) })
     }
     return next(e)
   })
 
   on('turn.step', async function* ($, e, next) {
-    const step = yield* next(e)
-    if (step.answer.trim()) report($, { type: 'said', agent: e.agentId, text: step.answer })
-    for (const use of step.toolUses as readonly Json[]) report($, { type: 'called', agent: e.agentId, tool: use.name, input: clip(use.input) })
-    return step
+    const mine: Step = { ended: 0 }
+    if (!e.agentId) {
+      step = mine
+      // Left over if a tool call ended unseen: the agent reads them one step later.
+      if (held.length) void release()
+    }
+    const answer = yield* next(e)
+    if (answer.answer.trim()) report($, { type: 'said', agent: e.agentId, text: answer.answer })
+    for (const use of answer.toolUses as readonly Json[]) report($, { type: 'called', agent: e.agentId, tool: use.name, input: clip(use.input) })
+    mine.calls = answer.toolUses.length
+    await readOn($, mine)
+    return answer
+  })
+
+  on('tool.call', async ($, e, next) => {
+    const mine = 'agentId' in e && e.agentId ? undefined : step
+    try {
+      const ran = await next(e)
+      const result = ran.result as Json | undefined
+      if (result?.backgroundedByTurnAbort) pushed.push({ task: result.backgroundTaskId, command: String((e as Json).command) })
+      return ran
+    } finally {
+      if (mine) {
+        mine.ended++
+        if (!next.signal.aborted) await readOn($, mine)
+      }
+    }
   })
 
   on('session.state', ($, e, next) => {
     report($, { type: 'state', status: e.status, waitingFor: e.waitingFor })
+    if (e.status === 'waiting') {
+      // The guard hides calls that a person has to allow, so their end would be missed.
+      step.over = true
+      if (held.length) void release()
+    }
     return next(e)
   })
 

@@ -22,6 +22,10 @@ export class ClaudeSession extends JournalSession {
     this.cwd = cwd;
   }
 
+  recall(input: InputId): Promise<boolean> {
+    return this.takeBack(input);
+  }
+
   protected override contextReport({ usage, model }: Json): ContextReport {
     return contextReport(usage, model);
   }
@@ -52,6 +56,9 @@ export class ClaudeSession extends JournalSession {
     switch (r.type) {
       case 'ready':
         return { type: 'ready', session: r.session };
+      // Of an input or of another command, which has no input.
+      case 'taken':
+        return { type: 'input-taken', input: r.id };
       case 'said':
         return r.agent ? undefined : { type: 'text', text: r.text };
       case 'called':
@@ -68,8 +75,8 @@ export class ClaudeSession extends JournalSession {
       case 'subagent':
         return { type: 'subagent', id: r.id, label: r.label, state: r.state, ...(r.state === 'ended' && { steps: await this.stepsOf(r.id) }) };
       // The mod and the hooks report these as the relay wants them.
-      case 'input-read': case 'input-rejected': case 'turn-start': case 'turn-end': case 'text': case 'request': case 'request-closed':
-      case 'compacting': case 'compacted': case 'warning': case 'detached': case 'exited':
+      case 'input-read': case 'input-recalled': case 'input-rejected': case 'turn-start': case 'turn-end': case 'text': case 'request': case 'request-closed':
+      case 'compacting': case 'compacted': case 'warning': case 'still-running': case 'detached': case 'exited':
         return r as Event;
       default:
         return undefined;

@@ -18,6 +18,7 @@ export type Json = Record<string, any>;
 /** Every command has an id. A `submit` has the id of its input. */
 export type Command = { id: string } & (
   | { type: 'submit'; text: string; asUser: boolean; steer: boolean }
+  | { type: 'recall'; input: InputId }
   | { type: 'interrupt' }
   | { type: 'answer'; request: string; answer: Answer }
   | { type: 'context' }
@@ -27,6 +28,7 @@ type NewCommand = Command extends infer C ? (C extends Command ? Omit<C, 'id'> &
 export const commandsFile = (dir: string) => join(dir, 'commands.jsonl');
 
 const CONTEXT_MS = 30_000;
+const RECALL_MS = 5000;
 
 export abstract class JournalSession implements Session {
   protected readonly tmux: Tmux;
@@ -70,15 +72,25 @@ export abstract class JournalSession implements Session {
     return stopRun(this.tmux, this.run);
   }
 
-  async context(): Promise<ContextReport> {
-    const { end } = await readAll(eventsFile(this.run.dir));
-    const id = this.send({ type: 'context' });
-    for await (const { record } of follow(eventsFile(this.run.dir), end, AbortSignal.timeout(CONTEXT_MS))) {
-      if (record.id !== id) continue;
-      if (record.type === 'context') return this.contextReport(record);
-      if (record.type === 'failed') throw new UserError(String(record.reason));
+  /** Send a command and wait for the record that answers it. */
+  private async ask(command: NewCommand, ms: number): Promise<Json | undefined> {
+    const { end } = await this.records();
+    const id = this.send(command);
+    for await (const { record } of follow(eventsFile(this.run.dir), end, AbortSignal.timeout(ms))) {
+      if (record.id === id && record.type !== 'taken') return record;
     }
-    throw new UserError('The CLI did not report its context usage.');
+    return undefined;
+  }
+
+  /** For CLIs whose side can hold an input back. If no answer comes, an event may still tell that it worked. */
+  protected async takeBack(input: InputId): Promise<boolean> {
+    return (await this.ask({ type: 'recall', input }, RECALL_MS))?.type === 'input-recalled';
+  }
+
+  async context(): Promise<ContextReport> {
+    const answer = await this.ask({ type: 'context' }, CONTEXT_MS);
+    if (answer?.type === 'context') return this.contextReport(answer);
+    throw new UserError(answer ? String(answer.reason) : 'The CLI did not report its context usage.');
   }
 
   async lookup(input: InputId): Promise<Lookup> {

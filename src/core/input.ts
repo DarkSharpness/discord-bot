@@ -15,7 +15,8 @@ export type Origin =
 
 export type InputState =
   | { type: 'queued' }
-  | { type: 'sending'; since: number }
+  /** `held`: it waits for the end of a running step and can still be taken back. */
+  | { type: 'sending'; since: number; held?: true }
   | { type: 'read'; turn: TurnId }
   | { type: 'done' }
   /** Read, but its turn was cut short. Never sent again. */
@@ -40,6 +41,9 @@ export interface Input {
 }
 
 export type Verdict = 'arrived' | 'again' | 'drop';
+
+/** Nobody but the relay has it yet. */
+export const isWaiting = ({ state }: Input): boolean => state.type === 'queued' || (state.type === 'sending' && !!state.held);
 
 const SETTLED = new Set<InputState['type']>(['done', 'interrupted', 'recalled', 'failed']);
 export const isSettled = (input: Input): boolean => SETTLED.has(input.state.type);

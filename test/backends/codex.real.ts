@@ -6,7 +6,7 @@ import { it } from 'node:test';
 import { CodexBackend } from '../../src/backends/codex/codex.ts';
 import { Tmux } from '../../src/host/tmux.ts';
 import { person, relay, temporary, until } from '../support/agent.ts';
-import { killCli } from '../support/crash.ts';
+import { killCli, sleeps } from '../support/crash.ts';
 import { contract, type Harness } from './contract.ts';
 
 const CHEAP = ['-c', 'model="gpt-6-luna"', '-c', 'model_reasoning_effort="low"'];
@@ -19,6 +19,7 @@ async function open(): Promise<Harness> {
   return {
     backend: new CodexBackend(tmux, { command: 'codex', args: CHEAP }),
     cwd: process.cwd(),
+    running: sleeps,
     say: {
       reply: (word) => `Reply with only the word ${word}.`,
       work: (ms, word) => `Run exactly this shell command in the foreground: sleep ${Math.round(ms / 1000)}   Then reply with only the word ${word}.`,

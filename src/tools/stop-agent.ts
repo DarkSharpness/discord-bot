@@ -21,6 +21,6 @@ export const stopAgent: Tool = {
     }
     const { agent } = await child(call, name);
     await host.fleet.stop(agent);
-    return `${agent.record.name} has stopped. Its waiting messages (${agent.queued}) stay in its queue.`;
+    return `${agent.record.name} has stopped. Its waiting messages (${agent.waiting}) stay in its queue.`;
   },
 };

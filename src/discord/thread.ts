@@ -5,7 +5,7 @@ import type { Config } from '../config.ts';
 import type { Agent } from '../core/agent.ts';
 import type { Outcome, Point, SessionId } from '../core/backend.ts';
 import type { Document } from '../core/document.ts';
-import type { Input, InputId, InputState } from '../core/input.ts';
+import { isWaiting, type Input, type InputId, type InputState } from '../core/input.ts';
 import type { Display } from '../core/record.ts';
 import { countSteps } from '../format/activity.ts';
 import { illustrate } from '../format/illustrate.ts';
@@ -78,9 +78,9 @@ interface Part extends Post {
   text?: () => Promise<Post[]>;
 }
 
-const REACTION: Record<InputState['type'], string[]> = {
-  queued: ['⏳', '↩️'],
-  sending: ['⏳'],
+const WAITING = ['⏳', '↩️'];
+const REACTION: Record<Exclude<InputState['type'], 'queued'>, string[]> = {
+  sending: ['📬'],
   read: ['👀'],
   done: ['✅'],
   interrupted: ['⏹️'],
@@ -284,6 +284,8 @@ export class AgentThread {
         return;
       }
       case 'warning': return void (await this.notice(`⚠️ ${item.text}`));
+      case 'still-running':
+        return void (await this.notice(`⚠️ Still running after the interrupt: \`${item.command.replaceAll('`', 'ˋ').slice(0, 300)}\``));
       case 'session-changed':
         return void (await this.notice(`-# 🔀 **${name}** continues in another session now.`));
       case 'menu': return void (await this.notice(`⌨️ **${name}** waits at a menu of its own (${item.what}). ${this.whereToLook}`));
@@ -321,7 +323,7 @@ export class AgentThread {
     const { name } = this.agent.record;
     const command = await this.agent.terminalCommand();
     const how = code ? ` with code ${code}` : '';
-    const waiting = this.agent.queued ? ` Waiting messages: ${this.agent.queued}.` : '';
+    const waiting = this.agent.waiting ? ` Waiting messages: ${this.agent.waiting}.` : '';
     const terminal = command ? `\nTo work with it in a terminal, run this. Quit there before you resume it here.\n\`\`\`sh\n${command}\n\`\`\`` : '';
     await this.notice(`⏹️ **${name}** stopped${how}. Its conversation is kept.${waiting}${terminal}`, { components: rows([button('restart', '', 'Resume')]) });
   }
@@ -349,8 +351,9 @@ export class AgentThread {
   }
 
   /** The state now, which may be newer than the item. */
-  private async react({ ref, state }: Input): Promise<void> {
-    const emojis = REACTION[state.type];
+  private async react(input: Input): Promise<void> {
+    const { ref, state } = input;
+    const emojis = isWaiting(input) || state.type === 'queued' ? WAITING : REACTION[state.type];
     if (this.reactions.get(ref!) === emojis.join()) return;
     this.reactions.set(ref!, emojis.join());
     // The message may have been deleted, and nothing depends on a reaction.

@@ -11,7 +11,8 @@ import { reporter, serve, type HostedCli, type Report } from '../hosted.ts';
 import type { Json } from '../journal-session.ts';
 import { contextReport, replyFrom, requestFrom, stepFrom, subagentLabel, textOf } from './protocol.ts';
 import type { Rpc } from '../rpc.ts';
-import { connect } from './server.ts';
+import { Commands } from './commands.ts';
+import { connect, endCommands } from './server.ts';
 
 /** Relative to the run directory: the whole path would be too long for a socket. */
 export const SOCKET = 'app.sock';
@@ -44,6 +45,8 @@ class CodexHost implements HostedCli {
   private usage: Json | undefined;
   /** Items that run now, for the requests that refer to them. */
   private readonly running = new Map<string, Json>();
+  /** The commands of the running turn. */
+  private readonly commands = new Commands();
   private readonly subagentSteps = new Map<string, Step[]>();
   private readonly requests = new Map<string, { id: string | number; method: string; params: Json; shown: boolean; answered: boolean }>();
 
@@ -90,7 +93,14 @@ class CodexHost implements HostedCli {
   }
 
   async interrupt(): Promise<void> {
-    if (this.turn) await this.rpc.request('turn/interrupt', { threadId: this.thread, turnId: this.turn });
+    if (!this.turn) return;
+    const { foreground, background } = this.commands.take();
+    await this.rpc.request('turn/interrupt', { threadId: this.thread, turnId: this.turn });
+    // Codex leaves all commands running. What the agent put in the background is meant to go on.
+    const left = foreground.length ? await endCommands(SOCKET, this.thread, foreground.map((item) => item.processId)) : [];
+    for (const item of [...foreground.filter((c) => left.includes(c.processId)), ...background]) {
+      this.report({ type: 'still-running', command: stepFrom(item, this.cwd)?.detail ?? '' });
+    }
   }
 
   async answer(key: string, answer: Answer): Promise<void> {
@@ -123,7 +133,11 @@ class CodexHost implements HostedCli {
       case 'turn/completed': return this.turnCompleted(params.turn);
       case 'item/started': return this.itemStarted(params.item);
       case 'item/completed': return this.itemCompleted(params.item, params.turnId);
-      case 'thread/tokenUsage/updated': return void (this.usage = params.tokenUsage);
+      case 'item/commandExecution/terminalInteraction': return this.commands.awaited(params.itemId);
+      case 'thread/tokenUsage/updated':
+        // Sent once per step, when its tool calls have returned.
+        this.usage = params.tokenUsage;
+        return this.commands.stepEnded();
       case 'warning': return this.report({ type: 'warning', text: params.message });
     }
   }
@@ -160,11 +174,13 @@ class CodexHost implements HostedCli {
     this.turn = undefined;
     this.compaction = undefined;
     this.running.clear();
+    this.commands.take();
     for (const wake of this.wakeAtTurnEnd.splice(0)) wake();
   }
 
   private itemStarted(item: Json): void {
     this.running.set(item.id, item);
+    this.commands.started(item);
     if (item.type === 'contextCompaction') return this.report({ type: 'compacting' });
     const step = stepFrom(item, this.cwd);
     if (step) this.report({ type: 'tool', step });
@@ -172,6 +188,7 @@ class CodexHost implements HostedCli {
 
   private itemCompleted(item: Json, turn: string): void {
     this.running.delete(item.id);
+    this.commands.completed(item.id);
     switch (item.type) {
       case 'userMessage':
         if (!this.own.has(item.clientId)) return this.report({ type: 'terminal-input', text: textOf(item) });

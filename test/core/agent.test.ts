@@ -80,6 +80,20 @@ test('the same input id is queued only once', async ({ agent, machine, post, sta
   assert.equal(machine.histories.get(agent.record.session!)!.texts.length, 1);
 });
 
+test('an input held for the running step can be recalled until it is handed over', async ({ agent, post, state, shown }) => {
+  await agent.start();
+  await post('sleep 300 A');
+  await until(() => agent.status === 'working', 'the turn');
+  const held = await post('reply B');
+  await until(() => state(held) === 'sending', 'the hand-over');
+  assert.equal(agent.waiting, 1);
+  assert.equal(await agent.recall(held), true);
+  assert.equal(await agent.recall(held), false);
+  await until(() => agent.status === 'idle', 'the end');
+  assert.deepEqual(shown.flatMap((d) => (d.type === 'input' && d.id === held ? [d.state.type] : [])), ['queued', 'sending', 'recalled']);
+  assert.ok(!shown.some((d) => d.type === 'text' && d.text === 'B'));
+});
+
 test('only a queued input can be recalled', async ({ agent, post, state }) => {
   const id = await post('reply A');
   assert.equal(await agent.recall(id), true);

@@ -6,7 +6,8 @@
 //   node codex.ts <state directory> --remote unix://PATH … resume THREAD
 //
 // Prompts: "reply WORD", "sleep MS WORD", "ask", "allow", "lose" (accepts steers
-// but never reads them), "fail". Anything else is answered with "ok".
+// but never reads them), "fail", "both" (one command in the background, then one it
+// waits for). Anything else is answered with "ok".
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -76,8 +77,14 @@ class Thread {
     switch (words[0]) {
       case 'sleep':
       case 'lose':
-        this.item({ type: 'commandExecution', id: 'cmd', command: `/bin/sh -lc 'sleep ${words[1]}'`, commandActions: [{ type: 'unknown', command: `sleep ${words[1]}` }] }, false);
+        this.item({ type: 'commandExecution', id: 'cmd', processId: 'cmd', command: `/bin/sh -lc 'sleep ${words[1]}'`, commandActions: [{ type: 'unknown', command: `sleep ${words[1]}` }] }, false);
         return later(Number(words[1]), () => this.say(words[2]!));
+      case 'both':
+        for (const id of ['server', 'test']) {
+          this.item({ type: 'commandExecution', id, processId: id, command: id, commandActions: [{ type: 'unknown', command: id }] }, false);
+          if (id === 'server') this.event('thread/tokenUsage/updated', { tokenUsage: { last: { totalTokens: 50 }, modelContextWindow: 1000 } });
+        }
+        return;
       case 'ask':
         return this.request('item/tool/requestUserInput', { itemId: 'q', questions: [{ id: 'color', question: 'Which color?', isOther: true, options: [{ label: 'red', description: '' }, { label: 'blue', description: '' }] }] });
       case 'allow':
@@ -130,6 +137,7 @@ class Thread {
   }
 }
 
+const terminated = new Set<string>();
 const threads = new Map<string, Thread>();
 const clients = new Set<Send>();
 const all: Send = (message) => clients.forEach((send) => send(message));
@@ -151,6 +159,7 @@ function call(method: string, params: Json): Json {
   const thread = threads.get(params.threadId);
   switch (method) {
     case 'initialize': return {};
+    case 'thread/backgroundTerminals/terminate': return { terminated: !terminated.has(params.processId) && !!terminated.add(params.processId) };
     case 'thread/start': return open(randomUUID());
     case 'thread/resume': return thread ? { thread: { id: thread.id } } : open(params.threadId, saved(params.threadId));
     case 'thread/fork': {

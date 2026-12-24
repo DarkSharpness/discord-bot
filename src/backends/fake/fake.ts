@@ -65,6 +65,15 @@ export class FakeProcess {
     else this.begin(input);
   }
 
+  /** A steered input is held until the running tool has ended. */
+  recall(id: InputId): boolean {
+    const at = this.steered.findIndex((input) => input.id === id);
+    if (at < 0) return false;
+    this.steered.splice(at, 1);
+    this.emit({ type: 'input-recalled', input: id });
+    return true;
+  }
+
   private read(input: Input, turn: string): void {
     this.history.read.set(input.id, turn);
     this.history.texts.push(promptText(input));
@@ -165,6 +174,10 @@ class FakeSession implements Session {
 
   async submit(input: Input, _when: When): Promise<void> {
     if (this.machine.onSubmit(input, this.process) && this.process.alive) this.process.accept(input);
+  }
+
+  async recall(input: InputId): Promise<boolean> {
+    return this.process.recall(input);
   }
 
   async interrupt(): Promise<void> {

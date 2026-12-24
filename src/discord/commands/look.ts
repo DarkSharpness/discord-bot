@@ -5,6 +5,7 @@ import { ButtonStyle, type ButtonInteraction } from 'discord.js';
 import type { Agent } from '../../core/agent.ts';
 import type { ContextReport } from '../../core/backend.ts';
 import { UserError } from '../../core/errors.ts';
+import { isWaiting } from '../../core/input.ts';
 import type { Status } from '../../core/record.ts';
 import { formatTokens, renderContext } from '../../format/context.ts';
 import { screenExcerpt } from '../../screen.ts';
@@ -28,7 +29,7 @@ export async function listAgents({ threads, access }: Context, guild: string | n
   const waits = (thread: AgentThread) => thread.agent.status === 'waiting';
   const shown = all.filter((_, n) => visible[n]);
   return [...shown.filter(waits), ...shown.filter((thread) => !waits(thread))].map(({ id, agent, requests: { first } }) =>
-    `<#${id}> ${label(agent)}${first ? ` to ${first}` : ''}${agent.queued ? ` · ${agent.queued} queued` : ''}`);
+    `<#${id}> ${label(agent)}${first ? ` to ${first}` : ''}${agent.waiting ? ` · ${agent.waiting} queued` : ''}`);
 }
 
 export const status: Command = async (c, i) => {
@@ -36,7 +37,7 @@ export const status: Command = async (c, i) => {
   if (!thread) return i.reply({ content: (await listAgents(c, i.guildId, i.user.id)).join('\n').slice(0, 2000) || 'There are no agents in this server yet. Use /new.', ...PRIVATE });
   const { agent, record: { listen } } = thread;
   const { profile, mcps, cwd, session, run, inputs } = agent.record;
-  const waiting = inputs.filter((input) => input.state.type === 'queued');
+  const waiting = inputs.filter(isWaiting);
   // Session and tmux names are of use only on the machine itself.
   const local = c.access.isOwner(i.user.id)
     ? [run && agent.backend.caps.terminal === 'shared' && `\`tmux attach -t ${run.tmux}\``, session && `session \`${session}\``] : [];

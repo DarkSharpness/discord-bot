@@ -9,7 +9,7 @@ import type { AgentRecord } from '../../src/core/record.ts';
 import { lockHolder } from '../../src/host/lock.ts';
 import { Tmux } from '../../src/host/tmux.ts';
 import { person, relay, temporary, until, type Relay } from '../support/agent.ts';
-import { killCli } from '../support/crash.ts';
+import { killCli, sleeps } from '../support/crash.ts';
 import { contract, type Harness } from './contract.ts';
 
 const MODEL = 'gemini-4-hydrogen-low';
@@ -24,6 +24,7 @@ async function open(): Promise<Harness & { tmux: Tmux }> {
     // Tests do not touch the hooks file that all sessions share.
     backend: new AgyBackend(tmux, { command: 'agy', args: [], hooksFile: null }),
     cwd: process.cwd(),
+    running: sleeps,
     model: MODEL,
     say: {
       reply: (word) => `Reply with only the word ${word}.`,

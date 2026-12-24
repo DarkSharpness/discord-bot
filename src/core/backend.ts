@@ -137,7 +137,10 @@ export type Outcome = 'answered' | 'interrupted' | 'error';
  */
 export type Event =
   | { type: 'ready'; session: SessionId }
+  /** It has left the place where it could be taken back. */
+  | { type: 'input-taken'; input: InputId }
   | { type: 'input-read'; input: InputId; turn: TurnId }
+  | { type: 'input-recalled'; input: InputId }
   /** Proven not delivered: it goes back to the queue. */
   | { type: 'input-returned'; input: InputId }
   | { type: 'input-rejected'; input: InputId; reason: string }
@@ -148,6 +151,8 @@ export type Event =
   | { type: 'turn-end'; turn: TurnId; outcome: Outcome; background?: number; error?: string; point?: Point }
   | { type: 'text'; text: string }
   | { type: 'tool'; step: Step }
+  /** A command that an interrupted turn has left behind. */
+  | { type: 'still-running'; command: string }
   | { type: 'request'; request: Request }
   | { type: 'request-closed'; id: RequestId; by: 'terminal' | 'relay' | 'gone' }
   /** One of the CLI's own subagents. 'launched': its end will not be reported. */
@@ -165,7 +170,12 @@ export type Event =
 export interface Session {
   /** Rejects only if the input was certainly not handed over. Everything later arrives as an event. */
   submit(input: Input, when: When): Promise<void>;
-  /** End the running turn and nothing else. */
+  /**
+   * Take back an input that was submitted during a turn. False if the agent has got it.
+   * Absent if this CLI reads such inputs at once, or takes none.
+   */
+  recall?(input: InputId): Promise<boolean>;
+  /** End the running turn and the command it waits for, but nothing that the agent left running on purpose. */
   interrupt(): Promise<void>;
   /** False if the request is already closed. */
   answer(request: RequestId, answer: Answer): Promise<boolean>;

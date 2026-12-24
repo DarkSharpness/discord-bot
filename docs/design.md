@@ -78,6 +78,7 @@ trait Backend {
 
 trait Session {
     fn submit(&self, input: &Input, when: When) -> Result<()>;   // Err: certainly not handed over
+    fn recall(&self, input: InputId) -> Result<bool>;            // only where the CLI's side can hold a steered input
     fn interrupt(&self) -> Result<()>;
     fn answer(&self, request: RequestId, answer: Answer) -> Result<()>;
     fn lookup(&self, input: InputId) -> Lookup;
@@ -87,7 +88,7 @@ trait Session {
 }
 
 enum Start  { New, Resume(SessionId), Fork(SessionId, Option<Point>) }
-enum When   { NewTurn, Steer }          // Steer: after the running tool, interrupts nothing
+enum When   { NewTurn, Steer }          // Steer: during the running turn, interrupts nothing
 enum Lookup { Read(TurnId), Absent, Pending, Unknown }   // Pending: an event will tell
 
 struct Caps {
@@ -120,12 +121,15 @@ it once it was shown. So Discord being slow or down never delays an agent, and n
 ```rust
 enum Event {
     Ready { session: SessionId },
+    InputTaken { input: InputId },                   // from now on it cannot be taken back
     InputRead { input: InputId, turn: TurnId },
+    InputRecalled { input: InputId },
     InputReturned { input: InputId },                // proven not delivered: back to the queue
     InputRejected { input: InputId, reason: String },
     TerminalInput { text: String, from: Option<String> },   // typed in the TUI, or sent by another session
     TurnStart { turn: TurnId },
     TurnEnd { turn: TurnId, outcome: Answered | Interrupted | Error, background: Option<u32> },
+    StillRunning { command: String },  // left behind by an interrupted turn
     Text { .. }, Tool { .. },
     Request { id: RequestId, kind: Question | Approval | Plan, .. },
     RequestClosed { id: RequestId, by: Terminal | Relay | Gone },
@@ -153,7 +157,7 @@ enum Origin { Person(UserId), Agent(AgentId), Owner(AgentId), Subagent(Id), Watc
 
 enum State {
     Queued,
-    Sending,
+    Sending { held: bool },         // held: at the CLI's side, but not handed over yet
     Read { turn: TurnId },
     Done,
     Interrupted { turn: TurnId },   // read, but its turn was cut short; never sent again
@@ -169,7 +173,7 @@ Queued ──> Sending ──> Read ──> Done
   │           ├──> Queued      proven not delivered
   │           ├──> Failed      refused by the CLI
   │           └──> Unknown     cannot be proven either way
-  ├──> Recalled
+  ├──> Recalled            also from Sending, while held
   └──> Failed                  e.g. the sender is no longer allowed
 ```
 
@@ -182,16 +186,18 @@ This one field replaces today's `inbox`, `inFlight`, `initialTask`, `inputBlocke
 2. **One at a time.** The next input goes out only after the previous one was read. Where there is no
    receipt, it waits for the turn to end.
 3. **Only the vendor's receipt means read.** Not a timeout, not similar text, not a busy screen.
-4. **All origins are treated alike.** With `steer`, an input sent during a turn is read after the
-   running tool. Without it, the input waits for the turn to end. Nothing cuts a tool short.
+4. **All origins are treated alike.** With `steer`, an input sent during a turn is read in it: by Claude
+   after the running tools, by Codex at once, while its command goes on. [T] Without it, the input waits for
+   the turn to end. Nothing cuts a tool short.
 5. **An unknown input stops the queue.** The thread shows it with three buttons: *It arrived*,
    *Send again*, *Drop*. If an agent sent it, that agent is told once.
 6. **A stopped or starting agent still accepts messages.** They wait in the queue.
-7. **Recall** works while an input is `Queued`.
+7. **Recall** works while an input is `Queued`, and with Claude also while it is held for the running step
+   (section 8.1), so until the agent reads it.
 8. Permission to post is checked when a message arrives and again just before it is sent.
 
-What the thread shows: ⏳ queued or sending, 👀 read, ✅ done, ⏹️ interrupted, ↩️ recalled, ❌ failed,
-❓ unknown. For Agy there is no 👀.
+What the thread shows: ⏳ with ↩️ as long as it can be recalled, 📬 handed over, 👀 read, ✅ done, ⏹️ interrupted, ↩️ recalled, ❌ failed,
+❓ unknown. For Agy there is no 👀; 📬 stays until the turn ends.
 
 ### 5.3 Receipts
 
@@ -228,10 +234,20 @@ its turn, and the reply counts.
 
 `/interrupt`, answers, stop and restart are control actions. They never wait in the queue.
 
-**Interrupt** ends the running turn and nothing else. The queue then goes on with its next input; if
-it is empty, the agent waits. An input that was read is marked `Interrupted` and not sent again. One
-that was `Sending` is looked up first. To cancel later messages too, recall them or use `/kill`. A
-command the agent already started may keep running. [T]
+**Interrupt** ends the running turn and the command it waits for. The queue then goes on with its next input;
+if it is empty, the agent waits. An input that was read is marked `Interrupted` and not sent again. One
+that was `Sending` is looked up first. To cancel later messages too, recall them or use `/kill`.
+
+What the CLIs do with a running command by themselves differs, so each backend adds what is missing: [T]
+
+| | An interrupt by itself | What the relay does |
+|---|---|---|
+| Claude | Esc ends the command; `$.turn.abort`, the call for mods, moves it to the background | stops exactly the commands that this abort has moved (`TaskStop`) |
+| Codex | leaves every command running, also with Esc in the TUI | ends the one the agent waits for (`thread/backgroundTerminals/terminate`) |
+| Agy | ends it, and also everything the agent has in the background | nothing; Agy offers no finer call |
+
+Commands that the agent put in the background on purpose go on in Claude and Codex. The thread names a command that
+is still running after the interrupt, if it could not be ended or if Codex runs it in the background.
 
 **Questions** appear in the TUI and in Discord together, and the first answer wins. The other side's
 prompt closes, and a late answer is ignored. [T on Claude, both directions] Requests die with the
@@ -293,6 +309,14 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
   restart loses nothing: it reads on from its stored cursor.
 - The mod writes `taken <id>` before it submits and `read <id>` when the submission resolves. After a
   reload it skips every taken input. Taken but not read means: look it up.
+- **Messages during a turn.** `$.prompt.submit` with `wait: false` puts a message into Claude's own queue, where
+  nobody can take it back, and resolves when Claude reads it, which may be minutes later. So the mod holds the
+  message until all tool calls of the running step have ended (`tool.call`), and hands it over while the results
+  still wait: it is read at the same step as without the delay. [T: 21 of 21, the results waited 2 to 220 ms] The
+  engine refuses a submission inside such a hook, so a loop beside it submits. If the turn ends first, the message
+  starts a new one. The guard hides calls that need a person's approval; when one waits, the message is handed over
+  at once. A mod that hears a tool's calls turns off some extras of that tool, such as moving a slow web search to
+  the background.
 - If the mod stops while Claude lives, the bridge writes `Detached`. The queue stops and the thread is
   told. Claude Code unloads mods that crash three times. [D]
 - The mod is copied into the run's directory at launch, so an update of the relay does not change a mod that
@@ -335,7 +359,10 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
   the mode in the TUI, and are then answered on either side.
 - **Slash commands:** `/compact` works from Discord; every other one only in the TUI, because the app-server has
   no general call for them.
-- `app-server` is labelled experimental. We use only calls that its stable schema has.
+- `app-server` is labelled experimental. We use only calls that its stable schema has, with one exception: ending
+  the command of an interrupted turn. It has a connection of its own (`endCommands`), and if it fails, the thread is
+  told that the command still runs. Codex does not say which command the agent waits for; `codex/commands.ts` works
+  it out from the order of what Codex reports.
 
 ### 8.3 Agy
 

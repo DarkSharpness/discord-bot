@@ -7,7 +7,7 @@ import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Answer, Backend, ContextReport, Event, LaunchSpec, Outcome, RunRef, Session, TurnId } from './backend.ts';
 import { UserError } from './errors.ts';
-import { nextInput, prune, stateAfterTurn, stateAfterVerdict, type Input, type InputId, type InputState, type Verdict } from './input.ts';
+import { isWaiting, nextInput, prune, stateAfterTurn, stateAfterVerdict, type Input, type InputId, type InputState, type Verdict } from './input.ts';
 import { queuedInputs, statusOf, type AgentRecord, type Display, type Run, type Status } from './record.ts';
 
 /** How long a start or a delivery may take before the thread is told, once. */
@@ -45,6 +45,8 @@ export class Agent {
   private lost = false;
   private readonly closed = new AbortController();
   private checking = false;
+  /** Stored as `sending`, but not submitted yet. */
+  private unsent: InputId | undefined;
   private showing = false;
   private stallTimer: NodeJS.Timeout | undefined;
 
@@ -249,10 +251,14 @@ export class Agent {
     });
   }
 
-  /** Take back an input that was not sent yet. */
+  /** Take back an input that the agent has not got yet. */
   async recall(id: InputId): Promise<boolean> {
     const input = this.record.inputs.find((i) => i.id === id);
-    if (input?.state.type !== 'queued') return false;
+    if (!input || !isWaiting(input)) return false;
+    if (input.state.type === 'sending' && this.unsent !== id) {
+      if (!(await this.session?.recall?.(id))) return false;
+      if ((input.state as InputState).type === 'recalled') return true; // its event was faster
+    }
     this.setState(input, { type: 'recalled' });
     await this.changed();
     return true;
@@ -293,12 +299,15 @@ export class Agent {
       return void (await this.changed());
     }
 
-    const sending: InputState = { type: 'sending', since: Date.now() };
+    const when = run.turn ? 'steer' : 'new-turn';
+    const sending: InputState = { type: 'sending', since: Date.now(), ...(when === 'steer' && session.recall && { held: true as const }) };
     this.setState(input, sending);
+    this.unsent = input.id;
     await this.changed();
+    this.unsent = undefined;
     if (record.run !== run || input.state !== sending) return;
     try {
-      await session.submit(input, run.turn ? 'steer' : 'new-turn');
+      await session.submit(input, when);
     } catch (error) {
       if (input.state !== sending) return;
       this.setState(input, { type: 'failed', reason: (error as Error).message });
@@ -360,6 +369,12 @@ export class Agent {
         if (record.session && record.session !== event.session) this.display({ type: 'session-changed' });
         record.session = event.session;
         run.phase = 'ready';
+        return;
+      case 'input-taken':
+        if (input?.state.type === 'sending' && input.state.held) this.setState(input, { type: 'sending', since: input.state.since });
+        return;
+      case 'input-recalled':
+        if (input?.state.type === 'sending' || input?.state.type === 'queued') this.setState(input, { type: 'recalled' });
         return;
       case 'input-read':
         if (input && ['queued', 'sending', 'unknown'].includes(input.state.type)) this.setState(input, { type: 'read', turn: event.turn });
@@ -496,9 +511,9 @@ export class Agent {
     this.stallTimer.unref();
   }
 
-  /** Number of inputs that wait to be sent. */
-  get queued(): number {
-    return queuedInputs(this.record).length;
+  /** Number of inputs that the agent has not got yet. */
+  get waiting(): number {
+    return this.record.inputs.filter(isWaiting).length;
   }
 }
 

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import type { Agent } from '../../src/core/agent.ts';
 import { keeperOf } from '../../src/host/run.ts';
@@ -12,5 +13,14 @@ export async function killCli(agent: Agent): Promise<void> {
     } catch {
       // gone
     }
+  }
+}
+
+/** Whether a `sleep` of this length runs on the machine. Tests that use it need lengths of their own. */
+export function sleeps(ms: number): boolean {
+  try {
+    return execFileSync('pgrep', ['-fx', `sleep ${Math.round(ms / 1000)}`]).length > 0;
+  } catch {
+    return false;
   }
 }

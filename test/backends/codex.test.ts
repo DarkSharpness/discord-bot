@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { describe, it } from 'node:test';
+import { Commands } from '../../src/backends/codex/commands.ts';
 import { CodexBackend } from '../../src/backends/codex/codex.ts';
 import { Tmux } from '../../src/host/tmux.ts';
 import { person, relay, temporary, until, type Relay } from '../support/agent.ts';
@@ -77,6 +78,17 @@ describe('Codex: its own features', { concurrency: 4 }, () => {
     assert.deepEqual(r.texts(), ['decline']);
   });
 
+  test('an interrupt ends the command that the agent waits for, not one it put in the background', async (r, send) => {
+    const first = await send('both');
+    await until(() => r.shown.filter((d) => d.type === 'tool').length === 2, 'both commands');
+    await r.agent.interrupt();
+    await reaches(r, first, 'interrupted');
+    const left = () => r.shown.flatMap((d) => (d.type === 'still-running' ? [d.command] : []));
+    await until(() => left().length, 'the report');
+    await reaches(r, await send('reply A'), 'done');
+    assert.deepEqual(left(), ['server']);
+  });
+
   test('/compact waits for the running turn and is an input like any other', async (r, send) => {
     const first = await send('sleep 500 A');
     await reaches(r, first, 'read');
@@ -110,4 +122,26 @@ describe('Codex: its own features', { concurrency: 4 }, () => {
     await fork.agent.stop();
     fork.agent.detach();
   });
+});
+
+it('knows which commands the agent waits for', () => {
+  const command = (id: string) => ({ type: 'commandExecution', id });
+  const ids = (commands: Commands) => {
+    const { foreground, background } = commands.take();
+    return [foreground, background].map((items) => items.map((i) => i.id).join());
+  };
+  const cases: [string, (c: Commands) => void, string[]][] = [
+    ['side by side', (c) => { c.started(command('a')); c.started(command('b')); }, ['a,b', '']],
+    ['still waiting in the next step', (c) => { c.started(command('a')); c.stepEnded(); }, ['a', '']],
+    ['another one in the next step', (c) => { c.started(command('a')); c.stepEnded(); c.started(command('b')); }, ['b', 'a']],
+    ['it speaks and goes on', (c) => { c.started(command('a')); c.stepEnded(); c.started({ type: 'agentMessage', id: 'm' }); }, ['', 'a']],
+    ['it speaks between two waits', (c) => { c.started(command('a')); c.stepEnded(); c.awaited('a'); c.stepEnded(); c.started({ type: 'agentMessage', id: 'm' }); }, ['a', '']],
+    ['it looked at it once, then works on', (c) => { c.started(command('a')); c.stepEnded(); c.awaited('a'); c.stepEnded(); c.started({ type: 'fileChange', id: 'f' }); }, ['', 'a']],
+    ['finished', (c) => { c.started(command('a')); c.completed('a'); }, ['', '']],
+  ];
+  for (const [what, happens, expected] of cases) {
+    const commands = new Commands();
+    happens(commands);
+    assert.deepEqual(ids(commands), expected, what);
+  }
 });

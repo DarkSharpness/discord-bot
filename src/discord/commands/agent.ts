@@ -9,7 +9,8 @@ export const interrupt: Command = async (c, i) => {
   const { agent } = here(c, i);
   await i.deferReply(PRIVATE);
   await agent.interrupt();
-  return i.editReply(`Interrupted ${agent.record.name}. It goes on with the next waiting message, if any.`);
+  const { waiting } = agent;
+  return i.editReply(`Interrupted ${agent.record.name}.${waiting ? ` It goes on with ${waiting === 1 ? 'the message that waits' : `the ${waiting} messages that wait`}.` : ''}`);
 };
 
 export const restart: Command = async (c, i) => {

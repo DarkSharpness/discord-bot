@@ -24,6 +24,8 @@ export interface Harness {
   crash(agent: Agent): Promise<void>;
   /** Type in the agent's shared terminal and press Enter. */
   type?(agent: Agent, text: string): Promise<void>;
+  /** Whether the command of `work(ms)` runs on the machine. */
+  running?(ms: number): boolean;
   /** Directory the CLI works in; the test's own if absent. */
   cwd?: string;
   model?: string;
@@ -111,13 +113,35 @@ export function contract(name: string, open: () => Promise<Harness>, { patience 
       assert.ok(turns().every((d) => d.outcome === 'answered'));
     });
 
-    test('an interrupt ends the turn only; the queue goes on', async (h, r) => {
+    test('a message sent during a turn can be taken back until the agent reads it', async (h, r) => {
       await r.agent.start();
-      const first = await post(r, h.say.work(patience, 'NEVER'));
+      const first = await post(r, h.say.work(workMs, 'OSCAR'));
+      await works(r);
+      const second = await post(r, h.say.reply('PAPA'));
+      const input = r.agent.record.inputs.find((i) => i.id === second)!;
+      await until(() => input.state.type !== 'queued' || !h.backend.caps.steer, 'the hand-over', patience);
+      // Not every CLI's side can hold a message back.
+      if (input.state.type === 'queued' || (input.state.type === 'sending' && input.state.held)) {
+        assert.equal(await r.agent.recall(second), true);
+        await reaches(r, second, 'recalled');
+      }
+      await reaches(r, first, 'done');
+      const third = await post(r, h.say.reply('QUEBEC'));
+      await reaches(r, third, 'done');
+      assert.equal(await r.agent.recall(third), false);
+      if (r.state(second) === 'recalled') assert.equal(said(r, 'PAPA'), 0);
+    });
+
+    test('an interrupt ends the turn and its command; the queue goes on', async (h, r) => {
+      await r.agent.start();
+      const ms = patience - 2000;
+      const first = await post(r, h.say.work(ms, 'NEVER'));
       await works(r);
       if (h.backend.caps.receipt) await reaches(r, first, 'read');
+      if (h.running) await until(() => h.running!(ms), 'the command', patience);
       await r.agent.interrupt();
       await reaches(r, first, 'interrupted');
+      if (h.running) await until(() => !h.running!(ms), 'the end of the command');
       const second = await post(r, h.say.reply('DELTA'));
       await reaches(r, second, 'done');
       assert.equal(said(r, 'NEVER'), 0);
