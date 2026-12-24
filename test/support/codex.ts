@@ -193,7 +193,7 @@ if (remote >= 0) {
   const ws = new WebSocket(`ws+unix:${args[remote + 1]!.slice('unix://'.length)}:/`);
   const threadId = args.at(-1);
   ws.on('open', () => createInterface({ input: process.stdin }).on('line', (text) =>
-    ws.send(JSON.stringify({ id: 1, method: 'turn/start', params: { threadId, clientUserMessageId: randomUUID(), input: [{ type: 'text', text }] } }))));
+    ws.send(JSON.stringify(text === '/compact' ? { id: 1, method: 'thread/compact/start', params: { threadId } } : { id: 1, method: 'turn/start', params: { threadId, clientUserMessageId: randomUUID(), input: [{ type: 'text', text }] } }))));
   ws.on('close', () => process.exit(1));
 } else if (listen >= 0) {
   const http = createServer();

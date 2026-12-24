@@ -183,7 +183,8 @@ class CodexHost implements HostedCli {
         if (item.text.trim()) this.report({ type: 'text', text: item.text });
         return;
       case 'contextCompaction':
-        return this.report({ type: 'compacted', auto: !this.compaction });
+        // Codex does not say whether it or a person at the terminal started it.
+        return this.report({ type: 'compacted' });
       case 'subAgentActivity': {
         const about = { type: 'subagent', id: item.agentThreadId, label: subagentLabel(item) } as const;
         if (item.kind === 'started') this.report({ ...about, state: 'started' });

@@ -82,7 +82,14 @@ describe('Codex: its own features', { concurrency: 4 }, () => {
     await reaches(r, first, 'read');
     const compact = await send('/compact');
     await reaches(r, compact, 'done');
-    assert.deepEqual(r.shown.filter((d) => d.type === 'compacting' || d.type === 'compacted').map((d) => ({ ...d })), [{ type: 'compacting' }, { type: 'compacted', auto: false }]);
+    assert.deepEqual(r.shown.filter((d) => d.type === 'compacting' || d.type === 'compacted').map((d) => ({ ...d })), [{ type: 'compacting' }, { type: 'compacted' }]);
+  });
+
+  test('a /compact at the terminal is not taken for an automatic one', async (r, _, h) => {
+    await until(() => r.agent.status === 'idle', 'the start');
+    await h.type!(r.agent, '/compact');
+    const compacted = await until(() => r.shown.find((d) => d.type === 'compacted'), 'the compaction', 10_000);
+    assert.deepEqual({ ...compacted }, { type: 'compacted' });
   });
 
   test('context, a side question, a fork at a point and the models', async (r, send, h) => {

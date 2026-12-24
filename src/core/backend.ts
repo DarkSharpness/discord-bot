@@ -155,7 +155,8 @@ export type Event =
   /** The CLI waits at a menu that is not a request, e.g. a login. Null: no longer. */
   | { type: 'menu'; what: string | null }
   | { type: 'compacting' }
-  | { type: 'compacted'; auto: boolean; tokens?: number }
+  /** `auto`: the CLI said that it started this by itself. */
+  | { type: 'compacted'; auto?: boolean; tokens?: number }
   | { type: 'warning'; text: string }
   /** The process lives, but the relay lost its link into it. */
   | { type: 'detached'; reason: string }
