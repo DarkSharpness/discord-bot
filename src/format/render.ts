@@ -1,7 +1,7 @@
 import { realpath, stat } from 'node:fs/promises';
 import { basename, isAbsolute, resolve } from 'node:path';
 import { isSvg, svgToPng } from './images.ts';
-import { convertFileLinks, convertTables, decodeLocalPath, splitMessage } from './markdown.ts';
+import { blocks, convertFileLinks, convertTables, decodeLocalPath, splitMessage, tableWidth } from './markdown.ts';
 
 export interface OutFile {
   /** Local path or in-memory content. */
@@ -12,6 +12,8 @@ export interface OutFile {
 export interface OutMessage {
   content: string;
   files: OutFile[];
+  /** What the picture in this message stands for, as its author wrote it. */
+  source?: string;
 }
 
 export interface RenderOptions {
@@ -24,7 +26,14 @@ export interface RenderOptions {
   fullName?: string;
   /** Decides whether a local file may be uploaded from a `![](path)` embed. */
   allowEmbed?: (path: string) => Promise<boolean>;
+  /** Makes a file of a table that is too wide for a monospace block. Undefined: use the block all the same. */
+  picture?: (rows: string[][], source: string) => Promise<OutFile | undefined>;
 }
+
+/** Wider tables wrap on a phone. */
+const WIDE_TABLE = 45;
+/** More of them would flood the thread. */
+const MAX_PICTURES = 6;
 
 const EMBED = /!\[([^\]\n]*)\]\(<?([^)\s>]+)>?\)/g;
 const MAX_FILES_PER_MESSAGE = 10;
@@ -57,14 +66,41 @@ export async function extractEmbeds(
   return { text: parts.join(''), files };
 }
 
+/** Text, and the picture that comes after it. */
+interface Section {
+  text: string;
+  picture?: { file: OutFile; source: string };
+}
+
+async function sections(text: string, picture: RenderOptions['picture']): Promise<Section[]> {
+  if (!picture) return [{ text }];
+  const out: Section[] = [];
+  let before: string[] = [];
+  for (const { source, rows } of blocks(text)) {
+    const file = rows && out.length < MAX_PICTURES && tableWidth(rows) > WIDE_TABLE ? await picture(rows, source) : undefined;
+    if (file) out.push({ text: before.splice(0).join('\n'), picture: { file, source } });
+    else before.push(source);
+  }
+  return [...out, { text: before.join('\n') }];
+}
+
 /** Render an agent reply into Discord messages, attaching the full text when it is long. */
 export async function renderReply(text: string, o: RenderOptions): Promise<OutMessage[]> {
   const embedded = await extractEmbeds(text, o.cwd, o.maxUploadBytes, o.allowEmbed);
-  const body = convertFileLinks(convertTables(embedded.text), o.cwd);
-  const full = o.header ? `${o.header}\n${body}` : body;
+  const discord = (text: string) => convertFileLinks(convertTables(text), o.cwd);
+  const headed = (body: string) => (o.header ? `${o.header}\n${body}` : body);
+  const parts = await sections(embedded.text, o.picture);
 
-  let messages: OutMessage[] = splitMessage(full).map((content) => ({ content, files: [] }));
-  if (messages.length > o.maxParts) {
+  let messages: OutMessage[] = parts.flatMap(({ text, picture }, n) => {
+    const messages: OutMessage[] = splitMessage(n ? discord(text) : headed(discord(text))).map((content) => ({ content, files: [] }));
+    if (!picture) return messages;
+    // Discord shows a file below the text of its message.
+    if (!messages.length) messages.push({ content: '', files: [] });
+    Object.assign(messages.at(-1)!, { files: [picture.file], source: picture.source });
+    return messages;
+  });
+  if (splitMessage(headed(discord(parts.map((p) => p.text).join('\n')))).length > o.maxParts) {
+    const full = headed(discord(embedded.text));
     const [preview = ''] = splitMessage(full, 1500);
     messages = [
       {

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { DiscordAPIError } from 'discord.js';
 import { promptText } from '../../src/core/envelope.ts';
+import { hasFont } from '../../src/format/picture.ts';
 import { PRIVATE } from '../../src/discord/ui.ts';
 import { TOOL_SETS } from '../../src/tools/index.ts';
 import { temporary, until } from '../support/agent.ts';
@@ -537,5 +538,54 @@ describe('a person who is needed', { concurrency: 4 }, () => {
       `<#${two.room.id}> **two** · fake · ✋ waiting for an answer to [a question](${question.url})`,
       `<#${one.room.id}> **one** · fake · 💤 idle`,
     ]);
+  });
+});
+
+describe('wide tables', { concurrency: 4, skip: !(await hasFont()) }, () => {
+  const table = (name: string, columns = 3) => {
+    const row = (cell: string) => `| ${Array(columns).fill(cell).join(' | ')} |`;
+    return [row(name), row('---'), row('a cell with several words')].join('\n');
+  };
+
+  test('become images with their text behind a button, also after a relay restart', async (d, dir) => {
+    const { room, agent } = await d.agent('one');
+    d.processOf(agent).emit({ type: 'text', text: `Before\n\n${table('First')}\n\nAfter\n\n${table('Second', 20)}` });
+    const first = await shows(room, /\nBefore$/);
+    const second = await shows(room, /\nAfter$/);
+    assert.deepEqual([first.files, second.files], [['table.png'], ['table.md']]);
+    const next = await d.restarted(dir);
+    assert.ok((await next.press(first, 'bob', 'Show text')).replies[0]!.includes(`\`\`\`\n${table('First')}\n\`\`\``));
+    assert.match((await next.press(second, 'bob', 'Show text')).replies[0]!, /\| Second \|/);
+  });
+
+  test('are posted as text if Discord refuses the image, and hold up nothing', async (d) => {
+    const { room, agent } = await d.agent('one');
+    const send = room.send.bind(room);
+    room.send = async (post) => {
+      if (post.files?.length) throw new DiscordAPIError({ code: 50013, message: 'Missing Permissions' }, 50013, 403, 'POST', '', {});
+      return send(post);
+    };
+    d.processOf(agent).emit({ type: 'text', text: `Before\n${table('First')}\nAfter` });
+    await shows(room, /\nAfter$/);
+    const [before, block, after] = room.log.slice(-3).map((m) => m.content);
+    assert.match(before!, /\nBefore$/);
+    assert.match(block!, /```\nFirst +│ First/);
+    assert.match(after!, /\nAfter$/);
+  });
+
+  test('are neither lost nor repeated for ever after a failed post', async (d) => {
+    const { room, agent } = await d.agent('one');
+    const send = room.send.bind(room);
+    let failures = 1;
+    room.send = async (post) => {
+      if (/After$/.test(post.content ?? '') && failures--) throw new Error('network');
+      return send(post);
+    };
+    d.processOf(agent).emit({ type: 'text', text: `Before\n${table('First')}\n\n${table('Second')}\nAfter` });
+    await until(() => /could not show text: network/.test(d.log.join()), 'the failure');
+    await until(() => /\nAfter$/.test(room.log.at(-1)!.content), 'the rest', 12_000);
+    assert.equal(room.log.filter((m) => /\nBefore$/.test(m.content)).length, 1);
+    // The image without a text cannot be recognized: it comes twice, but not more often.
+    assert.equal(room.log.filter((m) => m.files.length).length, 3);
   });
 });

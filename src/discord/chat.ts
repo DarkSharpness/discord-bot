@@ -18,6 +18,9 @@ export function isHopeless(error: unknown): boolean {
   return error instanceof DiscordAPIError && [400, 404, 413].includes(error.status);
 }
 
+/** Discord understood the request and did not allow it, for example because the bot may not attach files. */
+export const isRefused = (error: unknown): boolean => error instanceof DiscordAPIError && [400, 403, 413].includes(error.status);
+
 export class DiscordChat implements Chat {
   private readonly client: Client;
   private readonly poster: Poster;

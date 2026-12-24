@@ -8,11 +8,12 @@ import type { Document } from '../core/document.ts';
 import type { Input, InputId, InputState } from '../core/input.ts';
 import type { Display } from '../core/record.ts';
 import { countSteps } from '../format/activity.ts';
-import { renderReply } from '../format/render.ts';
+import { drawTable, hasFont, Unreadable } from '../format/picture.ts';
+import { renderReply, type OutFile, type RenderOptions } from '../format/render.ts';
 import { Activity, StepFile } from './activity.ts';
-import { isHopeless, type Chat } from './chat.ts';
+import { isHopeless, isRefused, type Chat } from './chat.ts';
 import { withinRoots } from './files.ts';
-import { fold, isLong } from './folded.ts';
+import { fold, isLong, textButton } from './folded.ts';
 import { withName, type Identity, type Post } from './poster.ts';
 import { Requests, type OpenRequest } from './requests.ts';
 import { button, duration, quote, rows } from './ui.ts';
@@ -72,6 +73,11 @@ export interface ThreadOptions {
   log(message: string): void;
 }
 
+/** A message with a picture. `text` is the same without it. */
+interface Part extends Post {
+  text?: () => Promise<Post[]>;
+}
+
 const REACTION: Record<InputState['type'], string[]> = {
   queued: ['⏳', '↩️'],
   sending: ['⏳'],
@@ -94,7 +100,7 @@ export class AgentThread {
   readonly requests: Requests;
   /** Where the steps of its tool calls are kept. */
   readonly stepsDir: string;
-  /** The texts of folded messages. */
+  /** The texts behind buttons. */
   readonly messagesDir: string;
   private readonly o: ThreadOptions;
   private readonly activity: Activity;
@@ -158,34 +164,66 @@ export class AgentThread {
   }
 
   /** Post a text, skipping parts that an earlier attempt got through. */
-  private async say(parts: readonly Post[], as?: Identity): Promise<string[]> {
+  private async say(parts: readonly Part[], as?: Identity): Promise<string[]> {
     await this.activity.close();
     // A thread's id is older than all its messages.
     const { shownUntil = this.id } = this.record;
     const there = this.unsure ? await this.o.chat.after(shownUntil).catch(() => []) : [];
     const ids: string[] = [];
-    for (const part of parts) {
+    const left = [...parts];
+    for (let part = left.shift(); part; part = left.shift()) {
       const found = part.content.trim() ? there.findIndex((m) => [part.content, withName(part.content, as)].some((text) => m.content.trim() === text.trim())) : -1;
-      ids.push(found < 0 ? await this.post(part, as) : there.splice(found, 1)[0]!.id);
+      if (found >= 0) {
+        ids.push(there.splice(found, 1)[0]!.id);
+        continue;
+      }
+      try {
+        ids.push(await this.post(part, as));
+      } catch (error) {
+        if (!part.text || !isRefused(error)) throw error;
+        this.o.log(`${this.agent.record.name}: picture refused: ${(error as Error).message}`);
+        left.unshift(...(await part.text()));
+      }
     }
     return ids;
   }
 
   /** `embeds`: local images may be uploaded. Not for text the agent did not write itself. */
-  private render(text: string, { embeds, header }: { embeds: boolean; header?: string }): Promise<Post[]> {
+  private async render(text: string, { embeds, header }: { embeds: boolean; header?: string }): Promise<Part[]> {
     const { config } = this.o;
-    return renderReply(text, {
+    const options: RenderOptions = {
       cwd: this.agent.record.cwd,
       maxParts: config.maxReplyParts,
       maxUploadBytes: config.maxUploadBytes,
       header,
       // The relay's token lives in its data directory.
       allowEmbed: async (path) => embeds && !(await withinRoots(path, [config.dataDir], [])),
-    });
+    };
+    const messages = await renderReply(text, { ...options, picture: (rows, source) => this.picture(rows, source) });
+    return Promise.all(messages.map(async ({ content, files, source }): Promise<Part> => {
+      if (source === undefined) return { content, files };
+      return {
+        content, files,
+        components: await textButton(this.messagesDir, `\`\`\`\n${source.replaceAll('```', 'ˋˋˋ')}\n\`\`\``, 'Show text'),
+        text: async () => [...(content ? [{ content }] : []), ...(await renderReply(source, { ...options, header: undefined }))],
+      };
+    }));
+  }
+
+  private async picture(rows: string[][], source: string): Promise<OutFile | undefined> {
+    try {
+      if (!(await hasFont())) return undefined;
+      const png = await drawTable(rows);
+      return png.length <= this.o.config.maxUploadBytes ? { attachment: png, name: 'table.png' } : undefined;
+    } catch (error) {
+      if (error instanceof Unreadable) return { attachment: Buffer.from(source), name: 'table.md' };
+      this.o.log(`${this.agent.record.name}: table not drawn: ${(error as Error).message}`);
+      return undefined;
+    }
   }
 
   /** A message between agents. Long ones are folded. */
-  private async exchanged(text: string, { direction, summary }: { direction?: string; summary?: string } = {}): Promise<Post[]> {
+  private async exchanged(text: string, { direction, summary }: { direction?: string; summary?: string } = {}): Promise<Part[]> {
     if (isLong(text)) return [await fold(this.messagesDir, text, { direction, summary })];
     return this.render(text, { embeds: false, header: direction && `-# ${direction}` });
   }

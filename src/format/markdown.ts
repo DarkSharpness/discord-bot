@@ -75,27 +75,33 @@ export function tableCells(line: string): string[] | null {
 }
 
 const isSeparator = (cells: string[] | null) => !!cells?.length && cells.every((c) => /^:?-{3,}:?$/.test(c));
-const plainCell = (s: string) => s.replace(/\*\*|__|`/g, '').replace(/<br\s*\/?>/gi, ' ');
+/** A cell without its Markdown. */
+export const plainCell = (s: string) => s.replace(/\*\*|__|`/g, '').replace(/<br\s*\/?>/gi, ' ');
 
-function renderTable(rows: string[][]): string {
+function renderTable(rows: string[][]): string[] {
   const columns = Math.max(...rows.map((r) => r.length));
   const cells = rows.map((r) => Array.from({ length: columns }, (_, i) => plainCell(r[i] ?? '')));
   const widths = Array.from({ length: columns }, (_, i) => Math.max(...cells.map((r) => displayWidth(r[i]!))));
   const line = (r: string[]) => r.map((c, i) => c + ' '.repeat(widths[i]! - displayWidth(c))).join(' │ ').trimEnd();
   const rule = widths.map((w) => '─'.repeat(w)).join('─┼─');
   const [head, ...body] = cells;
-  return ['```', line(head!), rule, ...body.map(line), '```'].join('\n');
+  return ['```', line(head!), rule, ...body.map(line), '```'];
 }
 
-/** Replace pipe tables outside code fences with aligned monospace blocks. */
-export function convertTables(text: string): string {
+/** Columns that a table needs as a monospace block. */
+export const tableWidth = (rows: string[][]): number => Math.max(...renderTable(rows).map(displayWidth));
+
+/** A pipe table outside code fences, or a line of anything else. `source` is what the author wrote. */
+export type Block = { source: string; rows?: string[][] };
+
+export function blocks(text: string): Block[] {
   const lines = [...fencedLines(text)];
-  const out: string[] = [];
+  const out: Block[] = [];
   for (let i = 0; i < lines.length; i++) {
     const { line, fenced } = lines[i]!;
     const header = fenced ? null : tableCells(line);
     if (!header || !isSeparator(tableCells(lines[i + 1]?.line ?? ''))) {
-      out.push(line);
+      out.push({ source: line });
       continue;
     }
     const rows = [header];
@@ -105,11 +111,15 @@ export function convertTables(text: string): string {
       if (!row || !lines[j]!.line.trim()) break;
       rows.push(row);
     }
-    out.push(renderTable(rows));
+    out.push({ source: lines.slice(i, j).map((l) => l.line).join('\n'), rows });
     i = j - 1;
   }
-  return out.join('\n');
+  return out;
 }
+
+/** Replace pipe tables outside code fences with aligned monospace blocks. */
+export const convertTables = (text: string): string =>
+  blocks(text).map(({ source, rows }) => (rows ? renderTable(rows).join('\n') : source)).join('\n');
 
 /** Malformed escapes in model output must stay literal, never trigger an upload. */
 export function decodeLocalPath(raw: string): string | null {

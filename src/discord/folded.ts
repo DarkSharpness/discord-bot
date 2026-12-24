@@ -1,11 +1,11 @@
-// Long messages between agents: one line in the thread, with the text behind a button.
+// Text behind a button: long messages between agents, and what a picture stands for.
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { escapeMarkdown, type ButtonInteraction, type Message } from 'discord.js';
 import { convertFileLinks, convertTables, splitMessage } from '../format/markdown.ts';
 import type { Post } from './poster.ts';
-import { button, parseComponentId, PRIVATE, rows } from './ui.ts';
+import { button, parseComponentId, PRIVATE, rows, type Row } from './ui.ts';
 
 /** What is longer than either of these is folded. */
 const SHORT_CHARS = 300;
@@ -22,22 +22,27 @@ function titleOf(text: string): string {
   return escapeMarkdown(letters.length > TITLE_CHARS ? `${letters.slice(0, TITLE_CHARS).join('').trimEnd()}…` : line);
 }
 
-/** Keep the text in `dir` for the button, and return the line. `direction` says whose message it is, if its author's name does not. */
-export async function fold(dir: string, text: string, { direction, summary }: { direction?: string; summary?: string }): Promise<Post> {
+/** Keep a text in `dir`, and return the button that opens it. */
+export async function textButton(dir: string, text: string, label: string): Promise<Row[]> {
   // Named by its content: posting it again after a failure makes no second file.
   const id = createHash('sha256').update(text).digest('hex').slice(0, 16);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await writeFile(join(dir, `${id}.md`), text, { mode: 0o600 });
+  return rows([button('message', id, label)]);
+}
+
+/** One line instead of the text. `direction` says whose message it is, if its author's name does not. */
+export async function fold(dir: string, text: string, { direction, summary }: { direction?: string; summary?: string }): Promise<Post> {
   return {
     content: [direction, titleOf(summary ?? text), `${text.length.toLocaleString('en-US')} characters`].filter(Boolean).join(' · '),
-    components: rows([button('message', id, 'Show message')]),
+    components: await textButton(dir, text, 'Show message'),
   };
 }
 
 const load = async (dir: string, id: string): Promise<string | undefined> =>
   /^[0-9a-f]+$/.test(id) ? readFile(join(dir, `${id}.md`), 'utf8').catch(() => undefined) : undefined;
 
-/** The text behind a message of the relay, if it is a folded one. */
+/** The text behind a message of the relay, if there is one. */
 export async function unfold(message: Message, dir: string): Promise<string | undefined> {
   for (const row of message.components) {
     for (const component of 'components' in row ? row.components : []) {
@@ -48,11 +53,11 @@ export async function unfold(message: Message, dir: string): Promise<string | un
   return undefined;
 }
 
-/** The "Show message" button, and the buttons of the private pages it opens. `argument`: `<file>[.<page>]`. */
+/** The button that opens a text, and the buttons of the private pages it opens. `argument`: `<file>[.<page>]`. */
 export async function showMessage(i: ButtonInteraction, argument: string, dir: string, cwd: string): Promise<void> {
   const [id = '', wanted] = argument.split('.');
   const text = await load(dir, id);
-  if (!text) return void (await i.reply({ content: 'That message is no longer available.', ...PRIVATE }));
+  if (!text) return void (await i.reply({ content: 'That text is no longer available.', ...PRIVATE }));
   const pages = splitMessage(convertFileLinks(convertTables(text), cwd), PAGE_CHARS);
   const page = Math.min(Math.max(Number(wanted) || 0, 0), pages.length - 1);
   // The pages lead back to the message in the thread, which the first of them was opened from.
