@@ -13,6 +13,8 @@ export type Action =
   | 'message' // a text behind a button, see folded.ts
   | 'steps' | 'subagents' | 'stop-subagent'
   | 'screen' | 'key'
+  | 'look' // opens the screen from a notice
+  | 'terminal' // the command that opens a stopped agent in a terminal
   | 'restart' | 'fork' | 'help';
 
 export const componentId = (action: Action, argument: string | number = ''): string => `agent:${action}:${argument}`;
@@ -32,6 +34,11 @@ export function rows(buttons: MessageActionRowComponentBuilder[]): Row[] {
   for (let i = 0; i < buttons.length; i += 5) out.push(new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(buttons.slice(i, i + 5)));
   return out;
 }
+
+/** For everybody's eyes: a message from a program, without paths and session ids of this machine. */
+export const discreet = (text: string): string => text
+  .replace(/(?<=^|[\s'"`(=[])~?\/[^\s'"`):,\]/]+\/[^\s'"`):,\]]*/g, '…')
+  .replace(/\b[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi, '…');
 
 export const quote = (text: string, max = 300): string => (text.length > max ? `${text.slice(0, max)}…` : text).split('\n').map((line) => `> ${line}`).join('\n');
 

@@ -6,6 +6,8 @@ export interface Chat {
   /** Returns the id of the new message. */
   post(post: Post, as?: Identity): Promise<string>;
   edit(message: string, post: Pick<Post, 'content' | 'components'>): Promise<void>;
+  /** Change a piece of a message's text. */
+  replace(message: string, old: string, by: string): Promise<void>;
   /** Make these the relay's only reactions on a message. */
   react(message: string, emojis: string[]): Promise<void>;
   typing(): Promise<void>;
@@ -49,6 +51,11 @@ export class DiscordChat implements Chat {
 
   async edit(id: string, { content, components }: Pick<Post, 'content' | 'components'>): Promise<void> {
     await this.poster.edit(await this.thread(), await this.message(id), content, components);
+  }
+
+  async replace(id: string, old: string, by: string): Promise<void> {
+    const message = await this.message(id);
+    await this.poster.edit(await this.thread(), message, message.content.replace(old, by));
   }
 
   async react(id: string, emojis: string[]): Promise<void> {

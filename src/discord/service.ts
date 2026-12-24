@@ -32,7 +32,7 @@ import type { ServerSettings } from './settings.ts';
 import type { AgentThread } from './thread.ts';
 import { Threads, type Neighbours } from './threads.ts';
 import { DiscordToolHost } from './tool-host.ts';
-import { PRIVATE } from './ui.ts';
+import { discreet, PRIVATE } from './ui.ts';
 
 const TOOL_SERVER = join(import.meta.dirname, '../tools/server.ts');
 const DIRECTORY_MS = 10_000;
@@ -93,7 +93,11 @@ export class Service {
     const { agent, thread } = convert(old, profile);
     await saveOld(this.c.fleet.dirOf(agent.id), old);
     const moved = await this.c.threads.adopt(agent, thread);
-    await moved.agent.start().catch((error: Error) => moved.notice(`⚠️ **${agent.name}** did not start: ${error.message}\nUse /restart to try again.`));
+    await moved.agent.start().catch((error: Error) => moved.notice(`⚠️ **${agent.name}** did not start: ${discreet(error.message)}\nUse /restart to try again.`));
+  }
+
+  get count(): number {
+    return this.c.threads.all.length;
   }
 
   /** Whether an agent of the old code lives here now, and may have to go back. */
@@ -265,7 +269,8 @@ export class Service {
     } catch (error) {
       if (!(error instanceof UserError)) this.o.log(`interaction failed: ${(error as Error).stack}`);
       if (!i.isRepliable()) return;
-      const reply = { content: `⚠️ ${(error as Error).message}`.slice(0, 2000), ...PRIVATE };
+      const { message } = error as Error;
+      const reply = { content: `⚠️ ${error instanceof UserError || this.c.access.isOwner(i.user.id) ? message : discreet(message)}`.slice(0, 2000), ...PRIVATE };
       await (i.deferred || i.replied ? i.followUp(reply) : i.reply(reply)).catch(() => {});
     }
   }

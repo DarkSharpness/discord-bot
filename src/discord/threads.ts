@@ -13,6 +13,7 @@ import { newRecord, type AgentRecord } from '../core/record.ts';
 import type { Access } from './access.ts';
 import { identityOf } from './avatars.ts';
 import { DiscordChat } from './chat.ts';
+import { Links } from './links.ts';
 import type { Folders } from './folders.ts';
 import { Poster } from './poster.ts';
 import { NAME, uniqueName } from './routing.ts';
@@ -58,6 +59,7 @@ export class Threads {
   private readonly neighbours: Neighbours;
   private readonly log: (message: string) => void;
   private readonly poster: Poster;
+  private readonly links = new Links();
   private readonly byAgent = new Map<AgentId, AgentThread>();
   /** Names of agents that are being created, by server. */
   private readonly reserved = new Set<string>();
@@ -90,7 +92,8 @@ export class Threads {
       chat: new DiscordChat(this.client, this.poster, document.data.channel),
       config: this.config,
       identity: (other) => identityOf(this.client, this.config, other, this.of(other.record.id)),
-      other: (id) => this.fleet.get(id),
+      other: (id) => this.of(id),
+      links: this.links,
       log: this.log,
     });
     this.byAgent.set(agent.record.id, thread);

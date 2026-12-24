@@ -94,7 +94,7 @@ const NEW_PAGES: Partial<typeof PAGES> = {
 • \`/screen\` 看 Claude、Codex 的终端，\`/keys\` 按键（仅 owner）。平时用不到，只有登录、额度这类 CLI 自己的菜单才需要。
 • **在本机终端里用**：
   - Claude、Codex：\`tmux attach -t <会话名>\`（会话名见 owner 的 /status），和 Discord 同时可用。
-  - agy：先 \`/kill\`，运行子区里给出的命令，用完退出，再 \`/restart\`。`,
+  - agy：先 \`/kill\`，点 **Terminal command**（仅 owner）运行里面的命令，用完退出，再 \`/restart\`。`,
 };
 
 export interface HelpContext {

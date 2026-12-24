@@ -14,9 +14,10 @@ import { Activity, StepFile } from './activity.ts';
 import { isHopeless, isRefused, type Chat } from './chat.ts';
 import { withinRoots } from './files.ts';
 import { fold, isLong, textButton } from './folded.ts';
+import { withoutLinks, type Copy, type Links } from './links.ts';
 import { withName, type Identity, type Post } from './poster.ts';
 import { Requests, type OpenRequest } from './requests.ts';
-import { button, duration, quote, rows } from './ui.ts';
+import { button, discreet, duration, quote, rows, type Row } from './ui.ts';
 
 export interface Avatar {
   url: string;
@@ -68,8 +69,9 @@ export interface ThreadOptions {
   config: Config;
   /** Name and picture of an agent's messages. */
   identity(agent: Agent): Promise<Identity>;
-  /** The agent with this id. */
-  other(id: string): Agent | undefined;
+  /** The thread of the agent with this id. */
+  other(id: string): AgentThread | undefined;
+  links: Links;
   log(message: string): void;
 }
 
@@ -172,7 +174,7 @@ export class AgentThread {
     const ids: string[] = [];
     const left = [...parts];
     for (let part = left.shift(); part; part = left.shift()) {
-      const found = part.content.trim() ? there.findIndex((m) => [part.content, withName(part.content, as)].some((text) => m.content.trim() === text.trim())) : -1;
+      const found = part.content.trim() ? there.findIndex((m) => [part.content, withName(part.content, as)].some((text) => withoutLinks(m.content).trim() === withoutLinks(text).trim())) : -1;
       if (found >= 0) {
         ids.push(there.splice(found, 1)[0]!.id);
         continue;
@@ -214,8 +216,28 @@ export class AgentThread {
     return this.render(text, { embeds: false, header: direction && `-# ${direction}` });
   }
 
+  /** Post this thread's copy of a message between agents, with a link to the other one in that agent's thread. */
+  private async postCopy(side: Copy['side'], id: InputId | undefined, partner: { id?: string; name: string }, text: string, summary: string | undefined, as?: Identity): Promise<string[]> {
+    const { links, other } = this.o;
+    const otherSide = side === 'sent' ? 'received' : 'sent';
+    const to = (id && links.to(id, otherSide)) ?? (partner.id && other(partner.id)?.url);
+    const name = to ? `[**${partner.name}**](${to})` : `**${partner.name}**`;
+    const parts = await this.exchanged(text, { direction: side === 'sent' ? `📤 to ${name}` : `from ${name}`, summary });
+    const ids = await this.say(parts, as);
+    if (id && to) {
+      // Nothing waits for this: the link to the thread is good enough.
+      void links.posted(id, { side, url: this.link(ids[0]!), to, replace: (old, by) => this.o.chat.replace(ids[0]!, old, by) })
+        .catch((error: Error) => this.o.log(`${this.agent.record.name}: link not completed: ${error.message}`));
+    }
+    return ids;
+  }
+
+  get url(): string {
+    return `https://discord.com/channels/${this.record.guild}/${this.record.channel}`;
+  }
+
   private link(message: string): string {
-    return `https://discord.com/channels/${this.record.guild}/${this.record.channel}/${message}`;
+    return `${this.url}/${message}`;
   }
 
   /** Remind people of what the agent has been waiting for since long before `now`. */
@@ -271,7 +293,8 @@ export class AgentThread {
         return;
       }
       case 'sent':
-        await this.say(await this.exchanged(item.text, { direction: `📤 to **${item.to}**`, summary: item.summary }), await this.o.identity(this.agent));
+        await this.activity.omit(item.text);
+        await this.postCopy('sent', item.input, { id: item.receiver, name: item.to }, item.text, item.summary, await this.o.identity(this.agent));
         return;
       case 'compacting':
         this.compacting = await this.notice('-# 🗜️ Compacting the conversation…');
@@ -283,19 +306,19 @@ export class AgentThread {
         this.compacting = undefined;
         return;
       }
-      case 'warning': return void (await this.notice(`⚠️ ${item.text}`));
+      case 'warning': return void (await this.notice(`⚠️ ${discreet(item.text)}`));
       case 'still-running':
         return void (await this.notice(`⚠️ Still running after the interrupt: \`${item.command.replaceAll('`', 'ˋ').slice(0, 300)}\``));
       case 'session-changed':
         return void (await this.notice(`-# 🔀 **${name}** continues in another session now.`));
-      case 'menu': return void (await this.notice(`⌨️ **${name}** waits at a menu of its own (${item.what}). ${this.whereToLook}`));
+      case 'menu': return void (await this.notice(`⌨️ **${name}** waits at a menu of its own (${item.what}). ${this.whereToLook}`, { components: this.lookButton }));
       case 'stalled':
         return void (await this.notice(item.what === 'start'
           ? `⏳ **${name}** is taking long to start. Messages wait in its queue. ${this.whereToLook}`
-          : `⏳ **${name}** has not taken the last message yet; it will not be sent twice. ${this.whereToLook}`));
+          : `⏳ **${name}** has not taken the last message yet; it will not be sent twice. ${this.whereToLook}`, { components: this.lookButton }));
       case 'untested-version':
         return void (await this.notice(`-# ℹ️ This relay was not tested with ${this.agent.record.backend} ${item.version}. If something looks wrong, say so.`));
-      case 'detached': return void (await this.notice(`⚠️ The relay lost its connection to **${name}** (${item.reason}). It may still be working. /restart connects again.`));
+      case 'detached': return void (await this.notice(`⚠️ The relay lost its connection to **${name}** (${discreet(item.reason)}). It may still be working. /restart connects again.`));
       case 'exited': return this.showExit(item.code);
       case 'answer': return; // only subagents have it, and they have no thread
     }
@@ -305,11 +328,15 @@ export class AgentThread {
     return this.agent.backend.caps.terminal === 'shared' ? '/screen shows its terminal.' : 'If this lasts, stop it with /kill and open it in a terminal.';
   }
 
+  private get lookButton(): Row[] {
+    return this.agent.backend.caps.terminal === 'shared' ? rows([button('look', '', '🖥️ Show screen')]) : [];
+  }
+
   private async endTurn({ outcome, error, point }: { outcome: Outcome; error?: string; point?: Point }): Promise<void> {
     const { record } = this;
-    await this.activity.close();
+    await this.activity.endTurn();
     if (outcome === 'interrupted') await this.notice('-# ⏹️ Interrupted');
-    if (outcome === 'error') await this.notice(`⚠️ The turn failed${error ? `: ${error}` : '.'}`);
+    if (outcome === 'error') await this.notice(`⚠️ The turn failed${error ? `: ${discreet(error)}` : '.'}`);
     const { session } = this.agent.record;
     if (point && session && record.turn.length) {
       record.points.push({ messages: record.turn, session, point });
@@ -321,11 +348,11 @@ export class AgentThread {
   private async showExit(code: number | null): Promise<void> {
     if (this.agent.record.run) return; // restarted meanwhile
     const { name } = this.agent.record;
-    const command = await this.agent.terminalCommand();
     const how = code ? ` with code ${code}` : '';
     const waiting = this.agent.waiting ? ` Waiting messages: ${this.agent.waiting}.` : '';
-    const terminal = command ? `\nTo work with it in a terminal, run this. Quit there before you resume it here.\n\`\`\`sh\n${command}\n\`\`\`` : '';
-    await this.notice(`⏹️ **${name}** stopped${how}. Its conversation is kept.${waiting}${terminal}`, { components: rows([button('restart', '', 'Resume')]) });
+    await this.notice(`⏹️ **${name}** stopped${how}. Its conversation is kept.${waiting}`, {
+      components: rows([button('restart', '', 'Resume'), ...(this.agent.opensInTerminal ? [button('terminal', '', 'Terminal command')] : [])]),
+    });
   }
 
   // ---- messages to the agent ------------------------------------------------------
@@ -340,7 +367,7 @@ export class AgentThread {
     }
     await this.react(input);
     const link = this.link(input.ref!);
-    if (state.type === 'failed') await this.notice(`❌ [This message](${link}) was not delivered: ${state.reason}`);
+    if (state.type === 'failed') await this.notice(`❌ [This message](${link}) was not delivered: ${discreet(state.reason)}`);
     if (state.type === 'unknown') {
       const verdict = (what: string, label: string) => button('resolve', `${what}.${id}`, label);
       await this.notice(
@@ -361,12 +388,12 @@ export class AgentThread {
   }
 
   /** Inputs that did not come from a message here are shown first. */
-  private async postInput({ origin, text, summary }: Input): Promise<string> {
+  private async postInput({ id, origin, text, summary }: Input): Promise<string> {
     if (origin.type === 'person') return (await this.say([{ content: `-# 📋 First message, from <@${origin.user}>\n${quote(text, 1800)}` }]))[0]!;
     if (origin.type === 'watch') return (await this.say([{ content: `-# 👁️ ${text.split('\n')[0]!.slice(0, 500)}` }]))[0]!;
     const sender = this.o.other(origin.id);
-    const as = { ...(sender && (await this.o.identity(sender))), name: `📨 ${origin.name}` };
-    return (await this.say(await this.exchanged(text, { summary }), as))[0]!;
+    const as = { ...(sender && (await this.o.identity(sender.agent))), name: `📨 ${origin.name}` };
+    return (await this.postCopy('received', id, origin, text, summary, as))[0]!;
   }
 
   // ---- subagents ------------------------------------------------------------------
@@ -388,13 +415,13 @@ export class AgentThread {
         return this.subagentStarted(id, `🧩 **${name}** (${[backend, model].filter(Boolean).join(' · ')}) started`, name);
       case 'tool': return this.subagentSteps.get(id)?.add(item.step);
       case 'answer': {
-        const how = item.outcome === 'answered' ? 'answered' : `did not finish (${item.error ?? item.outcome})`;
+        const how = item.outcome === 'answered' ? 'answered' : `did not finish (${discreet(item.error ?? item.outcome)})`;
         await this.subagentEnded(id, `🧩 **${name}** ${how}`, this.subagentSteps.get(id));
         this.subagentSteps.delete(id);
         return;
       }
       case 'input':
-        if (item.state.type === 'failed') await this.notice(`-# 🧩 **${name}** did not get its message: ${item.state.reason}`);
+        if (item.state.type === 'failed') await this.notice(`-# 🧩 **${name}** did not get its message: ${discreet(item.state.reason)}`);
     }
   }
 

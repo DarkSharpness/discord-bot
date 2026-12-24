@@ -274,6 +274,10 @@ arrives first is handled first.
 `/screen` and `/keys` stay as manual tools for a person, for example to answer a dialog from a phone.
 No relay logic depends on them. They do not apply to Agy.
 
+What everybody in a thread can see names no paths, tmux sessions or session ids of the machine, apart from what the
+agent itself says and does. Errors and warnings from programs are cleaned of them (`discreet`), the log has them in
+full, and the command that opens a stopped Agy agent in a terminal is shown to the owner only, behind a button.
+
 ## 7. Agy's borrowed terminal
 
 1. `/kill` stops ACP. The thread shows a command to copy.

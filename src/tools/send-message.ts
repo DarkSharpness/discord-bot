@@ -51,7 +51,7 @@ export const sendMessage: Tool = {
     // The name under which the receiver can reply.
     const from = (await host.reachable(agent)).find((r) => r.agent === by)?.name ?? sender;
     const added = await agent.post({ id: call.id, origin: { type: 'agent', id, name: from }, text, summary, files: [] });
-    if (added) await by.announce({ type: 'sent', to: name, text, summary });
+    if (added) await by.announce({ type: 'sent', to: name, text, summary, receiver: agent.record.id, input: call.id });
     // It has reported: there is nothing left to watch for.
     if (agent.record.watches.some((w) => w.agent === by.record.id)) {
       await agent.update((record) => { record.watches = record.watches.filter((w) => w.agent !== by.record.id); });

@@ -7,14 +7,14 @@ import { profileOf } from '../../profiles.ts';
 import { promptDenial } from '../routing.ts';
 import type { AgentThread } from '../thread.ts';
 import { modelFor } from '../tool-host.ts';
-import { button, duration, PRIVATE, quote, rows } from '../ui.ts';
+import { button, discreet, duration, PRIVATE, quote, rows } from '../ui.ts';
 import { here, text, type Command, type Context } from './context.ts';
 
 /** Queue the first message, if any, and start. A failure is shown in the thread, where /restart tries again. */
 async function begin(thread: AgentThread, prompt: string | undefined, user: string): Promise<void> {
   const { agent } = thread;
   if (prompt) await agent.post({ id: `prompt-${agent.record.id}`, origin: { type: 'person', user }, text: prompt, files: [] });
-  await agent.start().catch((error: Error) => thread.notice(`⚠️ **${agent.record.name}** did not start: ${error.message}\nUse /restart to try again.`));
+  await agent.start().catch((error: Error) => thread.notice(`⚠️ **${agent.record.name}** did not start: ${discreet(error.message)}\nUse /restart to try again.`));
 }
 
 function profileFor({ config }: Context, backend: string, typed: string | undefined): Profile {

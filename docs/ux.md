@@ -17,10 +17,14 @@ and 📨 at the receiver. Long handovers pushed the conversation with people off
 
       📤 to **reviewer** · Fixes reviewed; two small things left · 1,240 characters   [Show message]
 
-  At the receiver the direction is the name the message is posted under (`📨 builder`), as before.
+- The other agent's name is a link to the other copy, in folded and in short messages. At the receiver, who is posted
+  as `📨 builder`, the line begins with `from` and that link. The copy that is posted first links to the other
+  thread and gets the exact link as soon as the other copy is there (`discord/links.ts`). If that fails, or the
+  relay restarts in between, it keeps the link to the thread; nothing waits for it.
+- A message that has its 📤 post is left out of the folded tool calls. A refused one, and one to a subagent, stay there.
 - The title is the `summary` argument of `send_message`. Without one, the first line of the message is used,
   shortened. The receiving agent does not get the title, only the text, as before.
-- The state reactions (⏳ 👀 ✅) and ↩️ stay on the folded message. The notice of a failed delivery is never folded.
+- The state reactions (⏳ 📬 👀 ✅) and ↩️ stay on the folded message. The notice of a failed delivery is never folded.
 - The full text is kept in a file of the agent (`messages/`), like the steps of tool calls, so the button works
   after a restart. Like them, it is gone once the agent is closed.
 - Messages through a CLI's own tool (📨 "a native message") and the task of `spawn_agent` are folded, too.

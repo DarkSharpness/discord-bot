@@ -169,7 +169,7 @@ export class Relay {
       for (const room of this.rooms.values()) room.restore();
       this.subagents.watch();
       await this.rewritten.start();
-      this.ctx.log(`Logged in as ${client.user.tag}; ${this.rooms.size} agent(s) restored`);
+      this.ctx.log(`Logged in as ${client.user.tag}; ${this.rooms.size} agent(s) of the old relay and ${this.rewritten.count} of the new one restored`);
       for (const guild of client.guilds.cache.values()) await this.registerCommands(guild);
     });
     this.client.on(Events.GuildCreate, (guild) => void this.registerCommands(guild));

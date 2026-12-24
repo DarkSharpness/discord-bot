@@ -9,7 +9,7 @@ import { parseComponentId, PRIVATE } from '../ui.ts';
 import { avatar, close, interrupt, kill, listen, rename, restart } from './agent.ts';
 import { here, type Command, type Context } from './context.ts';
 import { ask, continueCopy, create, fork } from './create.ts';
-import { context, file, help, helpFor, keys, prefs, screen, screenButton, status, subagentCard, subagents } from './look.ts';
+import { context, file, help, helpFor, keys, prefs, screen, screenButton, status, terminalCommand, subagentCard, subagents } from './look.ts';
 import { peers } from './peers.ts';
 
 export const COMMANDS: Record<string, Command> = {
@@ -37,6 +37,8 @@ export async function component(c: Context, i: ButtonInteraction | StringSelectM
     case 'steps': return showSteps(i, argument, thread.stepsDir, agent.record.cwd);
     case 'message': return showMessage(i, argument, thread.messagesDir, agent.record.cwd);
     case 'screen': return screenButton(c, i);
+    case 'look': return screen(c, i);
+    case 'terminal': return terminalCommand(c, i);
     case 'key': return screenButton(c, i, argument);
     case 'resolve': {
       const [, verdict, id] = argument.match(/^(arrived|again|drop)\.(.+)$/) ?? [];

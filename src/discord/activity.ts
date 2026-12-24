@@ -1,18 +1,21 @@
 // The tool calls between two replies: one message that is edited as they come,
 // with the steps behind a button.
 import { randomBytes } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ButtonStyle, type ButtonInteraction } from 'discord.js';
 import type { Config } from '../config.ts';
 import type { Step } from '../core/backend.ts';
-import { activityLine, paginateActivity, stepLabel } from '../format/activity.ts';
+import { activityLine, paginateActivity, stepKind, stepLabel } from '../format/activity.ts';
 import { append, read } from '../host/journal.ts';
 import type { Post } from './poster.ts';
 import { button, PRIVATE, rows, type Row } from './ui.ts';
 
 const EDIT_MS = 1200;
 const FULL_CHARS = 1900;
+
+/** A step has the beginning of a long message. */
+const sends = (step: Step, message: string): boolean => stepKind(step) === 'message' && !!step.detail && message.trim().startsWith(step.detail);
 
 /** The steps of one message, kept on disk for its button. */
 export class StepFile {
@@ -28,6 +31,15 @@ export class StepFile {
     if (!this.steps.length) await mkdir(this.dir, { recursive: true, mode: 0o700 });
     this.steps.push(step);
     append(join(this.dir, `${this.id}.jsonl`), step);
+  }
+
+  /** Remove the latest step that sent this message. */
+  async removeSent(message: string): Promise<boolean> {
+    const at = this.steps.findLastIndex((step) => sends(step, message));
+    if (at < 0) return false;
+    this.steps.splice(at, 1);
+    await writeFile(join(this.dir, `${this.id}.jsonl`), this.steps.map((step) => `${JSON.stringify(step)}\n`).join(''));
+    return true;
   }
 
   get button(): Row[] {
@@ -51,6 +63,8 @@ export class Activity {
   private shown = '';
   private timer: NodeJS.Timeout | undefined;
   private showing: Promise<void> = Promise.resolve();
+  /** Messages that were shown before the step that sent them has come. */
+  private readonly omitted = new Set<string>();
 
   constructor(options: ActivityOptions) {
     this.o = options;
@@ -59,15 +73,31 @@ export class Activity {
   async add(step: Step): Promise<void> {
     const mode = this.o.mode();
     if (mode === 'off') return;
+    const shown = [...this.omitted].find((message) => sends(step, message));
+    if (shown !== undefined) return void this.omitted.delete(shown);
     if (mode === 'full' && this.lines([...(this.file?.steps ?? []), step]).length > FULL_CHARS) await this.close();
     this.file ??= new StepFile(this.o.dir);
     await this.file.add(step);
     this.timer ??= setTimeout(() => void this.show(false), EDIT_MS);
   }
 
+  /** This message has a post of its own, so the step that sent it is not shown. The step may have come already or follow. */
+  async omit(message: string): Promise<void> {
+    if (!(await this.file?.removeSent(message))) return void this.omitted.add(message);
+    if (this.file!.steps.length || this.message) return;
+    clearTimeout(this.timer);
+    this.timer = this.file = undefined;
+  }
+
+  /** The turn is over: what has not come by now does not come any more. */
+  async endTurn(): Promise<void> {
+    await this.close();
+    this.omitted.clear();
+  }
+
   /** Whatever is shown next comes below; later steps start a new message. */
   async close(): Promise<void> {
-    if (!this.file) return this.showing;
+    if (!this.file?.steps.length) return this.showing;
     await this.show(true);
   }
 

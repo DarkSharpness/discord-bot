@@ -194,6 +194,25 @@ describe('what an agent does', { concurrency: 4 }, () => {
     assert.match(card.replies[0]!, /\*\*2 steps · Summary\*\*[\s\S]*Bash/);
   });
 
+  test('a message to another agent is shown once, whether its step comes before or after it', async (d) => {
+    const [{ room, agent }] = [await d.agent('one'), await d.agent('two')];
+    const process = d.processOf(agent);
+    const step = (text: string) => process.emit({ type: 'tool', step: { summary: `mcp__relay__send_message · ${text}`, detail: text } });
+    process.emit({ type: 'tool', step: { summary: 'Bash · ls', detail: 'ls' } });
+    step('first');
+    await until(() => !agent.record.outbox.length, 'the steps');
+    await tool(d, agent, 'send_message', { to: 'two', message: 'first' }, 'm1');
+    await tool(d, agent, 'send_message', { to: 'two', message: 'second' }, 'm2');
+    await shows(room, /📤[^\n]*\nsecond/);
+    step('second');
+    step('refused');
+    process.emit({ type: 'text', text: 'done' });
+    await shows(room, /done$/);
+    const lines = room.log.filter((m) => /🔧|📨 \d|1 message|1 command/.test(m.content)).map((m) => Object.keys(m.controls).join());
+    assert.deepEqual(lines, ['Show step', 'Show step']); // the command, and the message that was refused
+    assert.match(room.log.filter((m) => m.controls['Show step']).at(-1)!.content, /1 message/);
+  });
+
   test('notices: terminal, compaction, subagents, menus, versions, end of the connection', async (d) => {
     d.machine.untestedVersion = '9.9';
     const { room, agent } = await d.agent('one');
@@ -212,7 +231,8 @@ describe('what an agent does', { concurrency: 4 }, () => {
     await shows(room, /lost its connection/);
     assert.match(room.find(/🗜️/)!.content, /compacted automatically \(from 150k tokens\)/);
     assert.deepEqual(Object.keys(room.find(/explorer\*\* done · 1 command/)!.controls), ['Show step']);
-    assert.ok(room.find(/waits at a menu of its own \(login\)/) && room.find(/⚠️ careful/) && room.find(/turn failed: overloaded/));
+    assert.match((await d.press(room.find(/waits at a menu of its own \(login\)/)!, 'bob', '🖥️ Show screen')).replies[0]!, /the screen/);
+    assert.ok( room.find(/⚠️ careful/) && room.find(/turn failed: overloaded/));
     assert.match((await d.use(room, 'bob', 'subagents')).replies[0]!, /✅ \*\*explorer\*\*/);
   });
 
@@ -222,7 +242,11 @@ describe('what an agent does', { concurrency: 4 }, () => {
     const message = d.say(room, 'ann', '<@bot> sleep 60000');
     await until(() => agent.status === 'working', 'the turn');
     await until(() => room.typed, 'typing');
-    await d.use(room, 'bob', 'interrupt');
+    const later = d.say(room, 'ann', '<@bot> sleep 60000');
+    await reacts(later, '⏳', '↩️');
+    assert.match((await d.use(room, 'bob', 'interrupt')).replies.at(-1)!, /^Interrupted one\. It goes on with the message that waits\.$/);
+    await reacts(later, '👀');
+    assert.match((await d.use(room, 'bob', 'interrupt')).replies.at(-1)!, /^Interrupted one\.$/);
     await reacts(message, '⏹️');
     assert.match((await d.use(room, 'bob', 'screen')).replies[0]!, /the screen/);
     assert.match((await d.use(room, 'bob', 'keys', { keys: 'Escape' })).replies[0]!, /limited to the relay owner/);
@@ -235,6 +259,25 @@ describe('what an agent does', { concurrency: 4 }, () => {
     assert.match((await d.use(room, 'bob', 'help')).replies[0]!, /快速上手/);
     d.machine.caps = { ...d.machine.caps, terminal: 'borrowed' };
     assert.match((await d.use(room, 'bob', 'screen')).replies[0]!, /no terminal while the relay runs it/);
+  });
+});
+
+describe('what everybody can see', { concurrency: 4 }, () => {
+  test('shows no paths and session ids of the machine', async (d) => {
+    d.service['o'].backends.get('fake')!.terminalCommand = async () => "sh '/root/x/terminal.sh'";
+    const { room, agent } = await d.agent('one');
+    const process = d.processOf(agent);
+    const id = '01a2a9d9-c770-7422-886d-6d8712b5f7fa';
+    process.emit({ type: 'warning', text: `no rollout found for ${id} in '/root/.codex/sessions', see https://example.com/a/b and /compact` });
+    process.emit({ type: 'turn-end', turn: 'x', outcome: 'error', error: "ENOENT: no such file, open '~/.claude/x.json'" });
+    await shows(room, /turn failed: ENOENT: no such file, open '…'/);
+    await shows(room, /no rollout found for … in '…', see https:\/\/example\.com\/a\/b and \/compact/);
+    await d.use(room, 'ann', 'kill');
+    const stopped = await shows(room, /⏹️ \*\*one\*\* stopped\. Its conversation is kept\.$/);
+    assert.deepEqual(Object.keys(stopped.controls), ['Resume', 'Terminal command']);
+    assert.match((await d.press(stopped, 'ann', 'Terminal command')).replies[0]!, /limited to the relay owner/);
+    assert.match((await d.press(stopped, 'owner', 'Terminal command')).replies[0]!, /sh '\/root\/x\/terminal\.sh'/);
+    assert.doesNotMatch(room.text, /\/root|tmux|[0-9a-f]{8}-[0-9a-f]{4}/);
   });
 });
 
@@ -337,9 +380,14 @@ describe('agents among each other', { concurrency: 4 }, () => {
     await assert.rejects(tool(d, a.agent, 'send_message', { to: 'h', message: 'psst' }), /no agent "h"/);
     await tool(d, h.agent, 'send_message', { to: 'a', message: 'from hidden' });
     await tool(d, a.agent, 'send_message', { to: 'b', message: 'reply DONE' }, 'x');
-    await shows(b.room, /\*\*📨 a\*\*\nreply DONE/);
+    await shows(b.room, /\*\*📨 a\*\*\n-# from .*\nreply DONE/);
     await shows(b.room, /DONE$/);
-    await shows(a.room, /📤 to \*\*b\*\*\nreply DONE/);
+    // Each copy links to the other one, whichever came first.
+    const copy = (room: FakeThread, what: RegExp) => until(() => room.find(what), () => `${what} in ${room.text}`);
+    const sent = await copy(a.room, /📤 to \[\*\*b\*\*\]\(\S+\/\d+\/\d+\/\d+\)\nreply DONE/);
+    const received = await copy(b.room, /from \[\*\*a\*\*\]\(\S+\/\d+\/\d+\/\d+\)\nreply DONE/);
+    assert.ok(sent.content.includes(`(${received.url})`), sent.content);
+    assert.ok(received.content.includes(`(${sent.url})`), received.content);
     const directory = JSON.parse(await readFile(join(d.config.dataDir, 'fleet', a.agent.record.id, 'directory.json'), 'utf8'));
     assert.deepEqual(directory.agents.map((x: { name: string }) => x.name), ['a', 'b']); // but not h
   });
@@ -418,9 +466,10 @@ describe('long messages between agents', { concurrency: 4 }, () => {
     const [a, b] = [await d.agent('a'), await d.agent('b')];
     await tool(d, a.agent, 'send_message', { to: 'b', message: long, summary: 'Fixes reviewed;\ntwo *small* things left' });
     const sent = await shows(a.room, /📤/);
-    assert.equal(sent.content, `**a**\n📤 to **b** · Fixes reviewed; · ${length}`);
     const received = await shows(b.room, /📨/);
-    assert.equal(received.content, `**📨 a**\nFixes reviewed; · ${length}`);
+    await until(() => sent.content.includes(received.url) && received.content.includes(sent.url), 'the links');
+    assert.equal(sent.content, `**a**\n📤 to [**b**](${received.url}) · Fixes reviewed; · ${length}`);
+    assert.equal(received.content, `**📨 a**\nfrom [**a**](${sent.url}) · Fixes reviewed; · ${length}`);
     await reacts(received, '✅');
     assert.equal(d.processOf(b.agent).history.texts[0], promptText({ origin: { type: 'agent', id: '', name: 'a' }, text: long, files: [] }));
     assert.doesNotMatch(a.room.text + b.room.text, /Paragraph/);
@@ -444,13 +493,13 @@ describe('long messages between agents', { concurrency: 4 }, () => {
   test('take their first line as the title without a summary; short ones are shown as they are', async (d) => {
     const [a, b] = [await d.agent('a'), await d.agent('b')];
     await tool(d, a.agent, 'send_message', { to: 'b', message: long }, '1');
-    await shows(b.room, /\*\*📨 a\*\*\nHandover of parser · /);
+    await shows(b.room, /\*\*📨 a\*\*\nfrom \S+ · Handover of parser · /);
     await tool(d, a.agent, 'send_message', { to: 'b', message: `${'w'.repeat(299)}😀${'w'.repeat(200)}` }, '2');
-    await shows(b.room, /\nw{100}… · 501 characters$/);
+    await shows(b.room, / · w{100}… · 501 characters$/);
     await tool(d, a.agent, 'send_message', { to: 'b', message: '1\n2\n3\n4', summary: 'unused' }, '3');
     assert.deepEqual((await shows(b.room, /1\n2\n3\n4$/)).controls, {});
     await tool(d, a.agent, 'send_message', { to: 'b', message: '1\n2\n3\n4\n5' }, '4');
-    await shows(b.room, /\n1 · 9 characters$/);
+    await shows(b.room, / · 1 · 9 characters$/);
     d.processOf(b.agent).emit({ type: 'terminal-input', text: long, from: 'peer' });
     await shows(b.room, /📨 from \*\*peer\*\*, a native message · Handover of parser/);
     // People and answers to people are not folded.

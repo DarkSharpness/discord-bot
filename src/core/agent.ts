@@ -201,7 +201,12 @@ export class Agent {
     return { id, dir: join(this.o.dir, 'runs', id), lock: join(this.o.dir, 'lock'), tmux };
   }
 
-  /** The command that opens a stopped agent's session in the CLI's own TUI, if that is the way to do it. */
+  /** Whether its session can be opened in the CLI's own TUI with a command, now that it is stopped. */
+  get opensInTerminal(): boolean {
+    return !!this.backend.terminalCommand && !this.record.run && !!this.record.session;
+  }
+
+  /** That command. */
   async terminalCommand(): Promise<string | undefined> {
     const { record, backend } = this;
     if (!backend.terminalCommand || record.run || !record.session) return undefined;
@@ -346,7 +351,7 @@ export class Agent {
     if (this.record.run !== run) return;
     this.session = undefined;
     this.lost = true;
-    this.display({ type: 'detached', reason: error.message });
+    this.display({ type: 'detached', reason: 'its reports could not be read; the log has the details' });
     await this.changed();
     // Nobody can restart a subagent, and its owner waits for an answer.
     if (this.record.owner) void this.stop().catch((e: Error) => this.o.log(`${this.record.name}: could not stop: ${e.message}`));
@@ -453,7 +458,8 @@ export class Agent {
     record.requests = [];
     record.run = undefined;
     delete record.stopAt;
-    this.display(event);
+    // The code of a process that was told to end says nothing.
+    this.display(this.stopping ? { type: 'exited', code: null } : event);
     await this.changed();
   }
 
