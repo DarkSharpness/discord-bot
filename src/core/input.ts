@@ -16,7 +16,7 @@ export type Origin =
 export type InputState =
   | { type: 'queued' }
   /** `held`: it waits for the end of a running step and can still be taken back. */
-  | { type: 'sending'; since: number; held?: true }
+  | { type: 'sending'; held?: true }
   | { type: 'read'; turn: TurnId }
   | { type: 'done' }
   /** Read, but its turn was cut short. Never sent again. */

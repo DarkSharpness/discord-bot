@@ -13,6 +13,8 @@ import { queuedInputs, statusOf, type AgentRecord, type Display, type Run, type 
 /** How long a start or a delivery may take before the thread is told, once. */
 export const STALL_MS = 60_000;
 
+type StallTarget = { what: 'start'; key: string } | { what: 'input'; input: InputId; key: string };
+
 export interface AgentOptions {
   record: AgentRecord;
   backend: Backend;
@@ -50,7 +52,7 @@ export class Agent {
   /** Resolves when the input that is being sent was submitted. */
   private sending: Promise<void> = Promise.resolve();
   private showing = false;
-  private stallTimer: NodeJS.Timeout | undefined;
+  private stall: { target: StallTarget; timer: NodeJS.Timeout } | undefined;
 
   constructor(options: AgentOptions) {
     this.o = options;
@@ -74,6 +76,7 @@ export class Agent {
       return this.lose(run, error as Error);
     }
     this.follow(session, run);
+    this.watchForStall();
     // The relay may have stopped between storing "sending" and handing the input over.
     await this.lookUpAll(session);
   }
@@ -81,7 +84,7 @@ export class Agent {
   /** Stop following. The agent's process keeps running. */
   detach(): void {
     this.closed.abort();
-    clearTimeout(this.stallTimer);
+    this.clearStall();
   }
 
   // ---- process ------------------------------------------------------------------
@@ -373,7 +376,7 @@ export class Agent {
 
     // Behind others that are held, it waits with them, also if their turn has just ended.
     const when = run.turn || record.inputs.some((i) => i.state.type === 'sending') ? 'steer' : 'new-turn';
-    const sending: InputState = { type: 'sending', since: Date.now(), ...(when === 'steer' && session.recall && { held: true as const }) };
+    const sending: InputState = { type: 'sending', ...(when === 'steer' && session.recall && { held: true as const }) };
     this.setState(input, sending);
     this.unsent = input.id;
     await this.changed();
@@ -448,7 +451,7 @@ export class Agent {
         run.phase = 'ready';
         return;
       case 'input-taken':
-        if (input?.state.type === 'sending' && input.state.held) this.setState(input, { type: 'sending', since: input.state.since });
+        if (input?.state.type === 'sending' && input.state.held) this.setState(input, { type: 'sending' });
         return;
       case 'input-recalled':
         if (input?.state.type === 'sending' || input?.state.type === 'queued') this.setState(input, { type: record.stopAt === 'turn-end' ? 'queued' : 'recalled' });
@@ -569,23 +572,40 @@ export class Agent {
     await saved;
   }
 
+  private clearStall(): void {
+    if (!this.stall) return;
+    clearTimeout(this.stall.timer);
+    this.stall = undefined;
+  }
+
+  /** What the agent is currently waiting on that should not take longer than STALL_MS. */
+  private stallTarget(): StallTarget | undefined {
+    const { run, inputs } = this.record;
+    if (!run || this.lost || this.closed.signal.aborted) return undefined;
+    if (run.phase === 'starting') return run.slowNoticed ? undefined : { what: 'start', key: run.id };
+    if (run.phase !== 'ready' || run.turn) return undefined;
+    const input = inputs.find((i) => i.state.type === 'sending');
+    return input && run.stalledInput !== input.id ? { what: 'input', input: input.id, key: `${run.id}:${input.id}` } : undefined;
+  }
+
   /** A start or a delivery that takes long may wait for a person: say so once, change nothing. */
   private watchForStall(): void {
-    clearTimeout(this.stallTimer);
-    const { run } = this.record;
-    const input = this.record.inputs.find((i) => i.state.type === 'sending');
-    if (!run || this.closed.signal.aborted) return;
-    let since: number | undefined;
-    if (run.phase === 'starting' && !run.slowNoticed) since = run.startedAt;
-    else if (input?.state.type === 'sending' && !run.turn && run.stalledInput !== input.id) since = input.state.since;
-    if (since === undefined) return;
-    this.stallTimer = setTimeout(() => {
-      if (run.phase === 'starting') run.slowNoticed = true;
-      else run.stalledInput = input!.id;
-      this.display({ type: 'stalled', what: run.phase === 'starting' ? 'start' : 'input' });
+    const target = this.stallTarget();
+    if (!target) return this.clearStall();
+    if (this.stall?.target.what === target.what && this.stall.target.key === target.key) return;
+    this.clearStall();
+    const run = this.record.run!;
+    const timer = setTimeout(() => {
+      this.stall = undefined;
+      const now = this.stallTarget();
+      if (this.record.run !== run || !now || now.what !== target.what || now.key !== target.key) return;
+      if (target.what === 'start') run.slowNoticed = true;
+      else run.stalledInput = target.input;
+      this.display({ type: 'stalled', what: target.what });
       void this.changed();
-    }, Math.max(0, since + STALL_MS - Date.now()));
-    this.stallTimer.unref();
+    }, STALL_MS);
+    timer.unref();
+    this.stall = { target, timer };
   }
 
   /** Number of inputs that the agent has not got yet. */

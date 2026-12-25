@@ -261,6 +261,156 @@ it('a slow start and a slow delivery are mentioned once each, and nothing is sen
   r.agent.detach();
 });
 
+it('stall timing starts when the agent becomes idle to take a held input, and never repeats or fires when detached/lost', async (t) => {
+  // Real time: the mocked timers do not cover the disk.
+  const eventually = async (condition: () => boolean) => {
+    for (const deadline = performance.now() + 5000; !condition(); await new Promise((resolve) => setImmediate(resolve))) {
+      if (performance.now() > deadline) throw new Error('timed out');
+    }
+  };
+  const stallsOf = (r: Awaited<ReturnType<typeof relay>>) => r.shown.flatMap((d) => (d.type === 'stalled' ? [d.what] : []));
+
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  try {
+    // 1. Busy >60s with a held input, then turn-end -> input-taken -> turn-start -> input-read: no false stall.
+    {
+      await using tmp = await temporary();
+      const machine = new FakeMachine();
+      const r = await relay(new FakeBackend(machine), tmp.dir);
+      await r.agent.start();
+      t.mock.timers.tick(machine.startMs);
+      await eventually(() => r.agent.status === 'idle');
+      const process = machine.processes.get(r.agent.record.run!.id)!;
+      machine.onSubmit = () => false;
+      await r.agent.post({ id: 'm0', origin: person, text: 'work', files: [] });
+      await eventually(() => r.state('m0') === 'sending');
+      process.emit({ type: 'turn-start', turn: 't1' });
+      process.emit({ type: 'input-read', input: 'm0', turn: 't1' });
+      await eventually(() => r.agent.status === 'working');
+      await r.agent.post({ id: 'm1', origin: person, text: 'steer', files: [] });
+      await eventually(() => r.state('m1') === 'sending');
+      t.mock.timers.tick(5 * STALL_MS);
+      assert.deepEqual(stallsOf(r), []);
+      process.emit({ type: 'turn-end', turn: 't1', outcome: 'interrupted' });
+      process.emit({ type: 'input-taken', input: 'm1' });
+      process.emit({ type: 'turn-start', turn: 't2' });
+      process.emit({ type: 'input-read', input: 'm1', turn: 't2' });
+      await eventually(() => r.state('m1') === 'read');
+      t.mock.timers.tick(5 * STALL_MS);
+      assert.deepEqual(stallsOf(r), []);
+      await r.agent.stop();
+      r.agent.detach();
+    }
+
+    // 2 & 3 & 4. Busy >60s with two held inputs, then turn-end with nothing else:
+    //    unrelated events and input-taken do not extend the 60s countdown, fires once at STALL_MS, no ping-pong across m1/m2.
+    {
+      await using tmp = await temporary();
+      const machine = new FakeMachine();
+      const r = await relay(new FakeBackend(machine), tmp.dir);
+      await r.agent.start();
+      t.mock.timers.tick(machine.startMs);
+      await eventually(() => r.agent.status === 'idle');
+      const process = machine.processes.get(r.agent.record.run!.id)!;
+      machine.onSubmit = () => false;
+      process.emit({ type: 'turn-start', turn: 't1' });
+      await eventually(() => r.agent.status === 'working');
+      await r.agent.post({ id: 'm1', origin: person, text: 'first', files: [] });
+      await r.agent.post({ id: 'm2', origin: person, text: 'second', files: [] });
+      await eventually(() => r.state('m1') === 'sending' && r.state('m2') === 'sending');
+      t.mock.timers.tick(5 * STALL_MS);
+      assert.deepEqual(stallsOf(r), []);
+      process.emit({ type: 'turn-end', turn: 't1', outcome: 'answered' });
+      await eventually(() => r.agent.status === 'idle');
+      t.mock.timers.tick(STALL_MS / 2);
+      process.emit({ type: 'warning', text: 'unrelated' });
+      process.emit({ type: 'input-taken', input: 'm1' });
+      await eventually(() => r.shown.some((d) => d.type === 'warning'));
+      t.mock.timers.tick(STALL_MS / 2 - 1);
+      assert.deepEqual(stallsOf(r), []);
+      t.mock.timers.tick(1);
+      await eventually(() => stallsOf(r).length === 1);
+      t.mock.timers.tick(5 * STALL_MS);
+      assert.deepEqual(stallsOf(r), ['input']);
+      await r.agent.stop();
+      r.agent.detach();
+    }
+
+    // 5. Detached and lost runs do not emit stall notices.
+    for (const mode of ['detached', 'lost'] as const) {
+      await using tmp = await temporary();
+      const machine = new FakeMachine();
+      const backend = new FakeBackend(machine);
+      if (mode === 'lost') failOnce(backend, 'warning');
+      const r = await relay(backend, tmp.dir);
+      await r.agent.start();
+      t.mock.timers.tick(machine.startMs);
+      await eventually(() => r.agent.status === 'idle');
+      const process = machine.processes.get(r.agent.record.run!.id)!;
+      machine.onSubmit = () => false;
+      await r.agent.post({ id: 'm1', origin: person, text: 'stuck', files: [] });
+      await eventually(() => r.state('m1') === 'sending');
+      process.emit(mode === 'detached' ? { type: 'detached', reason: 'pipe closed' } : { type: 'warning', text: 'boom' });
+      await eventually(() => r.agent.status === 'detached');
+      t.mock.timers.tick(5 * STALL_MS);
+      assert.deepEqual(stallsOf(r), []);
+      await r.agent.stop();
+      r.agent.detach();
+    }
+
+    // 6. restore() after >60s: replay with input-read does not stall; pending lookup stalls at 60s; hung lookup still stalls at 60s.
+    for (const mode of ['replayed', 'pending', 'hung-lookup'] as const) {
+      await using tmp = await temporary();
+      const machine = new FakeMachine();
+      const backend = new FakeBackend(machine);
+      const r = await relay(backend, tmp.dir);
+      await r.agent.start();
+      t.mock.timers.tick(machine.startMs);
+      await eventually(() => r.agent.status === 'idle');
+      const process = machine.processes.get(r.agent.record.run!.id)!;
+      machine.onSubmit = () => false;
+      await r.agent.post({ id: 'm1', origin: person, text: 'wait', files: [] });
+      await eventually(() => r.state('m1') === 'sending');
+      r.agent.detach();
+      await r.agent.saved();
+      t.mock.timers.tick(5 * STALL_MS);
+      if (mode === 'replayed') process.emit({ type: 'input-read', input: 'm1', turn: 't1' });
+      let lookupStarted = false;
+      if (mode === 'hung-lookup') {
+        const reattach = backend.reattach.bind(backend);
+        backend.reattach = async (ref) => {
+          const session = await reattach(ref);
+          session.lookup = () => {
+            lookupStarted = true;
+            return new Promise(() => {});
+          };
+          return session;
+        };
+      }
+      const next = await relay(backend, tmp.dir);
+      const restoring = next.agent.restore();
+      if (mode !== 'hung-lookup') await restoring;
+      else await eventually(() => lookupStarted);
+      if (mode === 'replayed') {
+        await eventually(() => next.state('m1') === 'read');
+        t.mock.timers.tick(5 * STALL_MS);
+        assert.deepEqual(stallsOf(next), []);
+      } else {
+        t.mock.timers.tick(STALL_MS - 1);
+        assert.deepEqual(stallsOf(next), []);
+        t.mock.timers.tick(1);
+        await eventually(() => stallsOf(next).length === 1);
+        t.mock.timers.tick(5 * STALL_MS);
+        assert.deepEqual(stallsOf(next), ['input']);
+      }
+      next.agent.detach();
+      process.kill(null);
+    }
+  } finally {
+    t.mock.timers.reset();
+  }
+});
+
 test('an untested CLI version is mentioned once per version', async ({ agent, machine, shown }) => {
   machine.untestedVersion = '9.9';
   const mentioned = () => shown.filter((d) => d.type === 'untested-version').length;
