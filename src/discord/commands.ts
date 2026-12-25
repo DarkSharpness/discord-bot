@@ -1,5 +1,6 @@
 import { ApplicationCommandType, ContextMenuCommandBuilder, SlashCommandBuilder } from 'discord.js';
 import { PROFILES } from '../core/backend.ts';
+import { MAX_TEXT } from '../core/todo.ts';
 
 /** Message context-menu commands (right click / long press → Apps). */
 export const FORK_HERE = '🔀 Fork from here';
@@ -23,6 +24,11 @@ export function commandDefinitions(kinds: string[]) {
       ),
     new SlashCommandBuilder().setName('status').setDescription("This thread's agent, or every agent in the server"),
     new SlashCommandBuilder().setName('subagents').setDescription("View running and recent subagents for this thread's agent (only you see it)"),
+    new SlashCommandBuilder()
+      .setName('todo')
+      .setDescription('What was put off in this thread (only you see it)')
+      .addStringOption((o) => o.setName('add').setDescription('Note something for later').setMaxLength(MAX_TEXT))
+      .addBooleanOption((o) => o.setName('all').setDescription('Of every agent in the server')),
     new SlashCommandBuilder().setName('screen').setDescription("Show the agent's terminal with control buttons (not needed in normal use)"),
     new SlashCommandBuilder()
       .setName('keys')

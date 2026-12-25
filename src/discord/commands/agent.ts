@@ -1,8 +1,9 @@
 // Commands that change the agent of a thread.
 import { UserError } from '../../core/errors.ts';
 import type { Profile } from '../../core/backend.ts';
+import { pendingTodos } from '../../core/todo.ts';
 import { modelFor } from '../tool-host.ts';
-import { PRIVATE } from '../ui.ts';
+import { cutLines, PRIVATE } from '../ui.ts';
 import { here, text, type Command } from './context.ts';
 
 export const interrupt: Command = async (c, i) => {
@@ -67,7 +68,9 @@ export const kill: Command = async (c, i) => {
 export const close: Command = async (c, i) => {
   const thread = here(c, i);
   c.access.mustManage(thread, i.user.id, 'close');
-  await i.reply(`Closing: ${thread.agent.record.name} is stopped and this thread is archived.`);
+  // The todos go with the agent, but the thread can still be read.
+  const left = pendingTodos(thread.agent).map((t) => `- ${t.text}`);
+  await i.reply(cutLines([`Closing: ${thread.agent.record.name} is stopped and this thread is archived.`, ...(left.length ? ['Still to do were:', ...left] : [])]));
   return c.threads.close(thread);
 };
 

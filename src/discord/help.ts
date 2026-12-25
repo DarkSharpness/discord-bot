@@ -52,6 +52,7 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
 
   manage: () => `**管理 agent**
 • \`/status\`：当前子区或本服所有 agent 的状态，等人回答的排在前面。\`/subagents\`：近期 subagent 和步骤。\`/context\`：上下文占用和额度。
+• **待办**：你说“这个以后再做”，agent 就记下来，子区里出现一行 📌。\`/todo\` 看清单，可标完成、不做了，或让它现在做；\`add:…\` 自己加一条，\`all:True\` 看全服。
 • \`/interrupt\`：打断当前这一轮和它正在等的命令，然后继续处理排队的消息。
 • \`/kill\` 停进程保对话，\`/restart\` 恢复（可换 \`mode\` / \`model\` / \`effort\`），\`/effort\` 查看或切换推理强度，\`/close\` 停止并归档。以上和 \`/rename\`、\`/avatar\`、\`/listen\` 限会话管理者或 owner。
 • \`/prefs\`：你新建 agent 时的默认设置。

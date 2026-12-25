@@ -1,6 +1,7 @@
 // What the relay stores about one agent.
 import type { Cursor, Event, Outcome, Profile, Request, SessionId, Start, TurnId } from './backend.ts';
 import type { AgentId, Input, InputId, InputState, Origin } from './input.ts';
+import type { Todo, TodoStatus } from './todo.ts';
 
 /** The agent's current process. Absent while it is stopped. */
 export interface Run {
@@ -35,6 +36,8 @@ export type Display =
   | { type: 'stalled'; what: 'start' | 'input' }
   | { type: 'menu'; what: string }
   | { type: 'untested-version'; version: string }
+  /** `by`: a person; otherwise the agent did it. */
+  | { type: 'todo'; id: number; what: 'added' | 'changed' | TodoStatus; text: string; by?: string }
   /** What a subagent has to say to its owner. `id` names the message it answers. */
   | { type: 'answer'; id: InputId; text: string; outcome: Outcome; error?: string };
 
@@ -72,6 +75,8 @@ export interface AgentRecord {
   /** The last thing it said. */
   said?: string;
   watches: Watch[];
+  /** What was put off, oldest first. */
+  todos?: Todo[];
   /** The agent that started it. */
   parent?: AgentId;
   /** Set for a private subagent: it has no thread, works only for this agent, and runs only while it has something to do. */

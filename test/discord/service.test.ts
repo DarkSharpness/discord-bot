@@ -777,3 +777,68 @@ describe('wide tables', { concurrency: 4, skip: !(await hasFont()) }, () => {
     assert.equal(room.log.filter((m) => m.files.length).length, 3);
   });
 });
+
+describe('todos', { concurrency: 4 }, () => {
+  test('an agent notes one, and people see it, settle it and have it done', async (d) => {
+    const { room, agent } = await d.agent('one');
+    d.say(room, 'ann', '<@bot> sleep 300 X');
+    await until(() => agent.status === 'working' && agent.record.inputs[0]!.state.type === 'read', 'the turn');
+    for (const [n, text] of ['push it', 'look at Y', 'a mistake'].entries()) await tool(d, agent, 'todo_add', { text, ...(!n && { note: 'reply NOTE' }) }, `add-${n}`);
+    const noted = await shows(room, /^-# 📌 Todo #3: a mistake$/);
+    await d.press(noted, 'bob', 'Drop');
+    assert.deepEqual(noted.controls, {});
+    await shows(room, /^-# 🗑️ Todo #3 was dropped: a mistake \(<@bob>\)$/);
+
+    const asked = await d.use(room, 'ann', 'todo');
+    assert.equal(asked.payloads[0].flags, PRIVATE.flags);
+    assert.equal(asked.replies[0], '📌 **Todos of one** · 2 pending\n- `#1` push it\n- `#2` look at Y');
+    const list = new FakeMessage(room, 'bot', asked.payloads[0]);
+    await d.press(list, 'ann', 'Open one…', { pick: ['1'] });
+    assert.match(list.content, /^📌 \*\*#1\*\* push it\n-# pending · added <t:\d+:d> · \[the message\]\(https:\/\/discord\.com\/channels\/\d+\/\d+\/\d+\)\nreply NOTE$/);
+    const old = { ...list.controls };
+    await d.press(list, 'ann', 'Done');
+    assert.match(list.content, /1 pending\n- `#2` look at Y$/);
+    assert.match((await d.press(list, 'ann', old['Drop']!)).replies[0]!, /#1 is done already/);
+
+    await d.press(list, 'ann', 'Open one…', { pick: ['2'] });
+    await d.press(list, 'ann', 'Do it now');
+    await shows(room, /📋 Todo #2, from <@ann>\n> Do todo #2 now: look at Y$/);
+    assert.deepEqual(agent.record.inputs.at(-1)!.origin, { type: 'person', user: 'ann' });
+  });
+
+  test('a person adds one, it survives a restart, and a fork does not get it', async (d, dir) => {
+    const { room, agent } = await d.agent('one', { options: { prompt: 'reply X' } });
+    await shows(room, /X$/);
+    assert.match((await d.use(room, 'ann', 'todo', { add: 'later' })).replies[0]!, /Noted as #1/);
+    await shows(room, /^-# 📌 Todo #1: later \(<@ann>\)$/);
+    assert.equal(agent.record.inputs.length, 1);
+    const next = await d.restarted(dir);
+    assert.match((await next.use(room, 'ann', 'todo')).replies[0]!, /`#1` later$/);
+    await next.use(room, 'ann', 'fork', { name: 'copy' });
+    const copy = await until(() => next.service.threads.all.find((t) => t.agent.record.name === 'copy'), 'the fork');
+    assert.equal(copy.agent.record.todos, undefined);
+    assert.match((await next.use(room, 'ann', 'close')).replies[0]!, /Still to do were:\n- later$/);
+  });
+
+  test('a long list has pages, and every menu fits', async (d) => {
+    const { room, agent } = await d.agent('one');
+    for (let n = 1; n <= 10; n++) await tool(d, agent, 'todo_add', { text: `${n} ${'x'.repeat(190)}` }, `add-${n}`);
+    const asked = await d.use(room, 'ann', 'todo');
+    const list = new FakeMessage(room, 'bot', asked.payloads[0]);
+    assert.ok(list.content.length <= 2000);
+    assert.ok(list.components[0].components[0].options.every((o: { label: string }) => o.label.length <= 100));
+    await d.press(list, 'ann', '▶');
+    assert.match(list.content, /10 pending\n- `#9` 9 x+\n- `#10` 10 x+$/);
+  });
+
+  test('all:True shows those of the threads one may see', async (d) => {
+    const { agent, room } = await d.agent('one');
+    const hidden = new FakeChannel(d.guild, 'secret', ['ann']);
+    const { agent: other } = await d.agent('two', { channel: hidden });
+    assert.match((await d.use(room, 'bob', 'todo', { all: true })).replies[0]!, /Nothing is pending in this server/);
+    await tool(d, agent, 'todo_add', { text: 'public' }, 'p');
+    await tool(d, other, 'todo_add', { text: 'private' }, 's');
+    assert.equal((await d.use(room, 'bob', 'todo', { all: true })).replies[0], `<#${room.id}>\n- \`#1\` public`);
+    assert.match((await d.use(d.general, 'ann', 'todo')).replies[0]!, /public[\s\S]*private/);
+  });
+});

@@ -4,7 +4,7 @@ import type { Config } from '../config.ts';
 import type { Agent } from '../core/agent.ts';
 import { UserError } from '../core/errors.ts';
 import type { Fleet } from '../core/fleet.ts';
-import type { Limits, NewAgent, ThreadMessage, ToolHost } from '../tools/tool.ts';
+import { asked, type Limits, type NewAgent, type ThreadMessage, type ToolHost } from '../tools/tool.ts';
 import type { Access } from './access.ts';
 import { unfold } from './folded.ts';
 import type { Folders } from './folders.ts';
@@ -80,15 +80,18 @@ export class DiscordToolHost implements ToolHost {
     }));
   }
 
+  link(agent: Agent, message: string): string | undefined {
+    return this.o.threads.of(agent.record.id)?.link(message);
+  }
+
   /**
    * The person an agent works for: whoever wrote what it is reading now, else the
    * manager of its thread. The manager did not ask for this turn, so it does not
    * give the agent an owner's access to every directory.
    */
   private personBehind(by: Agent): { user: string; present: boolean } {
-    const { inputs, run } = by.record;
-    const asked = inputs.findLast((i) => i.origin.type === 'person' && i.state.type === 'read' && i.state.turn === run?.turn)?.origin;
-    if (asked?.type === 'person') return { user: asked.user, present: true };
+    const origin = asked(by)?.origin;
+    if (origin?.type === 'person') return { user: origin.user, present: true };
     const { manager } = this.threadOf(by).record;
     if (!manager) throw new UserError('It is not known which person you work for. Ask someone to write to you in your thread.');
     return { user: manager, present: false };

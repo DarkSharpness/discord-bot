@@ -49,6 +49,7 @@ export class World {
       createPeer: (by, { id, name, backend, dir: cwd, model }) => this.fleet.create(newRecord({ id, name, backend, cwd, model, profile: by.record.profile, parent: by.record.id })),
       readable: () => this.fleet.all.map((agent) => ({ agent, channel: '#general' })),
       messages: async () => [],
+      link: (agent, message) => `https://chat/${agent.record.name}/${message}`,
       directory: async (_, path) => path,
     };
     this.calls = new ToolCalls(this.host, log);

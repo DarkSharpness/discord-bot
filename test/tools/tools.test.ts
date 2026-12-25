@@ -101,6 +101,72 @@ describe('spawn_agent, stop_agent, list_agents', { concurrency: 4 }, () => {
   });
 });
 
+describe('todo_add, todo_list, todo_update', { concurrency: 4 }, () => {
+  const lines = (w: World, agent: Agent) => (w.shown.get(agent.record.id) ?? []).flatMap((d) => (d.type === 'todo' ? [`${d.what} #${d.id} ${d.text}`] : []));
+
+  test('an entry is added once per call and shown with its note only on request', async (w) => {
+    const a = await w.agent('a');
+    assert.equal(await w.call(a, 'todo_list'), 'Nothing is pending.');
+    for (let n = 0; n < 2; n++) assert.equal(await w.call(a, 'todo_add', { text: ' push\n the commit ', note: 'once Ann agrees' }, 'call'), 'Added #1.');
+    assert.equal(await w.call(a, 'todo_add', { text: 'look at X' }), 'Added #2.');
+    assert.equal(await w.call(a, 'todo_list'), '#1 pending · push the commit (has note)\n#2 pending · look at X');
+    assert.match(await w.call(a, 'todo_list', { id: 1 }), /^#1 pending · push the commit\nnote: once Ann agrees\nadded \d{4}-\d\d-\d\d$/);
+    await until(() => lines(w, a).length === 2, 'the lines');
+    assert.deepEqual(lines(w, a), ['added #1 push the commit', 'added #2 look at X']);
+    assert.equal(await w.call(await w.agent('b'), 'todo_list'), 'Nothing is pending.');
+  });
+
+  test('knows the message it came from', async (w) => {
+    const a = await w.agent('a');
+    await a.post({ id: 'old', ref: 'm1', origin: person, text: 'reply X', files: [] });
+    await until(() => a.record.said === 'X' && a.status === 'idle', 'the first turn');
+    await w.call(a, 'todo_add', { text: 'without a message' });
+    await a.post({ id: 'new', ref: 'm2', origin: person, text: 'sleep 60000', files: [] });
+    await until(() => a.record.inputs.at(-1)!.state.type === 'read', 'the second turn');
+    await w.call(a, 'todo_add', { text: 'with one' });
+    assert.doesNotMatch(await w.call(a, 'todo_list', { id: 1 }), /https/);
+    assert.match(await w.call(a, 'todo_list', { id: 2 }), /, https:\/\/chat\/a\/m2$/);
+  });
+
+  test('only what is given changes, and only changes are shown', async (w) => {
+    const a = await w.agent('a');
+    await w.call(a, 'todo_add', { text: 'one', note: 'why' });
+    for (let n = 0; n < 2; n++) assert.equal(await w.call(a, 'todo_update', { id: 1, status: 'done' }), '#1 is done.');
+    assert.equal(await w.call(a, 'todo_list'), 'Nothing is pending.');
+    assert.equal(await w.call(a, 'todo_list', { status: 'all' }), '#1 done · one (has note)');
+    await w.call(a, 'todo_update', { id: '#1', status: 'pending', text: 'uno' });
+    await w.call(a, 'todo_update', { id: 1, note: '' });
+    assert.equal(await w.call(a, 'todo_list'), '#1 pending · uno');
+    await until(() => lines(w, a).length === 4, 'the lines');
+    assert.deepEqual(lines(w, a), ['added #1 one', 'done #1 one', 'pending #1 uno', 'changed #1 uno']);
+  });
+
+  test('refuses what is too long, empty or unknown, and changes nothing then', async (w) => {
+    const a = await w.agent('a');
+    await assert.rejects(w.call(a, 'todo_add', { text: 'x'.repeat(201) }), /201 characters.*at most 200/);
+    await assert.rejects(w.call(a, 'todo_add', { text: 'x', note: 'x'.repeat(2001) }), /at most 2000/);
+    await w.call(a, 'todo_add', { text: 'one' });
+    await assert.rejects(w.call(a, 'todo_update', { id: 1, status: 'done', text: ' ' }), /must not be empty/);
+    await assert.rejects(w.call(a, 'todo_update', { id: 1, status: 'open' }), /one of pending, done, dropped/);
+    await assert.rejects(w.call(a, 'todo_update', { id: 1 }), /Give a status/);
+    await assert.rejects(w.call(a, 'todo_update', { id: 7, status: 'done' }), /no todo #7/);
+    assert.equal(await w.call(a, 'todo_list'), '#1 pending · one');
+  });
+
+  test('at most 100 are pending, and numbers are never used again', async (w) => {
+    const a = await w.agent('a');
+    for (let n = 1; n <= 100; n++) await w.call(a, 'todo_add', { text: `t${n}` });
+    await assert.rejects(w.call(a, 'todo_add', { text: 'more' }), /100 todos are pending/);
+    for (let n = 1; n <= 100; n++) await w.call(a, 'todo_update', { id: n, status: 'done' });
+    for (let n = 101; n <= 103; n++) {
+      assert.equal(await w.call(a, 'todo_add', { text: 'x' }), `Added #${n}.`);
+      await w.call(a, 'todo_update', { id: n, status: 'dropped' });
+    }
+    assert.equal(await w.call(a, 'todo_add', { text: 'x' }), 'Added #104.');
+    assert.equal((await w.call(a, 'todo_list', { status: 'all' })).split('\n').length, 101);
+  });
+});
+
 describe('spawn_subagent', { concurrency: 4 }, () => {
   test('answers each message once and has no process in between', async (w) => {
     const a = await w.agent('a');
@@ -276,7 +342,7 @@ describe('transport', { concurrency: 4 }, () => {
       return JSON.parse((await replies.next()).value!);
     };
     assert.equal((await ask(1, 'initialize')).result.serverInfo.name, 'relay');
-    assert.deepEqual((await ask(2, 'tools/list')).result.tools.map((t: { name: string }) => t.name), ['list_agents', 'send_message', 'spawn_agent', 'watch_agent', 'spawn_subagent', 'stop_agent']);
+    assert.deepEqual((await ask(2, 'tools/list')).result.tools.map((t: { name: string }) => t.name), ['list_agents', 'send_message', 'spawn_agent', 'watch_agent', 'spawn_subagent', 'stop_agent', 'todo_add', 'todo_list', 'todo_update']);
     const late = (await ask(3, 'tools/call', { name: 'list_agents' })).result;
     assert.ok(late.isError && /not known whether/.test(late.content[0].text));
     w.calls.follow(a, run);

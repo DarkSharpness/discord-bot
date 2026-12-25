@@ -2,6 +2,7 @@
 import type { Agent } from '../core/agent.ts';
 import { UserError } from '../core/errors.ts';
 import type { Fleet } from '../core/fleet.ts';
+import type { Input } from '../core/input.ts';
 
 export interface Limits {
   /** Agent messages an agent accepts within the window. A person writing to it starts a new one. */
@@ -36,6 +37,8 @@ export interface ToolHost {
   readable(by: Agent): { agent: Agent; channel: string }[];
   /** Messages in the thread of `agent`, the newest up to `before`. */
   messages(agent: Agent, limit: number, before?: string): Promise<ThreadMessage[]>;
+  /** Where people find a message in the thread of `agent`. */
+  link(agent: Agent, message: string): string | undefined;
   /** The directory `path` means for `by`, if it may start something there. */
   directory(by: Agent, path: string): Promise<string>;
 }
@@ -102,6 +105,10 @@ export async function child(call: Call, target: string): Promise<{ agent: Agent;
   if (found?.agent.record.parent !== call.by.record.id) throw new UserError(`${target} is not an agent you started.`);
   return found;
 }
+
+/** What a person wrote last that the agent is working on now. */
+export const asked = ({ record: { inputs, run } }: Agent): Input | undefined =>
+  inputs.findLast((i) => i.origin.type === 'person' && i.state.type === 'read' && i.state.turn === run?.turn);
 
 /** Names may be written like a mention. */
 export const plainName = (name: string): string => name.replace(/^@/, '').trim();

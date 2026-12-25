@@ -12,6 +12,8 @@ export type Action =
   | 'resolve' // an input whose fate is unknown
   | 'message' | 'source' // a text behind a button, see folded.ts
   | 'steps' | 'subagents' | 'stop-subagent'
+  | 'todo' // the list of /todo, see commands/todo.ts
+  | 'todo-drop' // under the line that says it was noted
   | 'screen' | 'key'
   | 'look' // opens the screen from a notice
   | 'terminal' // the command that opens a stopped agent in a terminal
@@ -41,6 +43,13 @@ export const discreet = (text: string): string => text
   .replace(/\b[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi, '…');
 
 export const quote = (text: string, max = 300): string => (text.length > max ? `${text.slice(0, max)}…` : text).split('\n').map((line) => `> ${line}`).join('\n');
+
+/** Whole lines, as many as one message holds. */
+export function cutLines(lines: readonly string[], max = 1900): string {
+  let [n, room] = [0, max];
+  while (n < lines.length && (room -= lines[n]!.length + 1) >= 0) n++;
+  return [...lines.slice(0, n), ...(n < lines.length ? [`-# … and ${lines.length - n} more`] : [])].join('\n');
+}
 
 export function duration(ms: number): string {
   const seconds = Math.max(1, Math.round(ms / 1000));

@@ -434,6 +434,8 @@ happened. If the relay does not answer in time, the tool says that the outcome i
 | `watch_agent` | the watch is stored; returns the current state | at most one notice; survives a relay restart |
 | `spawn_subagent` | created; returns its ID | exactly one answer per message sent to it |
 | `stop_agent` | the target's process is gone; for oneself, it stops after this turn | its queue is kept |
+| `todo_add`, `todo_update` | stored in the agent's own list; the thread shows one line | nothing; the relay never reminds |
+| `todo_list` | a snapshot: one line each, or one entry with its note | nothing |
 
 - `send_message` to a stopped agent succeeds and says that the message waits for a restart.
 - A watch notice gives way to everything else. It is posted only while the watcher is idle and nothing waits for it.
@@ -449,6 +451,10 @@ happened. If the relay does not answer in time, the tool says that the outcome i
   answer of its own: the last words of its turn, once nothing it started is still running.
 - Its questions are answered automatically: nobody is there, decide and say so. For the same reason an input
   that would be `Unknown` becomes `Failed` there, and the owner is told.
+- The todo list (`core/todo.ts`) holds what a person put off, not the steps of the running task; CLIs have their own
+  lists for those. An agent sees only its own. `todo_list` leaves the notes out, so that a long list does not fill the
+  context. An entry keeps the message that the agent was working on when it added it. Entries are never deleted, only
+  set to `done` or `dropped`; the latest 100 of those are kept. A fork starts with an empty list.
 - A subagent has no relay tools, the profile of its owner and a time limit per run. `spawn_subagent` therefore
   needs no permission prompt of its own.
 
@@ -479,7 +485,7 @@ on. `discord/service.ts` owns everything about the agents.
 
 | File | Written by |
 |---|---|
-| `agent.json` | `core/`: queue, session, process, what is still to be shown |
+| `agent.json` | `core/`: queue, session, process, todos, what is still to be shown |
 | `thread.json` | `discord/`: thread, manager, avatar, recent messages, fork points |
 | `directory.json` | `discord/`: whom native messages may reach |
 | `lock`, `runs/<id>/` | `host/` and the backend |

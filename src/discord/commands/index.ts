@@ -11,11 +11,12 @@ import { here, type Command, type Context } from './context.ts';
 import { ask, continueCopy, create, fork } from './create.ts';
 import { context, file, help, helpFor, keys, prefs, screen, screenButton, status, terminalCommand, subagentCard, subagents } from './look.ts';
 import { peers } from './peers.ts';
+import { dropNoted, todo, todoButton } from './todo.ts';
 
 export const COMMANDS: Record<string, Command> = {
   new: create, ask, fork,
   interrupt, restart, effort, kill, close, rename, avatar, listen,
-  status, subagents, screen, keys, context, file, help, prefs,
+  status, subagents, todo, screen, keys, context, file, help, prefs,
   peers,
 };
 
@@ -32,6 +33,7 @@ export async function component(c: Context, i: ButtonInteraction | StringSelectM
   const thread = here(c, i);
   const { agent } = thread;
   if (action === 'answer' || action === 'pick' || action === 'write') return thread.requests.interact(i, action, argument);
+  if (action === 'todo' && !i.isModalSubmit()) return todoButton(c, i, argument);
   if (!i.isButton()) return;
   switch (action) {
     case 'steps': return showSteps(i, argument, thread.stepsDir, agent.record.cwd);
@@ -58,6 +60,7 @@ export async function component(c: Context, i: ButtonInteraction | StringSelectM
       await i.message.edit({ components: [] }).catch(() => {});
       return i.editReply(`🔀 Continuing in <#${made.id}>.`);
     }
+    case 'todo-drop': return dropNoted(c, i, Number(argument));
     case 'subagents': return i.update(subagentCard(c, thread));
     case 'stop-subagent': {
       const subagent = c.fleet.subagentsOf(agent.record.id).find((s) => s.record.id === argument);

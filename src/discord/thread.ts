@@ -95,6 +95,14 @@ const REACTION: Record<Exclude<InputState['type'], 'queued'>, string[]> = {
   unknown: ['❓'],
 };
 
+const TODO: Record<Extract<Display, { type: 'todo' }>['what'], (id: number) => string> = {
+  added: (id) => `📌 Todo #${id}`,
+  changed: (id) => `✏️ Todo #${id} was changed`,
+  pending: (id) => `📌 Todo #${id} is pending again`,
+  done: (id) => `✅ Todo #${id} is done`,
+  dropped: (id) => `🗑️ Todo #${id} was dropped`,
+};
+
 const TYPING_MS = 8000;
 const KEEP_POSTED = 300;
 const KEEP_POINTS = 200;
@@ -246,7 +254,7 @@ export class AgentThread {
     return `https://discord.com/channels/${this.record.guild}/${this.record.channel}`;
   }
 
-  private link(message: string): string {
+  link(message: string): string {
     return `${this.url}/${message}`;
   }
 
@@ -345,6 +353,9 @@ export class AgentThread {
           : `⏳ **${name}** has not taken the last message yet; it will not be sent twice. ${this.whereToLook}`, { components: this.lookButton }));
       case 'untested-version':
         return void (await this.notice(`-# ℹ️ This relay was not tested with ${this.agent.record.backend} ${item.version}. If something looks wrong, say so.`));
+      case 'todo':
+        return void (await this.notice(`-# ${TODO[item.what](item.id)}: ${item.text}${item.by ? ` (<@${item.by}>)` : ''}`,
+          item.what === 'added' ? { components: rows([button('todo-drop', item.id, 'Drop')]) } : {}));
       case 'detached': return void (await this.notice(`⚠️ The relay lost its connection to **${name}** (${discreet(item.reason)}). It may still be working. /restart connects again.`));
       case 'exited':
         await this.closeCompacting();
@@ -433,7 +444,7 @@ export class AgentThread {
 
   /** Inputs that did not come from a message here are shown first. */
   private async postInput({ id, origin, text, summary }: Input): Promise<string> {
-    if (origin.type === 'person') return (await this.say([{ content: `-# 📋 First message, from <@${origin.user}>\n${quote(text, 1800)}` }]))[0]!;
+    if (origin.type === 'person') return (await this.say([{ content: `-# 📋 ${summary ?? 'First message'}, from <@${origin.user}>\n${quote(text, 1800)}` }]))[0]!;
     if (origin.type === 'watch') return (await this.say([{ content: `-# 👁️ ${text.split('\n')[0]!.slice(0, 500)}` }]))[0]!;
     const sender = this.o.other(origin.id);
     const as = { ...(sender && (await this.o.identity(sender.agent))), name: `📨 ${origin.name}` };
