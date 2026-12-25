@@ -383,7 +383,8 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
 - The keeper is also the host, as for Codex: it runs `agy acp --process-per-session` and uses the same two
   journal files, so a relay restart does not touch it.
 - **The end of a turn.** Agy answers a prompt when the whole turn is over, and it keeps the turn open for
-  background commands and subagents. [T] Only a daemon outlives it; what the agent says when a daemon wakes it
+  background commands and subagents. [T] So a message is posted when Agy reports the usage after it, not when
+  the turn ends. Only a daemon outlives it; what the agent says when a daemon wakes it
   up is posted, too.
 - **Messages during a turn.** ACP's own steering gives no receipt and cannot be undone. Instead the host offers
   them in a file (`agy/offer.ts`), and a `PreInvocation` hook, which Agy runs before every call of the model, takes

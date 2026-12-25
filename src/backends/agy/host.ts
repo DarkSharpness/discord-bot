@@ -204,8 +204,8 @@ class AgyHost implements HostedCli {
         return;
       case 'usage_update':
         this.usage = { used: update.used, size: update.size };
-        // Follows every answer, also one that background work woke the agent up for: no prompt is open then.
-        if (!this.prompt) this.flush();
+        // Follows every answer. While background work keeps the prompt open, nothing else may come for a long time.
+        this.flush();
     }
   }
 

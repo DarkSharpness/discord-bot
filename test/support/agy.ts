@@ -9,7 +9,7 @@
 // state directory, and answers each message that they inject like a prompt.
 //
 // Prompts: "reply WORD", "sleep MS WORD", "ask", "allow", "mcp SERVER", "plan",
-// "wake", "history", "settings", "fail". Anything else is answered with "ok".
+// "wake", "background MS", "history", "settings", "fail". Anything else is answered with "ok".
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -117,6 +117,10 @@ function acp(): void {
       case 'wake':
         void answer('started');
         setTimeout(() => say('finished'), 300);
+        return;
+      case 'background':
+        say('started');
+        open!.timer = setTimeout(() => answer('finished'), Number(first));
         return;
       case 'history': return void answer(load(session).join('|'));
       case 'think': return; // nothing is heard of it

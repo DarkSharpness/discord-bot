@@ -115,6 +115,12 @@ describe('Agy: its own features', { concurrency: 4 }, () => {
     assert.equal(r.agent.status, 'idle');
   });
 
+  test('what the agent says is shown at once, though background work keeps the turn open', {}, async (r) => {
+    await r.agent.post({ id: 'b', origin: person, text: 'background 60000', files: [] });
+    await until(() => r.texts().at(-1) === 'started', 'the message');
+    assert.equal(r.agent.status, 'working');
+  });
+
   test('a refused prompt failed; it is not sent again', {}, async (r) => {
     await r.agent.post({ id: 'f', origin: person, text: 'fail', files: [] });
     await until(() => r.state('f') === 'failed', 'the failure');

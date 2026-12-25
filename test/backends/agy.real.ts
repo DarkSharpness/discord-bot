@@ -92,6 +92,14 @@ describe('Agy: its own features', { concurrency: 3 }, () => {
     await tell('/compact');
   });
 
+  test('feature: a message is shown while background work keeps the turn open', {}, async (r) => {
+    await r.agent.post({ id: 'b', origin: person, text: 'Run `sleep 20; echo finished` as a background command. Do not wait for it: say only STARTED and end your reply. When it has finished, say only DONE.', files: [] });
+    await until(() => /STARTED/.test(r.texts().join()), 'the first message', PATIENCE);
+    assert.equal(r.shown.some((d) => d.type === 'turn-end'), false);
+    await until(() => r.shown.some((d) => d.type === 'turn-end'), 'the end of the turn', PATIENCE);
+    assert.deepEqual(r.texts().map((t) => t.trim()), ['STARTED', 'DONE']);
+  });
+
   test('feature: a plan is posted', { profile: 'plan' }, async (_, tell) => {
     assert.match(await tell('Very briefly plan how to create an empty file x.txt here, without exploring. Present the plan for my approval.'), /^#+ .*[\s\S]*x\.txt/m);
   });
