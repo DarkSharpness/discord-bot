@@ -14,8 +14,23 @@ const ARGUMENTS: [string, string][] = [
   ['Role', 'prompt'], ['Prompt', 'prompt'], ['Message', 'prompt'],
 ];
 
-export function stepFrom({ name, args = {} }: Json, cwd: string): Step {
-  if (name === 'call_mcp_tool') return stepOf(`${args.ServerName}.${args.ToolName}`, args.Arguments, cwd);
+/** Recognise an MCP tool call in either lazy (`call_mcp_tool`) or eager (`mcp_<server>_<tool>`) form. */
+export function mcpToolOf(name: string | undefined, args: Json | undefined, servers: readonly string[] = []): { server: string; tool: string; args: unknown } | undefined {
+  if (name === 'call_mcp_tool' && typeof args?.ServerName === 'string' && typeof args?.ToolName === 'string') {
+    return { server: args.ServerName, tool: args.ToolName, args: args.Arguments };
+  }
+  if (!name?.startsWith('mcp_')) return undefined;
+  // Longest configured server name first so e.g. `relay_extra` wins over `relay`.
+  for (const server of [...servers].sort((a, b) => b.length - a.length)) {
+    const prefix = `mcp_${server}_`;
+    if (name.startsWith(prefix) && name.length > prefix.length) return { server, tool: name.slice(prefix.length), args };
+  }
+  return undefined;
+}
+
+export function stepFrom({ name, args = {} }: Json, cwd: string, servers: readonly string[] = []): Step {
+  const mcp = mcpToolOf(name, args, servers);
+  if (mcp) return stepOf(`${mcp.server}.${mcp.tool}`, mcp.args, cwd);
   const known: Json = { ...args };
   for (const [theirs, ours] of ARGUMENTS) if (typeof args[theirs] === 'string') known[ours] ??= args[theirs];
   return stepOf(name, { ...known, description: args.toolSummary }, cwd);
@@ -29,9 +44,9 @@ export function documentFrom({ args }: Json): string | undefined {
 const OTHER = '_other';
 
 /** A request the relay can show and answer. */
-export function requestFrom(id: string, method: string, params: Json, cwd: string): Request | undefined {
+export function requestFrom(id: string, method: string, params: Json, cwd: string, servers: readonly string[] = []): Request | undefined {
   if (method === 'session/request_permission') {
-    const { summary, detail } = stepFrom(params.toolCall, cwd);
+    const { summary, detail } = stepFrom(params.toolCall, cwd, servers);
     return { id, type: 'approval', title: summary, ...(detail && { detail }), choices: (params.options as Json[]).map((o) => ({ id: o.optionId, label: o.name })) };
   }
   if (method !== 'elicitation/create' || params.mode !== 'form') return undefined;

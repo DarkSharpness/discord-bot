@@ -6,10 +6,42 @@ import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { append, follow } from '../host/journal.ts';
 import { callsFile, repliesFile } from './calls.ts';
-import { TOOL_SETS } from './index.ts';
+import { MAIN_AGENT_ONLY, TOOL_SETS } from './index.ts';
 
 const REPLY_MS = Number(process.env.RELAY_REPLY_MS ?? 120_000);
 const [dir, set] = process.argv.slice(2) as [string, string];
+
+interface SubagentMetaSpec {
+  parentKey?: string;
+  idKey?: string;
+  rootKey?: string;
+}
+
+const SUBAGENT_REFUSAL =
+  'Relay tools belong to the main agent of this thread, not to its native subagents. Put your answer in your final reply to the agent that started you instead.';
+
+function parseEnvJson<T>(raw: string | undefined): T | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as T) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isSubagentCall(meta: unknown, spec: SubagentMetaSpec | undefined): boolean {
+  if (!spec || !meta || typeof meta !== 'object') return false;
+  const record = meta as Record<string, unknown>;
+  const str = (key: string | undefined) => (key && typeof record[key] === 'string' && record[key] ? (record[key] as string) : undefined);
+  if (str(spec.parentKey)) return true;
+  const id = str(spec.idKey);
+  const root = str(spec.rootKey);
+  return !!id && !!root && id !== root;
+}
+
+const toolMeta = parseEnvJson<Record<string, unknown>>(process.env.RELAY_TOOL_META);
+const subagentMeta = parseEnvJson<SubagentMetaSpec>(process.env.RELAY_SUBAGENT_META);
 
 const waiting = new Map<string, (reply: { ok: boolean; text: string }) => void>();
 
@@ -36,14 +68,23 @@ function call(tool: string, args: unknown): Promise<{ ok: boolean; text: string 
   });
 }
 
-const list = TOOL_SETS[set]!.map(({ name, description, properties, required = [] }) => ({ name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false } }));
+const list = TOOL_SETS[set]!.map(({ name, description, properties, required = [] }) => ({
+  name,
+  description,
+  inputSchema: { type: 'object', properties, required, additionalProperties: false },
+  ...(toolMeta && { _meta: toolMeta }),
+}));
 
 async function handle(method: string, params: Record<string, any>): Promise<object> {
   switch (method) {
     case 'initialize': return { protocolVersion: params.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: set, version: '2.0.0' } };
+    case 'server/discover':
     case 'ping': return {};
     case 'tools/list': return { tools: list };
     case 'tools/call': {
+      if (MAIN_AGENT_ONLY.has(set) && isSubagentCall(params._meta, subagentMeta)) {
+        return { content: [{ type: 'text', text: SUBAGENT_REFUSAL }], isError: true };
+      }
       const { ok, text } = await call(params.name, params.arguments ?? {});
       return { content: [{ type: 'text', text }], ...(!ok && { isError: true }) };
     }

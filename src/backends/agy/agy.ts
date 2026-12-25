@@ -76,6 +76,7 @@ export class AgyBackend implements Backend {
       open: openCall(spec),
       options: { ...(chosen.model && { model: chosen.model }), ...(chosen.effort && { thought_level: chosen.effort }) },
       mode: MODES[profile],
+      servers: mcp.map((m) => m.name),
       approved: mcp.filter((m) => m.autoApprove).map((m) => m.name),
     };
     const { dir, lock } = run;
@@ -150,10 +151,23 @@ export class AgyBackend implements Backend {
   }
 }
 
+/** Agy 1.5.26+ loads MCP tools eagerly with `antigravity/alwaysLoad`, and 1.5.27+ tags subagent calls in `_meta`. */
+const AGY_MCP_ENV: Record<string, string> = {
+  RELAY_TOOL_META: JSON.stringify({ 'antigravity/alwaysLoad': true }),
+  RELAY_SUBAGENT_META: JSON.stringify({
+    parentKey: 'antigravity.google/parent_conversation_id',
+    idKey: 'antigravity.google/conversation_id',
+    rootKey: 'antigravity.google/root_conversation_id',
+  }),
+};
+
 function openCall({ start, cwd, instructions, mcp }: LaunchSpec): HostConfig['open'] {
   const params = {
     cwd,
-    mcpServers: mcp.map(({ name, command, args, env }) => ({ name, command, args, env: Object.entries(env).map(([name, value]) => ({ name, value })) })),
+    mcpServers: mcp.map(({ name, command, args, env, autoApprove }) => ({
+      name, command, args,
+      env: Object.entries(autoApprove ? { ...AGY_MCP_ENV, ...env } : env).map(([name, value]) => ({ name, value })),
+    })),
   };
   const antigravity = { systemPrompt: { append: instructions } };
   switch (start.type) {

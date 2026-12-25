@@ -150,6 +150,7 @@ function acp(): void {
         } } }, ({ action, content }) => answer(action === 'accept' ? `${content.q1_other ?? ['', 'red', 'blue'][content.q1]} ${content.q2 ?? ''}` : action));
       case 'allow': return permission('run_command', { CommandLine: 'rm x' });
       case 'mcp': return permission('call_mcp_tool', { ServerName: first, ToolName: 'do', Arguments: {} });
+      case 'mcp-eager': return permission(`mcp_${first}_do`, { toolSummary: 'Do it' });
       case 'plan':
         tool('write_file', { TargetFile: '/plan.md', Content: '# The plan', ArtifactMetadata: { UserFacing: true } });
         return void answer('Please review it.');

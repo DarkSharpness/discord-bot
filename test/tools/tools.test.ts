@@ -284,4 +284,51 @@ describe('transport', { concurrency: 4 }, () => {
     assert.deepEqual([send.isError, send.content[0].text], [undefined, 'Stored for b, which was idle.']);
     server.stdin.end();
   });
+
+  test('the MCP server attaches configured tool _meta and refuses native subagents on main-only sets', async (w, dir) => {
+    const a = await w.agent('a', { mcps: ['discord-reader'] });
+    await w.agent('b');
+    const run = join(dir, 'run');
+    mkdirSync(run);
+    w.calls.follow(a, run);
+    const metaEnv = {
+      RELAY_TOOL_META: JSON.stringify({ eager: true }),
+      RELAY_SUBAGENT_META: JSON.stringify({ parentKey: 'x/parent', idKey: 'x/id', rootKey: 'x/root' }),
+    };
+    const open = (set: string) => {
+      const proc = spawn(process.execPath, [resolve(import.meta.dirname, '../../src/tools/server.ts'), run, set], { env: { ...process.env, ...metaEnv }, stdio: ['pipe', 'pipe', 'inherit'] });
+      after(() => proc.kill());
+      const replies = createInterface({ input: proc.stdout })[Symbol.asyncIterator]();
+      const ask = async (id: number, method: string, params = {}) => {
+        proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+        return JSON.parse((await replies.next()).value!);
+      };
+      return { proc, ask };
+    };
+
+    const relayServer = open('relay');
+    assert.deepEqual((await relayServer.ask(1, 'server/discover')).result, {});
+    const listed = (await relayServer.ask(2, 'tools/list')).result.tools as { name: string; _meta?: unknown }[];
+    assert.ok(listed.every((t) => (t._meta as { eager?: boolean })?.eager === true));
+
+    // Root conversation call succeeds.
+    const rootCall = (await relayServer.ask(3, 'tools/call', { name: 'list_agents', arguments: {}, _meta: { 'x/id': 'root-1', 'x/root': 'root-1' } })).result;
+    assert.equal(rootCall.isError, undefined);
+    // Native subagent calls (by parentKey or mismatched id/root) are refused before hitting calls.jsonl.
+    const callsBefore = (await read(callsFile(run))).entries.length;
+    const byParent = (await relayServer.ask(4, 'tools/call', { name: 'send_message', arguments: { to: 'b', message: 'hi' }, _meta: { 'x/parent': 'root-1', 'x/id': 'sub-1', 'x/root': 'root-1' } })).result;
+    const byDiffId = (await relayServer.ask(5, 'tools/call', { name: 'stop_agent', arguments: {}, _meta: { 'x/id': 'sub-2', 'x/root': 'root-1' } })).result;
+    assert.ok(byParent.isError && /not to its native subagents/.test(byParent.content[0].text));
+    assert.ok(byDiffId.isError && /not to its native subagents/.test(byDiffId.content[0].text));
+    assert.equal((await read(callsFile(run))).entries.length, callsBefore);
+    relayServer.proc.stdin.end();
+
+    // Read-only optional MCPs (discord-reader) still allow subagents while keeping tool _meta.
+    const readerServer = open('discord-reader');
+    const readerTools = (await readerServer.ask(1, 'tools/list')).result.tools as { _meta?: unknown }[];
+    assert.ok(readerTools.every((t) => (t._meta as { eager?: boolean })?.eager === true));
+    const subRead = (await readerServer.ask(2, 'tools/call', { name: 'list_readable_sessions', arguments: {}, _meta: { 'x/parent': 'root-1', 'x/id': 'sub-1', 'x/root': 'root-1' } })).result;
+    assert.equal(subRead.isError, undefined);
+    readerServer.proc.stdin.end();
+  });
 });

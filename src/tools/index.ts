@@ -12,3 +12,6 @@ export const TOOL_SETS: Record<string, Tool[]> = {
   relay: [listAgents, sendMessage, spawnAgent, watchAgent, spawnSubagent, stopAgent],
   [READER]: [listReadableSessions, readSession],
 };
+
+/** Tool sets that belong only to the thread's own agent; native subagents are refused. */
+export const MAIN_AGENT_ONLY = new Set(['relay']);

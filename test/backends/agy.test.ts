@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { describe, it } from 'node:test';
 import { AgyBackend, parseAgyModels, registerHooks, splitAgyModel } from '../../src/backends/agy/agy.ts';
+import { mcpToolOf, stepFrom } from '../../src/backends/agy/protocol.ts';
 import type { AgentRecord } from '../../src/core/record.ts';
 import { offer, takePaused } from '../../src/backends/agy/offer.ts';
 import { append, read } from '../../src/host/journal.ts';
@@ -111,14 +112,35 @@ describe('Agy: its own features', { concurrency: 4 }, () => {
     await until(() => r.texts().includes('deny'), 'the answer');
     await r.agent.stop();
     const run = { ...r.agent.ref ?? { id: 'mcp', dir: join(r.agent.record.cwd, 'mcp'), lock: join(r.agent.record.cwd, 'lock'), tmux: 'mcp' } };
-    const mcp = [{ name: 'relay', command: 'x', args: [], env: {}, autoApprove: true }];
+    const mcp = [
+      { name: 'relay', command: 'x', args: [], env: {}, autoApprove: true },
+      { name: 'relay_extra', command: 'y', args: [], env: {}, autoApprove: false },
+    ];
     const session = await h.backend.launch({ run, start: { type: 'resume', session: r.agent.record.session! }, name: 'x', cwd: '/', profile: 'plan', instructions: '', mcp, directory: '' });
-    await session.submit({ id: 'm', origin: person, text: 'mcp relay', files: [], at: 0, state: { type: 'queued' } }, 'new-turn');
-    for await (const { event } of session.events(undefined, new AbortController().signal)) {
-      assert.notEqual(event.type, 'request');
-      if (event.type === 'text') assert.equal(event.text, 'allow');
-      if (event.type === 'turn-end') break;
+    // Both lazy (`call_mcp_tool`) and eager (`mcp_relay_*`) calls on auto-approved servers pass without prompting.
+    let cursor: string | undefined;
+    for (const [id, prompt] of [['m1', 'mcp relay'], ['m2', 'mcp-eager relay']] as const) {
+      await session.submit({ id, origin: person, text: prompt, files: [], at: 0, state: { type: 'queued' } }, 'new-turn');
+      for await (const { cursor: next, event } of session.events(cursor, new AbortController().signal)) {
+        cursor = next;
+        assert.notEqual(event.type, 'request');
+        if (event.type === 'text') assert.equal(event.text, 'allow');
+        if (event.type === 'turn-end' && event.turn === id) break;
+      }
     }
+    // An unapproved server whose name shares a prefix (`relay_extra`) still asks for permission.
+    await session.submit({ id: 'm3', origin: person, text: 'mcp-eager relay_extra', files: [], at: 0, state: { type: 'queued' } }, 'new-turn');
+    let prompted = false;
+    for await (const { cursor: next, event } of session.events(cursor, new AbortController().signal)) {
+      cursor = next;
+      if (event.type === 'request' && event.request.type === 'approval') {
+        assert.equal(event.request.title, 'relay_extra.do');
+        prompted = true;
+        await session.answer(event.request.id, { type: 'choice', choice: 'deny' });
+      }
+      if (event.type === 'turn-end' && event.turn === 'm3') break;
+    }
+    assert.equal(prompted, true);
     await session.stop();
   });
 
@@ -344,6 +366,19 @@ describe('Agy hooks', () => {
     assert.equal(JSON.parse(stranger).decision, 'deny');
     writeFileSync(directory, '{');
     assert.equal(JSON.parse(await to('friend-id')).decision, 'deny');
+  });
+
+  it('recognises lazy and eager MCP tool calls without prefix collisions', () => {
+    const servers = ['relay', 'relay_extra', 'discord-reader'];
+    assert.deepEqual(mcpToolOf('call_mcp_tool', { ServerName: 'relay', ToolName: 'send_message', Arguments: { message: 'hi' } }, servers), { server: 'relay', tool: 'send_message', args: { message: 'hi' } });
+    assert.deepEqual(mcpToolOf('mcp_relay_send_message', { message: 'hi' }, servers), { server: 'relay', tool: 'send_message', args: { message: 'hi' } });
+    assert.deepEqual(mcpToolOf('mcp_relay_extra_ping', {}, servers), { server: 'relay_extra', tool: 'ping', args: {} });
+    assert.deepEqual(mcpToolOf('mcp_discord-reader_read_session', { target: 'a' }, servers), { server: 'discord-reader', tool: 'read_session', args: { target: 'a' } });
+    assert.equal(mcpToolOf('send_message', { Recipient: 'x' }, servers), undefined);
+    assert.deepEqual(stepFrom({ name: 'mcp_relay_send_message', args: { to: 'b', message: 'hello', toolSummary: 'Message b' } }, '/', servers), {
+      summary: 'relay.send_message · hello',
+      detail: 'hello',
+    });
   });
 
   it('collapses agy models into base families with supported efforts and splits legacy names', () => {

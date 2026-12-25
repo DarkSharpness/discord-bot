@@ -10,7 +10,7 @@ import { reporter, serve, type HostedCli, type Report } from '../hosted.ts';
 import type { Json } from '../journal-session.ts';
 import { overStdio, type Rpc } from '../rpc.ts';
 import { offer, take, takePaused, type Message } from './offer.ts';
-import { documentFrom, INITIALIZE, outcomeOf, replyFrom, requestFrom, stepFrom } from './protocol.ts';
+import { documentFrom, INITIALIZE, mcpToolOf, outcomeOf, replyFrom, requestFrom, stepFrom } from './protocol.ts';
 
 export interface HostConfig {
   command: string[];
@@ -21,6 +21,8 @@ export interface HostConfig {
   /** Set again after every start, because Agy forgets them. */
   options: { model?: string; thought_level?: string };
   mode: string;
+  /** All configured MCP server names, to match eager `mcp_<server>_<tool>` calls without prefix collisions. */
+  servers?: string[];
   /** MCP servers whose tools never need a permission prompt. */
   approved: string[];
 }
@@ -306,12 +308,14 @@ class AgyHost implements HostedCli {
   onRequest(id: string | number, method: string, params: Json): void {
     this.flush();
     const { name, args } = params.toolCall ?? {};
-    if (name === 'call_mcp_tool' && this.config.approved.includes(args?.ServerName)) {
+    const servers = this.config.servers ?? this.config.approved;
+    const mcp = mcpToolOf(name, args, servers);
+    if (mcp && this.config.approved.includes(mcp.server)) {
       const allow = (params.options as Json[]).find((o) => o.kind === 'allow_once');
       if (allow) return this.rpc.reply(id, { outcome: { outcome: 'selected', optionId: allow.optionId } });
     }
     const key = String(id);
-    const request = requestFrom(key, method, params, this.config.cwd);
+    const request = requestFrom(key, method, params, this.config.cwd, servers);
     if (!request) return this.rpc.reply(id, replyFrom(method, params, undefined));
     this.requests.set(key, { id, method, params });
     this.report({ type: 'request', request });
@@ -351,7 +355,7 @@ class AgyHost implements HostedCli {
     this.flush();
     if (this.toolCalls.has(call.toolCallId) || call.name === 'ask_question') return; // a question is shown as a request
     this.toolCalls.add(call.toolCallId);
-    this.report({ type: 'tool', step: stepFrom(call, this.config.cwd), id: call.toolCallId });
+    this.report({ type: 'tool', step: stepFrom(call, this.config.cwd, this.config.servers ?? this.config.approved), id: call.toolCallId });
     const document = documentFrom(call);
     if (document) this.report({ type: 'text', text: document });
   }
