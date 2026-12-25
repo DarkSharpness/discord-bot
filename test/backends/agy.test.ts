@@ -7,7 +7,7 @@ import { text } from 'node:stream/consumers';
 import { describe, it } from 'node:test';
 import { AgyBackend, registerHooks } from '../../src/backends/agy/agy.ts';
 import type { AgentRecord } from '../../src/core/record.ts';
-import { offer } from '../../src/backends/agy/offer.ts';
+import { offer, takePaused } from '../../src/backends/agy/offer.ts';
 import { append, read } from '../../src/host/journal.ts';
 import { lockHolder } from '../../src/host/lock.ts';
 import { Tmux } from '../../src/host/tmux.ts';
@@ -121,6 +121,69 @@ describe('Agy: its own features', { concurrency: 4 }, () => {
     assert.equal(r.agent.status, 'working');
   });
 
+  test('a message sent while waiting on background work is answered at once without stopping it', {}, async (r) => {
+    await r.agent.post({ id: 'a', origin: person, text: 'background 1500', files: [] });
+    await until(() => r.texts().includes('started'), 'the start');
+    await r.agent.post({ id: 'b', origin: person, text: 'reply FIRST', files: [] });
+    await until(() => r.texts().includes('FIRST'), 'the first mid-wait answer');
+    assert.equal(r.state('a'), 'done');
+    assert.equal(r.texts().includes('finished'), false);
+    await r.agent.post({ id: 'c', origin: person, text: 'reply SECOND', files: [] });
+    await until(() => r.texts().includes('SECOND'), 'the second mid-wait answer');
+    assert.equal(r.state('b'), 'done');
+    assert.equal(r.texts().includes('finished'), false);
+    await until(() => r.state('c') === 'done' && !r.agent.record.outbox.length, 'background work to finish');
+    assert.deepEqual(r.texts(), ['started', 'FIRST', 'SECOND', 'finished']);
+    const turns = r.shown.filter((d) => d.type === 'turn-start' || d.type === 'turn-end').map((d) => `${d.type}:${d.turn}`);
+    assert.deepEqual(turns, ['turn-start:a', 'turn-end:a', 'turn-start:b', 'turn-end:b', 'turn-start:c', 'turn-end:c']);
+  });
+
+  test('a pending permission request delays background handover until it is answered', { profile: 'plan' }, async (r) => {
+    await r.agent.post({ id: 'a', origin: person, text: 'background-allow 1500', files: [] });
+    const asked = await request(r);
+    await until(() => r.texts().includes('started'), 'the start');
+    await r.agent.post({ id: 'b', origin: person, text: 'reply AFTER_ALLOW', files: [] });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.equal(r.texts().includes('AFTER_ALLOW'), false);
+    assert.equal(r.agent.record.requests.length, 1);
+    await r.agent.answer(asked.id, { type: 'choice', choice: 'allow' });
+    await until(() => r.texts().includes('AFTER_ALLOW'), 'the answer after permission');
+    assert.equal(r.state('a'), 'done');
+    assert.equal(r.texts().includes('finished'), false);
+    await until(() => r.state('b') === 'done' && !r.agent.record.outbox.length, 'background work to finish');
+    assert.deepEqual(r.texts(), ['started', 'AFTER_ALLOW', 'finished']);
+  });
+
+  test('a message already waiting when the agent pauses for background work is handed over at once', {}, async (r) => {
+    await r.agent.post({ id: 'a', origin: person, text: 'background-busy 200 1200', files: [] });
+    await until(() => r.shown.some((d) => d.type === 'tool'), 'the tool');
+    await r.agent.post({ id: 'b', origin: person, text: 'reply EARLY', files: [] });
+    await until(() => r.texts().includes('EARLY'), 'the early answer');
+    assert.equal(r.state('a'), 'done');
+    assert.equal(r.texts().includes('finished'), false);
+    await until(() => r.state('b') === 'done' && r.texts().includes('finished'), 'background work to finish');
+    assert.deepEqual(r.texts(), ['started', 'EARLY', 'finished']);
+  });
+
+  test('a slash command waits for background work to end, and nothing overtakes it', {}, async (r) => {
+    await r.agent.post({ id: 'a', origin: person, text: 'background 500', files: [] });
+    await until(() => r.texts().includes('started'), 'the start');
+    await r.agent.post({ id: 'c', origin: person, text: '/compact', files: [] });
+    await r.agent.post({ id: 'd', origin: person, text: 'reply AFTER', files: [] });
+    await until(() => r.state('d') === 'done' && !r.agent.record.outbox.length, 'the end');
+    assert.deepEqual(r.texts(), ['started', 'finished', 'ok', 'AFTER']);
+  });
+
+  test('a message handed over from the held queue is recorded as taken for crash lookup', {}, async (r) => {
+    await r.agent.post({ id: 'a', origin: person, text: 'background 60000', files: [] });
+    await until(() => r.texts().includes('started'), 'the start');
+    await r.agent.post({ id: 'b', origin: person, text: 'think', files: [] });
+    await until(() => r.shown.some((d) => d.type === 'turn-start' && d.turn === 'b'), 'the handover');
+    await killCli(r.agent);
+    await until(() => r.agent.status === 'stopped', 'the crash');
+    assert.equal(r.state('b'), 'unknown');
+  });
+
   test('a refused prompt failed; it is not sent again', {}, async (r) => {
     await r.agent.post({ id: 'f', origin: person, text: 'fail', files: [] });
     await until(() => r.state('f') === 'failed', 'the failure');
@@ -227,11 +290,20 @@ describe('Agy hooks', () => {
     return text(child.stdout);
   };
 
-  it('reports subagents, but not the agent itself', async () => {
+  it('reports subagents, but not the agent itself, and records when the root pauses on background work', async () => {
     await using tmp = await temporary();
     await hook(tmp.dir, { hookEventName: 'SessionStart', conversationId: 'main' });
     await hook(tmp.dir, { hookEventName: 'SessionStart', conversationId: 'child' });
     await hook(tmp.dir, { hookEventName: 'Stop', conversationId: 'child', fullyIdle: false });
+    assert.equal(takePaused(tmp.dir, 'main'), undefined);
+    assert.equal(takePaused(tmp.dir, 'child'), undefined);
+    await hook(tmp.dir, { hookEventName: 'Stop', conversationId: 'main', fullyIdle: true, terminationReason: 'NO_TOOL_CALL' });
+    assert.equal(takePaused(tmp.dir, 'main'), undefined);
+    await hook(tmp.dir, { hookEventName: 'Stop', conversationId: 'main', fullyIdle: false, terminationReason: 'USER_CANCELED' });
+    assert.equal(takePaused(tmp.dir, 'main'), undefined);
+    await hook(tmp.dir, { hookEventName: 'Stop', conversationId: 'main', fullyIdle: false, terminationReason: 'NO_TOOL_CALL' });
+    assert.equal(typeof takePaused(tmp.dir, 'main'), 'number');
+    assert.equal(takePaused(tmp.dir, 'main'), undefined);
     await hook(tmp.dir, { hookEventName: 'Stop', conversationId: 'child', fullyIdle: true });
     assert.deepEqual((await read(join(tmp.dir, 'events.jsonl'))).entries.map((e) => [e.record.id, e.record.state]), [['child', 'started'], ['child', 'ended']]);
   });

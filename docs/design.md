@@ -394,7 +394,13 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
     The hook writes `taken` before it answers, so such an input is `Unknown`.
   - The file names the session. Subagents, and an `agy` that the agent itself starts, run the same hook and get
     nothing. As long as nothing is offered, the hook is one test in the shell.
-  - Agy knows slash commands only as prompts, so one waits for a turn of its own, and later messages behind it.
+  - While the root loop has stopped to wait for background commands or subagents (`Stop` hook with
+    `fullyIdle: false`), `PreInvocation` will not run until that background work finishes. The `Stop` hook
+    notifies the host (`paused.<session>.json`), which hands the next non-slash message straight to ACP via
+    `session/prompt`. Agy closes the previous prompt cleanly (`end_turn`), answers at once, and keeps the
+    background work running. [T]
+  - Agy knows slash commands only as prompts, and concurrent slash commands wait for the open prompt to finish,
+    so one still waits for a turn of its own, and later messages behind it. [T]
 - It advertises form elicitation, which turns `ask_question` into a request that can be answered. [T]
 - **Plans.** There is no request to approve a plan. Agy writes it to a file and asks for a reply in words; the
   relay posts the text of that file. [T]

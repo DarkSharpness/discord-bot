@@ -100,6 +100,18 @@ describe('Agy: its own features', { concurrency: 3 }, () => {
     assert.deepEqual(r.texts().map((t) => t.trim()), ['STARTED', 'DONE']);
   });
 
+  test('feature: a message sent while waiting on background work is answered without stopping it', {}, async (r) => {
+    await r.agent.post({ id: 'a', origin: person, text: 'Run `sleep 18; echo finished` as a background command (WaitMsBeforeAsync=500). Do not wait for it: say only STARTED and end your reply. When it has finished, say only DONE.', files: [] });
+    await until(() => /STARTED/.test(r.texts().join()), 'the first message', PATIENCE);
+    assert.equal(r.shown.some((d) => d.type === 'turn-end'), false);
+    await r.agent.post({ id: 'b', origin: person, text: 'Reply ONLY with MID_OK right now and do not stop or cancel the running background command.', files: [] });
+    await until(() => /MID_OK/.test(r.texts().join()), 'the mid-wait answer', PATIENCE);
+    assert.equal(r.state('a'), 'done');
+    assert.equal(/DONE/.test(r.texts().join()), false);
+    await until(() => r.state('b') === 'done' && /DONE/.test(r.texts().join()), 'the background command to finish', PATIENCE);
+    assert.deepEqual(r.texts().map((t) => t.trim()), ['STARTED', 'MID_OK', 'DONE']);
+  });
+
   test('feature: a plan is posted', { profile: 'plan' }, async (_, tell) => {
     assert.match(await tell('Very briefly plan how to create an empty file x.txt here, without exploring. Present the plan for my approval.'), /^#+ .*[\s\S]*x\.txt/m);
   });

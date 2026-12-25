@@ -9,7 +9,8 @@
 // state directory, and answers each message that they inject like a prompt.
 //
 // Prompts: "reply WORD", "sleep MS WORD", "ask", "allow", "mcp SERVER", "plan",
-// "wake", "background MS", "history", "settings", "fail". Anything else is answered with "ok".
+// "wake", "background MS", "background-busy MS1 MS2", "history", "settings", "fail".
+// Anything else is answered with "ok".
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -39,6 +40,8 @@ function acp(): void {
   let session = '';
   let steps = 0;
   let open: { id: number; injected: string[]; timer?: NodeJS.Timeout; answered?: (result: Json) => unknown } | undefined;
+  let bg: { timer: NodeJS.Timeout } | undefined;
+  const queued: { id: number; text: string }[] = [];
 
   const update = (sessionUpdate: string, content: Json) => send({ method: 'session/update', params: { sessionId: session, update: { sessionUpdate, ...content } } });
   const tool = (name: string, toolArgs: Json) => update('tool_call', { toolCallId: randomUUID(), name, args: toolArgs, status: 'in_progress' });
@@ -48,20 +51,34 @@ function acp(): void {
     for (const piece of [text.slice(0, 2), text.slice(2)]) update('agent_message_chunk', { content: { type: 'text', text: piece }, messageId });
     update('usage_update', { used: 50, size: 1000 });
   };
-  const end = (stopReason: string) => {
+  const runHooks = async (event: 'PreInvocation' | 'Stop', payload: Json): Promise<string[]> => {
+    const hooks = existsSync(join(state, 'hooks.json')) ? Object.values(JSON.parse(readFileSync(join(state, 'hooks.json'), 'utf8')) as Json) : [];
+    const outputs: string[] = [];
+    for (const { command } of hooks.flatMap((h) => h[event] ?? [])) {
+      const child = spawn('sh', ['-c', command], { stdio: ['pipe', 'pipe', 'inherit'] });
+      child.stdin.on('error', () => {}).end(JSON.stringify({ hookEventName: event, conversationId: session, rootConversationId: session, ...payload }));
+      outputs.push(await text(child.stdout));
+    }
+    return outputs;
+  };
+  const end = (stopReason: string, keepBg = false) => {
     if (!open) return;
     clearTimeout(open.timer);
+    if (!keepBg && bg) {
+      clearTimeout(bg.timer);
+      bg = undefined;
+    }
     send({ id: open.id, result: { stopReason } });
     open = undefined;
+    if (stopReason === 'end_turn' && !keepBg && queued.length) {
+      const next = queued.shift()!;
+      prompt(next.id, next.text);
+    }
   };
   /** Resolves with what the hooks want to say; what they return after the end of the turn is dropped. */
   const beforeModel = async (): Promise<void> => {
     const turn = open!;
-    const hooks = existsSync(join(state, 'hooks.json')) ? Object.values(JSON.parse(readFileSync(join(state, 'hooks.json'), 'utf8')) as Json) : [];
-    for (const { command } of hooks.flatMap((h) => h.PreInvocation ?? [])) {
-      const child = spawn('sh', ['-c', command], { stdio: ['pipe', 'pipe', 'inherit'] });
-      child.stdin.on('error', () => {}).end(JSON.stringify({ hookEventName: 'PreInvocation', conversationId: session, rootConversationId: session }));
-      const out = await text(child.stdout);
+    for (const out of await runHooks('PreInvocation', {})) {
       if (open !== turn) return;
       for (const { userMessage } of out ? JSON.parse(out).injectSteps : []) {
         save(session, [...load(session), userMessage]);
@@ -69,6 +86,11 @@ function acp(): void {
         turn.injected.push(userMessage);
       }
     }
+  };
+  const pauseForBg = async (): Promise<void> => {
+    const turn = open;
+    await runHooks('Stop', { fullyIdle: false, terminationReason: 'NO_TOOL_CALL' });
+    if (open !== turn) return;
   };
   /** The tool has ended: the model reads on. */
   const answer = async (words: string): Promise<void> => {
@@ -78,6 +100,7 @@ function acp(): void {
     say(words);
     const next = turn!.injected.shift();
     if (next) act(next);
+    else if (bg) void pauseForBg();
     else end('end_turn');
   };
   const request = (method: string, params: Json, answered: (result: Json) => unknown) => {
@@ -90,9 +113,25 @@ function acp(): void {
   }, ({ outcome }) => answer(outcome.optionId ?? outcome.outcome));
 
   function prompt(id: number, text: string): void {
+    if (open) {
+      // Slash commands wait for the open prompt to finish; normal prompts close it and keep background work alive.
+      if (text.startsWith('/')) return void queued.push({ id, text });
+      end('end_turn', true);
+    }
     open = { id, injected: [] };
     save(session, [...load(session), text]);
     act(text);
+  }
+
+  function startBg(ms: number): void {
+    say('started');
+    bg = {
+      timer: setTimeout(() => {
+        bg = undefined;
+        void answer('finished');
+      }, ms),
+    };
+    void pauseForBg();
   }
 
   function act(text: string): void {
@@ -119,8 +158,20 @@ function acp(): void {
         setTimeout(() => say('finished'), 300);
         return;
       case 'background':
-        say('started');
-        open!.timer = setTimeout(() => answer('finished'), Number(first));
+        startBg(Number(first));
+        return;
+      case 'background-busy':
+        // Simulates a message arriving while the final reply streams (no more PreInvocation before Stop(fullyIdle:false)).
+        tool('run_command', { CommandLine: 'bg-setup', toolSummary: 'Setup' });
+        open!.timer = setTimeout(() => startBg(Number(second)), Number(first));
+        return;
+      case 'background-allow':
+        // Simulates a subagent bubbling up a permission prompt while the root is paused on background work.
+        startBg(Number(first));
+        request('session/request_permission', {
+          toolCall: { toolCallId: 'sub-p', name: 'run_command', args: { CommandLine: 'rm x' } },
+          options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
+        }, () => {});
         return;
       case 'history': return void answer(load(session).join('|'));
       case 'think': return; // nothing is heard of it

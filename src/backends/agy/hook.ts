@@ -9,7 +9,7 @@ import { append, read } from '../../host/journal.ts';
 import { eventsFile } from '../../host/keeper.ts';
 import type { Json } from '../journal-session.ts';
 import { decideAgy } from './guard.ts';
-import { take } from './offer.ts';
+import { markPaused, take } from './offer.ts';
 
 const dir = process.env.RELAY_RUN_DIR!;
 const events = eventsFile(dir);
@@ -37,4 +37,6 @@ if (name === 'PreToolUse') {
 } else if (root && id !== root) {
   if (name === 'SessionStart') append(events, { type: 'subagent', id, label: 'subagent', state: 'started' });
   if (name === 'Stop' && event.fullyIdle !== false) append(events, { type: 'subagent', id, label: 'subagent', state: 'ended' });
+} else if (name === 'Stop' && event.fullyIdle === false && event.terminationReason !== 'USER_CANCELED' && typeof id === 'string' && id) {
+  markPaused(dir, id);
 }
