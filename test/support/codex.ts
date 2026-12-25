@@ -7,7 +7,7 @@
 //
 // Prompts: "reply WORD", "sleep MS WORD", "ask", "allow", "lose" (accepts steers
 // but never reads them), "fail", "both" (one command in the background, then one it
-// waits for). Anything else is answered with "ok".
+// waits for), "hang up" (closes all connections, but goes on). Anything else is answered with "ok".
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -206,10 +206,14 @@ if (remote >= 0) {
   ws.on('close', () => process.exit(1));
 } else if (listen >= 0) {
   const http = createServer();
-  new WebSocketServer({ server: http }).on('connection', (ws) => {
+  const server = new WebSocketServer({ server: http }).on('connection', (ws) => {
     const send: Send = (message) => ws.send(JSON.stringify(message));
     clients.add(send);
-    ws.on('message', (data) => receive(send, data.toString()));
+    ws.on('message', (data) => {
+      const { method, params } = JSON.parse(data.toString()) as Json;
+      if (method === 'turn/start' && params.input[0].text === 'hang up') return server.clients.forEach((client) => client.terminate());
+      receive(send, data.toString());
+    });
     ws.on('close', () => clients.delete(send));
   });
   http.listen(args[listen + 1]!.slice('unix://'.length));

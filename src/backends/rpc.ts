@@ -7,7 +7,11 @@ export interface Handlers {
   onNotification?(method: string, params: Json): void;
   /** The server asks something; answer with `reply`. */
   onRequest?(id: string | number, method: string, params: Json): void;
+  onLost?(): void;
 }
+
+/** The CLI can no longer be reached. That is no answer: it may have read what it was sent. */
+export class ConnectionLost extends Error {}
 
 export class Rpc {
   private readonly write: (message: string) => void;
@@ -56,6 +60,7 @@ export class Rpc {
     this.broken ??= error;
     for (const { reject } of this.waiting.values()) reject(this.broken);
     this.waiting.clear();
+    this.handlers.onLost?.();
   }
 
   private send(message: Json): void {

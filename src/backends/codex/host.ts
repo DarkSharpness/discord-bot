@@ -232,6 +232,8 @@ if (import.meta.main) {
   const rpc = await connect(SOCKET, {
     onNotification: (method, params) => host?.onNotification(method, params),
     onRequest: (id, method, params) => host?.onRequest(id, method, params),
+    // Most likely it is ending already. If not, nobody could use this agent any more.
+    onLost: () => server.kill('SIGTERM'),
   });
   try {
     const { thread, model } = await rpc.request(open.method, open.params);

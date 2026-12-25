@@ -4,6 +4,7 @@ import type { Answer, ContextReport, Event } from '../core/backend.ts';
 import { append, follow } from '../host/journal.ts';
 import { eventsFile } from '../host/keeper.ts';
 import { commandsFile, type Command } from './journal-session.ts';
+import { ConnectionLost } from './rpc.ts';
 
 export interface HostedCli {
   /** Hand over an input. Rejects if the CLI refused it; what becomes of it is reported as events. */
@@ -30,7 +31,10 @@ export async function serve(dir: string, cli: HostedCli): Promise<void> {
       case 'submit':
         if (cli.hold?.(c.id, c.text)) break;
         record({ type: 'taken', id: c.id, at: Date.now() });
-        void cli.submit(c.id, c.text).catch(failed({ type: 'input-rejected', input: c.id }));
+        void cli.submit(c.id, c.text).catch((error: Error) => {
+          // Nobody refused it. When the process has ended, the relay looks up what became of it.
+          if (!(error instanceof ConnectionLost)) failed({ type: 'input-rejected', input: c.id })(error);
+        });
         break;
       case 'recall':
         if (cli.recall?.(c.input)) record({ type: 'input-recalled', id: c.id, input: c.input });

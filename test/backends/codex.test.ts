@@ -62,6 +62,12 @@ describe('Codex: its own features', { concurrency: 4 }, () => {
     assert.deepEqual(r.texts(), ['A', 'B']);
   });
 
+  test('a lost connection is no refusal: the agent ends, and what became of the message is looked up', async (r, send) => {
+    const id = await send('hang up');
+    await until(() => r.agent.status === 'stopped', 'the end');
+    assert.equal(r.state(id), 'queued');
+  });
+
   test('a failed turn says why', async (r, send) => {
     await reaches(r, await send('fail'), 'interrupted');
     const end = r.shown.find((d) => d.type === 'turn-end');

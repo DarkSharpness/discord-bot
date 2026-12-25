@@ -1,7 +1,7 @@
 // Connections to `codex app-server`: to the agent's own, or to a short-lived one.
 import { spawn } from 'node:child_process';
 import { WebSocket } from 'ws';
-import { finish, overStdio, Rpc, type Handlers } from '../rpc.ts';
+import { ConnectionLost, finish, overStdio, Rpc, type Handlers } from '../rpc.ts';
 
 const RETRY_MS = 50;
 
@@ -23,7 +23,7 @@ export async function connect(socket: string, handlers: Handlers): Promise<Rpc> 
     const rpc = new Rpc((message) => ws.send(message), handlers);
     ws.on('message', (data) => rpc.receive(data.toString()));
     ws.on('error', () => {});
-    ws.on('close', () => rpc.fail(new Error('The connection to codex app-server was closed.')));
+    ws.on('close', () => rpc.fail(new ConnectionLost('The connection to codex app-server was closed.')));
     return initialized(rpc);
   }
 }
@@ -38,7 +38,7 @@ export async function endCommands(socket: string, threadId: string, processIds: 
   const rpc = new Rpc((message) => ws.send(message));
   ws.on('message', (data) => rpc.receive(data.toString()));
   ws.on('error', () => {}); // told by 'close'
-  ws.on('close', () => rpc.fail(new Error('The connection to codex app-server was closed.')));
+  ws.on('close', () => rpc.fail(new ConnectionLost('The connection to codex app-server was closed.')));
   try {
     await new Promise((resolve, reject) => ws.once('open', resolve).once('close', reject));
     await initialized(rpc, true);
