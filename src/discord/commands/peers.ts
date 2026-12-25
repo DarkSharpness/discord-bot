@@ -17,7 +17,7 @@ function localSessions({ fleet }: Context): Local[] {
 
 const lists = ({ settings: { data } }: Context, guild: string) => ({
   local: (data.peers[guild] ??= []),
-  remote: ((data.serverPeers ??= {})[guild] ??= []),
+  remote: (data.serverPeers[guild] ??= []),
 });
 
 const remoteName = ({ access }: Context, { agent, record }: AgentThread) => `${access.guildLabel(record.guild)}/${agent.record.name}`;
@@ -55,7 +55,7 @@ function list(c: Context, _: ChatInputCommandInteraction, guild: string): string
   const back = new Set(c.threads.inGuild(guild).map((t) => t.agent.record.id));
   const agents = remote.map(({ agentId, guildId }) => {
     const thread = c.threads.of(agentId);
-    const mutual = (c.settings.data.serverPeers?.[guildId] ?? []).some((p) => back.has(p.agentId));
+    const mutual = (c.settings.data.serverPeers[guildId] ?? []).some((p) => back.has(p.agentId));
     return `• ${mutual ? '↔' : '→'} ${thread ? `**${remoteName(c, thread)}**` : `\`${agentId}\` (gone)`}`;
   });
   const sessions = local.map(({ kind, name, sessionId }) => `• [${kind}] **${name}** · \`${sessionId}\``);
@@ -112,9 +112,9 @@ function revoke(c: Context, i: ChatInputCommandInteraction, guild: string): stri
     return 'Revoked.';
   }
   const other = remote.find((p) => p.agentId === target.agent)?.guildId;
-  data.serverPeers![guild] = remote.filter((p) => p.agentId !== target.agent);
+  data.serverPeers[guild] = remote.filter((p) => p.agentId !== target.agent);
   if (!other || !i.options.getBoolean('bidirectional')) return 'Revoked.';
   const ours = new Set(c.threads.inGuild(guild).map((t) => t.agent.record.id));
-  data.serverPeers![other] = lists(c, other).remote.filter((p) => !ours.has(p.agentId));
+  data.serverPeers[other] = lists(c, other).remote.filter((p) => !ours.has(p.agentId));
   return 'Revoked in both directions.';
 }

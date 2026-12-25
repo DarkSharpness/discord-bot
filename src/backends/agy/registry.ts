@@ -34,9 +34,3 @@ export function localAgySessions(limit = 30): LocalAgySession[] {
   sessions.sort((a, b) => b.mtimeMs - a.mtimeMs);
   return limit > 0 ? sessions.slice(0, limit) : sessions;
 }
-
-/** True if `sessionId` is a valid local agy conversation on disk. */
-export function hasAgySession(sessionId: string): boolean {
-  if (!UUID.test(sessionId)) return false;
-  return existsSync(join(agyBrainDir(), sessionId));
-}

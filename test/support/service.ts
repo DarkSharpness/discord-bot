@@ -4,7 +4,7 @@ import { FakeBackend, FakeMachine, type FakeProcess } from '../../src/backends/f
 import { loadDefaults, type Config } from '../../src/config.ts';
 import type { Agent } from '../../src/core/agent.ts';
 import { Service } from '../../src/discord/service.ts';
-import type { ServerSettings } from '../../src/discord/settings.ts';
+import { noSettings, type ServerSettings } from '../../src/discord/settings.ts';
 import type { AgentThread } from '../../src/discord/thread.ts';
 import type { Tmux } from '../../src/host/tmux.ts';
 import { until } from './agent.ts';
@@ -28,14 +28,13 @@ export class Desk {
     this.client = before?.client ?? new FakeClient();
     this.guild = before?.guild ?? new FakeGuild(this.client, 'Home');
     this.general = before?.general ?? new FakeChannel(this.guild, 'general');
-    this.settings = before?.settings ?? { data: { peers: {} }, save: async () => {} };
+    this.settings = before?.settings ?? { data: noSettings(), save: async () => {} };
     this.service = new Service({
       client: this.client.real,
       config,
       settings: this.settings,
       backends: new Map([['fake', new FakeBackend(this.machine)]]),
       tmux: { capture: async () => 'the screen', sendKeys: async (_: string, keys: string[]) => void this.keys.push(keys) } as unknown as Tmux,
-      neighbours: { names: () => ['old-agent'], running: () => 0 },
       log: (message) => { this.log.push(message); if (process.env.RELAY_TEST_LOG) console.error(message); },
     });
   }

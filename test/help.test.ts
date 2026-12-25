@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { HELP_TOPICS, helpCard } from '../src/discord/help.ts';
 
-const ctx = { status: '-# here', root: '/root/agent', channelId: '123', isOwner: false };
+const ctx = { status: '-# here', root: '/root/agent', isOwner: false };
 
 test('every help page fits a Discord message, keeps the status line, and uses a single button row', () => {
   for (const topic of HELP_TOPICS) {
@@ -17,6 +17,6 @@ test('every help page fits a Discord message, keeps the status line, and uses a 
 test('the owner page is only offered to owners', () => {
   const ids = (owner: boolean) => helpCard('start', { ...ctx, isOwner: owner }).components.flatMap((r) => r.components.map((b) => (b.data as { custom_id: string }).custom_id));
   assert.ok(!ids(false).some((id) => id.endsWith(':owner')));
-  assert.ok(ids(true).includes('relay:help:123:-:owner'));
+  assert.ok(ids(true).includes('agent:help:owner'));
   assert.ok(ids(true).every((id) => id.length <= 100));
 });

@@ -27,15 +27,15 @@ for (const [layer, allowed] of Object.entries(BELOW)) {
   });
 }
 
-// The files of the old relay code, which step 7 deletes, are left out.
-const OLD = ['bot.ts', 'room.ts', 'panels.ts', 'move.ts', 'help.ts', 'commands.ts'];
+// The connection sets up the backends, and the help tells people about them.
+const EXEMPT = ['relay.ts', 'help.ts'];
 
 it('discord/ names no vendor and uses backends only through the interface', () => {
-  const own = files('discord').filter((file) => !OLD.includes(relative(join(src, 'discord'), file)));
+  const own = files('discord').filter((file) => !EXEMPT.includes(relative(join(src, 'discord'), file)));
   for (const file of own) {
     const text = readFileSync(file, 'utf8');
     assert.doesNotMatch(text, /claude|codex|\bagy\b|antigravity|gemini/i, relative(src, file));
-    assert.doesNotMatch(text, /from '[./]*(backends|agents|mcp|hooks)\/|agent-session|\/room\.ts|\/bot\.ts/, relative(src, file));
+    assert.doesNotMatch(text, /from '[./]*backends\//, relative(src, file));
   }
 });
 

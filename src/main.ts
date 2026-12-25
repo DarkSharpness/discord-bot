@@ -1,12 +1,11 @@
+import { INHERITED_IDENTITY } from './backends/index.ts';
 import { loadConfig } from './config.ts';
-import { scrubEnvironment } from './env.ts';
+import { Relay } from './discord/relay.ts';
 
-// Before anything is spawned: the relay must not pass on the identity of a Claude session it was started from.
-const scrubbed = scrubEnvironment();
-if (scrubbed.length) console.log(`Dropped inherited Claude session variables: ${scrubbed.join(', ')}`);
-import { Relay } from './discord/bot.ts';
+// The relay may have been started from a CLI session. Nothing it starts itself may take itself for a part of that.
+for (const name of Object.keys(process.env)) if (INHERITED_IDENTITY.test(name)) delete process.env[name];
 
-const relay = new Relay(await loadConfig());
+const relay = await Relay.open(await loadConfig());
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, async () => {

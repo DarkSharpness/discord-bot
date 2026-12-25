@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PROFILES, type Profile } from './core/backend.ts';
 
 export interface AgentLaunchConfig {
   /** Executable name or absolute path. */
@@ -10,8 +11,8 @@ export interface AgentLaunchConfig {
   args: string[];
   /** Default model, if any. */
   model?: string;
-  /** Default permission/approval mode, if any. */
-  mode?: string;
+  /** Permission profile of new agents. */
+  mode?: Profile;
   /** Webhook avatar URL for agents of this kind (https://). */
   avatarURL?: string;
 }
@@ -50,9 +51,6 @@ export interface Config {
   agents: Record<string, AgentLaunchConfig>;
   /** Optional MCP servers selectable per session via /new mcps (inherited on /fork). */
   mcps: Record<string, OptionalMcpConfig>;
-  /** New threads use the rewritten relay (docs/design.md). Threads keep the one they were opened with. */
-  rewrite: boolean;
-  /** Show tool calls as a compact, edited "activity" message. */
   /** Tool calls: 'compact' (one folded line per run, steps behind a button), 'full' (a line per call), 'off'. */
   showTools: 'compact' | 'full' | 'off';
   /** Post agent replies through a webhook so each agent has its own name. */
@@ -91,9 +89,8 @@ export function defaultDataDir(): string {
   return resolve(process.env.RELAY_HOME ?? join(homedir(), '.local/share/discord-agent-relay'));
 }
 
-/** Settings re-read from config.json while the relay runs (see Relay.watchConfig). */
+/** Settings re-read from config.json while the relay runs (see discord/relay.ts). */
 export const HOT_SETTINGS = [
-  'rewrite',
   'allowedUsers',
   'allowedGuilds',
   'owners',
@@ -122,6 +119,8 @@ export async function loadConfig(dataDir = defaultDataDir()): Promise<Config> {
   const agents = { ...defaults.agents };
   for (const [name, agent] of Object.entries(raw.agents ?? {})) {
     agents[name] = { ...agents[name], ...agent } as AgentLaunchConfig;
+    const { mode } = agents[name];
+    if (mode && !PROFILES.includes(mode)) throw new Error(`${file}: the mode of "${name}" is "${mode}"; use ${PROFILES.join(' or ')}`);
   }
   const mcps: Record<string, OptionalMcpConfig> = { ...defaults.mcps };
   for (const [name, entry] of Object.entries(raw.mcps ?? {})) {
@@ -139,7 +138,5 @@ export async function loadConfig(dataDir = defaultDataDir()): Promise<Config> {
     allowedUsers: (raw.allowedUsers ?? []).map(String),
     allowedGuilds: (raw.allowedGuilds ?? []).map(String),
     owners: (raw.owners ?? raw.allowedUsers ?? []).map(String),
-    // Older configs: true / false.
-    showTools: (raw.showTools as unknown) === false ? 'off' : raw.showTools === 'full' || raw.showTools === 'off' ? raw.showTools : 'compact',
   };
 }

@@ -1,15 +1,14 @@
-# Display improvements for the rewritten relay
+# Display
 
-Improvements on top of the rewrite ([design](design.md)). 1, 3, 4 and 5 are built; 2 is postponed.
-Numbers are starting points and should be settings or constants that are easy to change.
+How things are shown in Discord, on top of the [design](design.md), and why. 2 is not built; how to configure it is not settled.
 
 Two rules apply to all of them: folding hides text only in Discord, never from an agent, and whatever is
 folded can be opened in place, without a file download.
 
-### 1. Messages between agents are folded (built)
+### 1. Messages between agents are folded
 
-A message used to be shown in full in both threads, as up to four Discord messages each time: 📤 at the sender
-and 📨 at the receiver. Long handovers pushed the conversation with people off the screen.
+A message between agents appears in both threads: 📤 at the sender and 📨 at the receiver. In full, long handovers
+would push the conversation with people off the screen.
 
 - Up to 300 characters and 4 lines: shown as it is.
 - Longer: one message with the direction, a one-line title and the length, and a **Show message** button that
@@ -31,7 +30,7 @@ and 📨 at the receiver. Long handovers pushed the conversation with people off
 - An agent that reads the thread with `read_session` gets the whole text.
 - What a person writes and what an agent answers to people is not folded.
 
-### 2. A mention when a long turn is over (postponed: how to configure it is not settled)
+### 2. A mention when a long turn is over (postponed)
 
 Only questions, permission prompts and plans mention a person now. Whoever gave an agent work and left has to
 come back and look. If a turn took longer than about 3 minutes, end it with one line that mentions the person
@@ -41,16 +40,15 @@ whose message it handled:
 
 Short turns stay as they are. A setting in `/prefs` turns it off.
 
-### 3. Open questions do not get lost (built)
+### 3. Open questions do not get lost
 
 The message with the buttons scrolls away when people go on talking, while the agent waits.
 
 - After 10 minutes without an answer, one short reminder with a link to it, once per question, permission prompt or
   plan. It mentions the person whom the question mentioned; otherwise nobody would notice it.
-- `/status` for the whole server lists the agents that wait for an answer first, with the same link. While the old
-  code exists, it answers `/status` in a channel and puts its own agents before those of the new relay.
+- `/status` for the whole server lists the agents that wait for an answer first, with the same link.
 
-### 4. Wide tables become images (built)
+### 4. Wide tables become images
 
 Tables become monospace blocks, which wrap and become unreadable on a phone when they are wide.
 
@@ -79,7 +77,7 @@ Layout (`format/table.ts`, drawn by `format/picture.ts`):
 - Emoji are drawn in color by the text renderer and put into the SVG as data, because the SVG renderer draws the
   font in one color. The SVG refers to nothing outside.
 
-### 5. Formulas (built)
+### 5. Formulas
 
 Discord shows LaTeX as it is written. Formulas are recognized by fixed rules (`format/formulas.ts`), without a guess
 at what they mean:
@@ -105,7 +103,7 @@ MathJax runs in a process of its own (`format/typeset-worker.ts`), started only 
 most 8 seconds: an expensive formula cannot stall the relay. It has only the packages `base` and `ams`, so a formula
 cannot load files, make links or define macros, and its output is refused if it contains anything but shapes.
 
-### 6. A silent agent does not look like one that hangs (built)
+### 6. A silent agent does not look like one that hangs
 
 A model can think for a minute after a tool call, and until then the last line in the thread is the tool.
 

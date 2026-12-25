@@ -29,23 +29,11 @@ export function blockedCommand(text: string): string | null {
   return text.trimStart().match(/^\/(resume|clear|reset|new|rewind)\b/i)?.[1]?.toLowerCase() ?? null;
 }
 
-export function promptDenial(text: string, canManage: boolean, _kind: string): string | undefined {
+export function promptDenial(text: string, canManage: boolean): string | undefined {
   if (blockedCommand(text)) return 'Use Discord /new in the parent channel for a fresh conversation, or Fork from here to branch.';
   if (!canManage && /^\/(?:rename|restart|exit|quit)\b/i.test(text.trimStart())) {
     return 'Only the session manager or relay owner can send session management commands.';
   }
-}
-
-/**
- * Sliding-window limit on agent messages delivered to one agent: at most
- * `limit` within `windowMs`. With windowMs 0 the window never slides (only a
- * human resets it). Returns the deliveries still in the window, and when the
- * next one may go if it is full.
- */
-export function agentWindow(deliveries: readonly number[], now: number, limit: number, windowMs: number): { recent: number[]; nextAt: number | null } {
-  const recent = windowMs > 0 ? deliveries.filter((t) => t > now - windowMs) : [...deliveries];
-  if (recent.length < limit) return { recent, nextAt: null };
-  return { recent, nextAt: windowMs > 0 ? recent[recent.length - limit]! + windowMs : Infinity };
 }
 
 /** Pick a name not used in the server yet: `helper`, `helper-2`, ... */

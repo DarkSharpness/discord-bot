@@ -8,20 +8,20 @@
   "agents": {
     "claude": {
       "command": "claude",
-      "mode": "auto",
+      "mode": "trusted",
       "args": [],
       "avatarURL": "https://unpkg.com/@lobehub/icons-static-png@latest/dark/claude-color.png"
     },
     "codex": {
       "command": "codex",
       "args": [],
-      "mode": "bypass",
+      "mode": "trusted",
       "avatarURL": "https://unpkg.com/@lobehub/icons-static-png@latest/dark/openai.png"
     },
     "agy": {
       "command": "agy",
       "args": [],
-      "mode": "bypass",
+      "mode": "trusted",
       "avatarURL": "https://unpkg.com/@lobehub/icons-static-png@latest/dark/antigravity-color.png"
     }
   },
@@ -31,7 +31,6 @@
       "description": "Read same-server public Discord agent sessions (messages + session_id/transcript)"
     }
   },
-  "rewrite": false,
   "showTools": "compact",
   "agentIdentities": true,
   "maxAgentTurns": 100,

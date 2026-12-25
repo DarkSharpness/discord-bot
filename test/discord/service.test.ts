@@ -377,14 +377,11 @@ describe('managing agents', { concurrency: 4 }, () => {
     const refused = async (options: Record<string, string>, why: RegExp, user = 'ann') =>
       assert.match((await d.use(d.general, user, 'new', { dir: d.work, ...options })).replies.at(-1)!, why);
     await refused({ name: 'ONE' }, /already exists/);
-    await refused({ name: 'old-agent' }, /already exists/); // an agent of the old code
     await refused({ name: 'a b' }, /may use letters/);
     await refused({ dir: '/etc' }, /only under/);
     await refused({ agent: 'nonsense' }, /Unknown agent type/);
     await refused({ mcps: 'nonsense' }, /Unknown MCP servers/);
     await refused({ prompt: '/clear' }, /fresh conversation/);
-    d.config.agents.fake!.mode = 'acceptEdits';
-    await refused({}, /neither plan nor trusted/);
     assert.equal(d.service.threads.all.length, 1);
     await d.agent('two', { user: 'owner', options: { dir: '/', mode: 'plan', mcps: 'discord-reader — Read' } });
     const two = d.service.threads.all[1]!;

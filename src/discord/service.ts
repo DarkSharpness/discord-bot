@@ -1,17 +1,15 @@
-// The relay for threads whose agents use the backends/ layer. It gets Discord's
-// events from its caller and owns everything else about these agents.
+// Everything about the agents of the relay. It gets Discord's events from its caller.
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import type { Client, Interaction, Message, MessageReaction, PartialMessage, PartialMessageReaction } from 'discord.js';
 import type { Config } from '../config.ts';
 import type { Agent } from '../core/agent.ts';
-import type { Backend, LaunchSpec, McpServer, Profile, RunRef } from '../core/backend.ts';
+import type { Backend, LaunchSpec, McpServer, RunRef } from '../core/backend.ts';
 import { UserError } from '../core/errors.ts';
 import { Fleet } from '../core/fleet.ts';
 import type { Input } from '../core/input.ts';
 import type { AgentRecord, Display } from '../core/record.ts';
-import type { RoomRecord } from '../store.ts';
 import { lockHolder } from '../host/lock.ts';
 import type { Tmux } from '../host/tmux.ts';
 import { ToolCalls } from '../tools/calls.ts';
@@ -24,13 +22,11 @@ import { autocomplete } from './commands/autocomplete.ts';
 import type { Context } from './commands/context.ts';
 import { forkHere } from './commands/create.ts';
 import { COMMANDS, component } from './commands/index.ts';
-import { listAgents } from './commands/look.ts';
-import { convert, isToStart, revert, saveOld, unmarkToStart, wasMoved } from './move.ts';
 import { Folders } from './folders.ts';
 import { forAgent, stripBotMention } from './routing.ts';
 import type { ServerSettings } from './settings.ts';
 import type { AgentThread } from './thread.ts';
-import { Threads, type Neighbours } from './threads.ts';
+import { Threads } from './threads.ts';
 import { DiscordToolHost } from './tool-host.ts';
 import { discreet, PRIVATE } from './ui.ts';
 
@@ -47,7 +43,6 @@ export interface ServiceOptions {
   settings: ServerSettings;
   backends: ReadonlyMap<string, Backend>;
   tmux: Tmux;
-  neighbours: Neighbours;
   log(message: string): void;
 }
 
@@ -57,7 +52,6 @@ export class Service {
   private readonly host: DiscordToolHost;
   private readonly calls: ToolCalls;
   private supervisor: Supervisor | undefined;
-  private stopped = false;
   private directoryTimer: NodeJS.Timeout | undefined;
   private reminderTimer: NodeJS.Timeout | undefined;
   private silenceTimer: NodeJS.Timeout | undefined;
@@ -66,9 +60,8 @@ export class Service {
 
   constructor(options: ServiceOptions) {
     this.o = options;
-    const { client, config, settings, backends, tmux, neighbours, log } = options;
+    const { client, config, settings, backends, tmux, log } = options;
     const fleet = new Fleet({
-      // Not `agents`, where the old code keeps its files under the same ids.
       dir: join(config.dataDir, 'fleet'),
       backends, lockHolder, log,
       launchContext: (record, run) => this.launchContext(record, run),
@@ -77,68 +70,14 @@ export class Service {
     });
     const access = new Access(client, config);
     const folders = new Folders(config, (user) => access.isOwner(user));
-    const threads = new Threads({ client, config, fleet, access, folders, neighbours, log });
+    const threads = new Threads({ client, config, fleet, access, folders, log });
     this.c = { client, config, fleet, threads, access, folders, settings, tmux };
-    this.host = new DiscordToolHost({ client, config, fleet, threads, access, folders, settings, neighbours });
+    this.host = new DiscordToolHost({ client, config, fleet, threads, access, folders, settings });
     this.calls = new ToolCalls(this.host, log);
   }
 
   get threads(): Threads {
     return this.c.threads;
-  }
-
-  /** One line per agent of a server that this person may see. */
-  list(guild: string | null, user: string): Promise<string[]> {
-    return listAgents(this.c, guild, user);
-  }
-
-  /** Take over an agent of the old code. Its process must be gone. Repeating it does no harm. */
-  async moveHere(old: RoomRecord, profile?: Profile): Promise<void> {
-    const { agent, thread } = convert(old, profile);
-    await saveOld(this.c.fleet.dirOf(agent.id), old);
-    await this.startMoved(await this.c.threads.adopt(agent, thread));
-  }
-
-  private async startMoved(thread: AgentThread): Promise<void> {
-    const { agent } = thread;
-    await agent.start().catch((error: Error) => thread.notice(`⚠️ **${agent.record.name}** did not start: ${discreet(error.message)}\nUse /restart to try again.`));
-  }
-
-  /** Start the agents that were moved while the relay was not running, one after the other. */
-  private async startMarked(): Promise<void> {
-    for (const thread of this.c.threads.all) {
-      const { record } = thread.agent;
-      const dir = this.c.fleet.dirOf(record.id);
-      if (this.stopped || !isToStart(dir)) continue;
-      try {
-        if (!record.run) await this.startMoved(thread);
-        await unmarkToStart(dir);
-      } catch (error) {
-        this.o.log(`${record.name} could not be started: ${(error as Error).message}`);
-      }
-    }
-  }
-
-  get count(): number {
-    return this.c.threads.all.length;
-  }
-
-  /** Whether an agent of the old code lives here now, and may have to go back. */
-  get hasMoved(): boolean {
-    return this.c.fleet.all.some((agent) => wasMoved(this.c.fleet.dirOf(agent.record.id)));
-  }
-
-  /** Give an agent back to the old code, which gets the returned record. `store` keeps it before it is forgotten here. */
-  async moveBack(channel: string, store: (old: RoomRecord) => Promise<void>): Promise<void> {
-    const thread = this.c.threads.in(channel);
-    if (!thread) throw new UserError('There is no moved agent in this thread.');
-    const { agent } = thread;
-    if (agent.record.run?.turn || this.c.fleet.subagentsOf(agent.record.id).some((s) => s.record.run)) throw new UserError(`${agent.record.name} is not idle. Wait until its turn is over.`);
-    const dir = this.c.fleet.dirOf(agent.record.id);
-    await revert(thread, dir); // fails before anything is stopped
-    await agent.stop();
-    await store(await revert(thread, dir));
-    await this.c.threads.release(thread);
   }
 
   /** Read what is stored. Until `start`, nothing is done with it. */
@@ -157,7 +96,6 @@ export class Service {
     this.directoryTimer = setInterval(() => this.writeDirectories(), DIRECTORY_MS).unref();
     this.reminderTimer = setInterval(() => void this.remind(Date.now()), REMINDER_MS).unref();
     for (const thread of this.c.threads.all) void thread.tidy();
-    void this.startMarked();
     this.silenceTimer = setInterval(() => this.lookAtSilence(Date.now()), SILENCE_MS).unref();
   }
 
@@ -174,7 +112,6 @@ export class Service {
 
   /** Leave all agents to themselves; their processes go on. */
   stop(): void {
-    this.stopped = true;
     clearInterval(this.directoryTimer);
     clearInterval(this.reminderTimer);
     clearInterval(this.silenceTimer);
@@ -241,14 +178,20 @@ export class Service {
 
   // ---- events from Discord -----------------------------------------------------------
 
+  /** Whether a message mentions the bot, and what else it says. */
+  mentions(m: Message<true>): { mentioned: boolean; text: string } {
+    const me = this.o.client.user!.id;
+    const role = m.guild.members.me?.roles.botRole?.id;
+    const { mentioned, text } = stripBotMention(m.content, me, role ? [role] : []);
+    return { mentioned: mentioned || m.mentions.users.has(me), text };
+  }
+
   /** A message in the thread of one of these agents. */
   async onMessage(m: Message<true>): Promise<void> {
     const thread = this.c.threads.in(m.channelId);
     if (!thread || m.author.bot || m.webhookId || !this.c.access.isAllowed(m.author.id, m.guildId)) return;
-    const me = this.o.client.user!.id;
-    const role = m.guild.members.me?.roles.botRole?.id;
-    const { mentioned, text } = stripBotMention(m.content, me, role ? [role] : []);
-    const addressed = mentioned || m.mentions.users.has(me) || (!!m.reference?.messageId && thread.record.posted.includes(m.reference.messageId));
+    const { mentioned, text } = this.mentions(m);
+    const addressed = mentioned || (!!m.reference?.messageId && thread.record.posted.includes(m.reference.messageId));
     if (!forAgent({ addressed, listening: !!thread.record.listen, requireMention: this.o.config.requireMention, text })) return;
     const answer = (content: string) => m.reply({ content, allowedMentions: { repliedUser: false } });
     const denial = this.c.access.denial(thread, m.author.id, text);
@@ -261,7 +204,7 @@ export class Service {
     });
   }
 
-  /** Kept where the old code keeps its attachments: conversations mention the paths, so they outlive a move and /close. */
+  /** Not kept with the agent: conversations mention the paths, so the files outlive /close. */
   private async download(m: Message, { id }: AgentThread): Promise<{ files: string[]; missing: string[] }> {
     const dir = join(this.o.config.dataDir, 'inbox', id);
     const [files, missing]: [string[], string[]] = [[], []];

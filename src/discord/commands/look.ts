@@ -8,7 +8,7 @@ import { UserError } from '../../core/errors.ts';
 import { isWaiting } from '../../core/input.ts';
 import type { Status } from '../../core/record.ts';
 import { formatTokens, renderContext } from '../../format/context.ts';
-import { screenExcerpt } from '../../screen.ts';
+import { screenExcerpt } from '../../format/screen.ts';
 import { expandHome } from '../folders.ts';
 import { viewPath } from '../files.ts';
 import { helpCard, type HelpTopic } from '../help.ts';
@@ -133,9 +133,10 @@ export const keys: Command = async (c, i) => {
 
 // ---- context, files, help, preferences ----------------------------------------------
 
-export function contextCard(name: string, { model = '', used, total, categories, limits }: ContextReport): string {
-  if (total) return renderContext({ model, used, total, categories, limits }, name);
-  return [`🧠 **${name}** · context${model && ` · ${model}`}`, `**${formatTokens(used)}** tokens used`, ...(limits.length ? [`-# Usage limits: ${limits.join(' · ')}`] : [])].join('\n');
+export function contextCard(name: string, report: ContextReport): string {
+  const { model, used, total, limits } = report;
+  if (total) return renderContext({ ...report, total }, name);
+  return [`🧠 **${name}** · context${model ? ` · ${model}` : ''}`, `**${formatTokens(used)}** tokens used`, ...(limits.length ? [`-# Usage limits: ${limits.join(' · ')}`] : [])].join('\n');
 }
 
 export const context: Command = async (c, i) => {
@@ -172,13 +173,13 @@ export async function helpFor(c: Context, i: { channelId: string | null; user: {
   const status = thread
     ? `-# 这个子区：${label(thread.agent)} · ${await c.folders.shown(thread.agent.record.cwd, i.user.id)}`
     : `-# 这里还没有 agent。在频道里执行 \`/new dir:${root}/…\` 新建一个。`;
-  return helpCard(topic, { status, root, isOwner: c.access.isOwner(i.user.id), channelId: i.channelId ?? '0', rewrite: true });
+  return helpCard(topic, { status, root, isOwner: c.access.isOwner(i.user.id) });
 }
 
 export const help: Command = async (c, i) => i.reply({ ...(await helpFor(c, i, 'start')), ...PRIVATE });
 
 export const prefs: Command = async ({ settings }, i) => {
-  const mine = ((settings.data.userPrefs ??= {})[i.user.id] ??= {});
+  const mine = (settings.data.userPrefs[i.user.id] ??= {});
   const listen = i.options.getBoolean('listen');
   if (listen !== null) {
     mine.listen = listen;

@@ -9,7 +9,7 @@ import type { Profile, Start } from '../core/backend.ts';
 import { Document } from '../core/document.ts';
 import { UserError } from '../core/errors.ts';
 import type { Fleet } from '../core/fleet.ts';
-import { newRecord, type AgentRecord } from '../core/record.ts';
+import { newRecord } from '../core/record.ts';
 import type { Access } from './access.ts';
 import { identityOf } from './avatars.ts';
 import { DiscordChat } from './chat.ts';
@@ -18,12 +18,6 @@ import type { Folders } from './folders.ts';
 import { Poster } from './poster.ts';
 import { NAME, uniqueName } from './routing.ts';
 import { AgentThread, newThreadRecord, type Avatar, type ThreadRecord } from './thread.ts';
-
-/** The agents of the old relay code, as long as both exist. */
-export interface Neighbours {
-  names(guild: string): string[];
-  running(guild: string): number;
-}
 
 export interface NewThread {
   /** Names the request: repeated, it returns the same agent. */
@@ -56,7 +50,6 @@ export class Threads {
   private readonly fleet: Fleet;
   private readonly access: Access;
   private readonly folders: Folders;
-  private readonly neighbours: Neighbours;
   private readonly log: (message: string) => void;
   private readonly poster: Poster;
   private readonly links = new Links();
@@ -65,13 +58,12 @@ export class Threads {
   private readonly reserved = new Set<string>();
   private readonly opening = new Set<string>();
 
-  constructor(o: { client: Client; config: Config; fleet: Fleet; access: Access; folders: Folders; neighbours: Neighbours; log(message: string): void }) {
+  constructor(o: { client: Client; config: Config; fleet: Fleet; access: Access; folders: Folders; log(message: string): void }) {
     this.client = o.client;
     this.config = o.config;
     this.fleet = o.fleet;
     this.access = o.access;
     this.folders = o.folders;
-    this.neighbours = o.neighbours;
     this.log = o.log;
     this.poster = new Poster(o.client, o.config.agentIdentities);
   }
@@ -125,7 +117,7 @@ export class Threads {
 
   /** `wanted` if it is free, or a free name made from `base`. */
   freeName(guild: string, wanted: string | undefined, base: string, except?: AgentThread): string {
-    const taken = [...this.names(guild), ...this.neighbours.names(guild)].filter((name) => name !== except?.agent.record.name);
+    const taken = this.names(guild).filter((name) => name !== except?.agent.record.name);
     if (!wanted) return uniqueName(base.slice(0, 28), taken);
     if (!NAME.test(wanted)) throw new UserError('A name may use letters, digits, - and _ (at most 32).');
     if (taken.some((name) => name.toLowerCase() === wanted.toLowerCase())) throw new UserError(`An agent named ${wanted} already exists in this server.`);
@@ -168,22 +160,6 @@ export class Threads {
     await thread.notice([`🚀 **${name}** (${facts}) in ${await this.folders.shown(cwd)}`, ...(o.about ? [`-# ${o.about}`] : []), `${talk} New here? \`/help\``].join('\n'))
       .catch((error: Error) => this.log(`${name}: not announced: ${error.message}`));
     return thread;
-  }
-
-  /** Take over an agent whose records were made elsewhere (move.ts). It is not started. */
-  async adopt(agent: AgentRecord, thread: ThreadRecord): Promise<AgentThread> {
-    this.fleet.backend(agent.backend);
-    const document = new Document(join(this.fleet.dirOf(agent.id), FILE), thread);
-    await document.save();
-    return this.add(await this.fleet.create(agent), document);
-  }
-
-  /** Forget a stopped agent, but leave its Discord thread alone. */
-  async release(thread: AgentThread): Promise<void> {
-    const { id } = thread.agent.record;
-    await thread.close();
-    await this.fleet.remove(id);
-    this.byAgent.delete(id);
   }
 
   private async newThread({ channel, privately, user }: NewThread, name: string): Promise<ThreadChannel> {
@@ -249,8 +225,11 @@ export class Threads {
 
   /** Stop the agent, forget it, and archive its thread. */
   async close(thread: AgentThread): Promise<void> {
+    const { id } = thread.agent.record;
     await this.fleet.stop(thread.agent);
-    await this.release(thread);
+    await thread.close();
+    await this.fleet.remove(id);
+    this.byAgent.delete(id);
     const channel = await this.client.channels.fetch(thread.id).catch(() => null);
     if (channel?.isThread()) await channel.setArchived(true).catch(() => {});
   }

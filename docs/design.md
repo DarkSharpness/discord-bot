@@ -1,13 +1,12 @@
-# Relay rewrite: design
+# Design
 
-Status: approved 2026-12-24, being implemented on branch `relay-v2`. This document follows the code: where
-building it showed something to be different, the text says what is true now.
+This document follows the code: where building it showed something to be different, the text says what is true now.
 
 Interfaces are written in Rust-like notation because `enum` and `trait` say what is meant most
 directly. The code stays TypeScript.
 
 Evidence marks: **[T]** tested in a throwaway session (mostly one run each), **[D]** documented by
-the vendor, **[?]** not verified yet; every [?] is listed in section 12. Versions tested: Claude Code
+the vendor. Versions tested: Claude Code
 2.1.358, Codex 0.180.0, Agy 1.6.4.
 
 ## 1. Goals
@@ -105,7 +104,7 @@ struct Caps {
 A `RunRef` names one process: its directory (journals, settings, sockets), the agent's lock and the tmux
 session. It is stored before the process is started, so a relay that dies in between finds the process again.
 
-Model and mode change through `/restart`, as today, so there is no live setter. The relay's record
+Model and mode change through `/restart`, so there is no live setter. The relay's record
 is what a session starts with; a model picked at the terminal lasts until the next restart.
 
 ### Events
@@ -173,9 +172,6 @@ Queued ──> Sending ──> Read ──> Done
   └──> Failed                  e.g. the sender is no longer allowed
 ```
 
-This one field replaces today's `inbox`, `inFlight`, `initialTask`, `inputBlocked` and
-`awaitingManualRecovery`.
-
 ### 5.2 Rules
 
 1. **Store, then send.** `Sending` is on disk before the backend is called.
@@ -196,7 +192,7 @@ This one field replaces today's `inbox`, `inFlight`, `initialTask`, `inputBlocke
    recalled meanwhile, nothing happens.
 9. Permission to post is checked when a message arrives and again just before it is sent.
 
-What the thread shows: ⏳ with ↩️ as long as it can be recalled, and ⏩ during a turn, 📬 handed over, 👀 read, ✅ done, ⏹️ interrupted, ↩️ recalled, ❌ failed,
+What the thread shows: ⏳ with ↩️ as long as it can be recalled, and ⏩ during a turn, 📬 handed over, 👀 read, ✅ done, ⏹️ interrupted, 🗑️ recalled, ❌ failed,
 ❓ unknown.
 
 ### 5.3 Receipts
@@ -368,7 +364,7 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
 - **Questions.** Outside Plan mode Codex asks with an ordinary message and does not wait; the answer is an
   ordinary message, too. [T] The feature that would change this is marked as under development and did not
   change it in a test. Blocking questions, which Plan mode has, get buttons.
-- `plan` is the read-only sandbox, as today, and `trusted` runs without a sandbox. Neither asks for approval,
+- `plan` is the read-only sandbox, and `trusted` runs without a sandbox. Neither asks for approval,
   and there is no plan to approve: the person replies in words. Approvals can still arise if a person changes
   the mode in the TUI, and are then answered on either side.
 - **Slash commands:** `/compact` works from Discord; every other one only in the TUI, because the app-server has
@@ -406,9 +402,9 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
   as well. [T]
 - **Hooks** also fire under ACP. [T] They report the start and end of subagents, which ACP does not, they
   guard Agy's native `send_message`, and they hand over messages during a turn. Agy reads hooks only from the workspace or from a file that all its sessions
-  share, so the relay adds an entry of its own to `~/.gemini/config/hooks.json`, as the old relay does. It ends
+  share, so the relay adds an entry of its own to `~/.gemini/config/hooks.json`. It ends
   at once in sessions that the relay did not start. What a subagent does in between is not shown.
-- `/context` shows the tokens in use and the size of the window. The automatic compaction limit is no longer
+- `/context` shows the tokens in use and the size of the window. The automatic compaction limit is not
   shown: only the TUI's screen has it.
 
 ## 9. MCP tools
@@ -434,9 +430,8 @@ happened. If the relay does not answer in time, the tool says that the outcome i
   starts nothing if a message from that agent is still unread.
 - An agent may stop or watch only what it spawned. Its permission profile (`plan` or `trusted`) is the
   upper limit for what it starts. `spawn_agent` stays tied to an explicit request by a person.
-- **Rate limit.** Today, agent messages above the limit wait in the recipient's inbox. With one FIFO
-  that would also hold up people behind them. Instead, `send_message` is refused at the limit and says
-  when to retry. Subagent answers and watch notices are exempt; they are bounded already.
+- **Rate limit.** At the limit, `send_message` is refused and says when to retry. If the messages waited in the
+  recipient's queue instead, they would hold up people behind them. Subagent answers and watch notices are exempt; they are bounded already.
 - A subagent is an agent with an owner and without a thread. It has a process only while it has something to
   do; the next message resumes it. Its messages are never steered into a running turn, so that each gets an
   answer of its own: the last words of its turn, once nothing it started is still running.
@@ -444,8 +439,6 @@ happened. If the relay does not answer in time, the tool says that the outcome i
   that would be `Unknown` becomes `Failed` there, and the owner is told.
 - A subagent has no relay tools, the profile of its owner and a time limit per run. `spawn_subagent` therefore
   needs no permission prompt of its own.
-- Old and new agents do not see each other in `list_agents` while both kinds exist, because the old code gets
-  no adapter (section 11).
 
 ## 10. Failures
 
@@ -464,38 +457,13 @@ happened. If the relay does not answer in time, the tool says that the outcome i
 State is one JSON file per agent, replaced atomically, with one writer. A database can come later if
 this proves too slow.
 
-## 11. Tests and migration
+## 11. Files
 
-**Tests**
+`discord/relay.ts` is the connection to Discord: it registers the commands, watches `config.json` and passes events
+on. `discord/service.ts` owns everything about the agents.
 
-- One contract suite runs against every backend: idle, busy, interrupt, question, kill at each state
-  change, relay restart, resume, second writer refused.
-- A `fake` backend with scripted delays and crashes tests `core/` without any CLI.
-- A small set runs against the real CLIs with their cheapest models. We run it by hand before
-  accepting a new CLI version.
-
-**Steps**, each committed with its tests:
-
-1. `core/`, `host/` and the fake backend.
-2. Claude, including the open points below.
-3. Codex.
-4. Agy, with the borrowed terminal.
-5. MCP tools and subagents.
-6. Discord, behind a setting that applies to new threads only.
-7. Once all three work, move the remaining agents and delete the old code.
-
-The old code is frozen meanwhile. It gets no fixes and no adapter to the new interface.
-
-**Side by side (step 6).** `discord/service.ts` is the whole new relay: it gets Discord's events and owns
-everything else about its agents. During the trial the old `bot.ts` keeps the Discord client, the command
-registration and the watching of `config.json`, and passes on
-
-- every event in a thread that belongs to the new code, always;
-- `/new` outside an old thread, if the setting `rewrite` is on. It is off by default and needs no restart.
-
-Turning the setting off again leaves the threads opened meanwhile where they are. `/peers` and `/file` used outside
-a thread are still answered by the old code. Both kinds share `state.json` for personal defaults and `/peers`,
-and names are unique across both. The new code keeps one directory per agent, `fleet/<id>/`:
+`state.json` holds what is not about an agent: allowed peers and personal defaults. Each agent has a directory,
+`fleet/<id>/`:
 
 | File | Written by |
 |---|---|
@@ -504,65 +472,15 @@ and names are unique across both. The new code keeps one directory per agent, `f
 | `directory.json` | `discord/`: whom native messages may reach |
 | `lock`, `runs/<id>/` | `host/` and the backend |
 | `steps/`, `messages/` | `discord/`: what the buttons under folded tool calls, folded messages and pictures open |
-| `old.json` | the record before a move |
 
-Received attachments go to `inbox/<thread id>/`, where the old code keeps them too. Conversations mention their
-paths, so they stay when an agent moves or its thread is closed.
+The files of an earlier run are deleted when the next one starts, the whole directory when the agent is closed.
+Received attachments go to `inbox/<thread id>/`. Conversations mention their paths, so they stay.
 
-**Step 7 deletes** `src/agents/`, `src/mcp/`, `src/agent-session.ts`, `src/subagents.ts`, `src/instructions.ts`,
-`src/jsonl.ts`, `src/tmux.ts`, `src/hooks/{hook,inject}.ts`, `src/discord/{room,panels,move}.ts`, most of
-`src/discord/bot.ts` (what remains: client, commands, configuration), the old pages in `help.ts`, the room part of
-`store.ts`, and the native modes in `profiles.ts`. `src/hooks/{guard,agy-guard}.ts` must stay until no process
-started by the old code is left, because those name the files by their path.
+## 12. Tests
 
-**Moving an existing agent.** Conversations belong to the CLIs, so an agent moves by being stopped
-and resumed under the new backend with the same native session ID. Its thread, name, avatar,
-directory, model, permission profile, optional MCP servers and waiting messages are carried over.
-
-- Agents move one at a time, when idle and after a person says so. The old process must be gone
-  first, because two writers lose messages.
-- Commands still running in the background and scheduled wake-ups may end with the old process. The
-  relay lists what it knows of before it moves an agent.
-- Old private subagents (`spawn_subagent`) are not moved. While one is running, its agent cannot move either,
-  because the answer would find nobody.
-- A message the old code may have typed already arrives as `Unknown`, so a person decides.
-- The old record is kept, so an agent can go back the same way until the old code is deleted.
-- An agent whose mode is neither `plan` nor `trusted` moves only after one of them was chosen.
-- The owner does it with `/move` in the agent's thread, which first says what would happen. The command exists
-  while `rewrite` is on or a moved agent is left; with the setting off, agents can only go back.
-
-**Kept after a review:** Markdown and image rendering, file upload, posting, configuration,
-permission profiles, and the guards on native cross-agent messages.
-
-**User-visible changes**
-
-- `/keys` and `/screen` are no longer needed in normal use and do not work for Agy.
-- `/interrupt` behaves the same everywhere.
-- Status reactions come from receipts. ❓ means unknown, not "took too long".
-- An agent over the message limit is refused instead of queued.
-- Questions, permission prompts and plans have their own buttons instead of a picture of the terminal.
-- `/subagents` lists the last ten, without pages.
-- `list_readable_sessions` gives the native session id but no longer the path of the transcript.
-- `/kill` and `/restart` also stop the agent's private subagents.
-
-## 12. To verify before building on it
-
-| # | Question | If the answer is no |
-|---|---|---|
-| 1 | ~~Claude: does the history show plugin prompts well enough for the lookup?~~ Yes: each has its origin and time. [T] | |
-| 2 | ~~Claude: can a permission hook in the settings file answer from Discord?~~ Yes. [T] | |
-| 3 | ~~Claude: do slash commands such as `/compact` work through the mod?~~ Yes, with the limits in 8.1. [T] | |
-| 4 | ~~Claude: does the mod load with other plugins and in untrusted directories?~~ Yes; one run each. [T] | |
-| 5 | ~~Codex: is a half-typed draft left alone when a Discord message arrives?~~ Yes. [T] | |
-| 6 | ~~Codex: what do questions need outside Plan mode?~~ They do not block there (8.2). [T] | |
-| 7 | ~~Agy: do hooks show that background work has ended?~~ Not needed: the turn stays open for it (8.3). [T] | |
-| 8 | ~~Can plan approval be answered from Discord like a question?~~ Claude: yes. Codex has none, Agy asks for a reply in words. [T] | |
-| 9 | ~~Claude: does the mod report that the CLI waits at a menu of its own?~~ Yes, `session.state` says what it waits for. [T] | |
-| 10 | ~~All: does a session created by the old relay resume under the new backend with its full history?~~ A session made by the plain CLI does, for all three. [T] Sessions of the old relay are such sessions; the first real one should still be tried on a copy | that agent stays on the old code, or starts anew with a summary |
-| 11 | ~~All: is the lock released and not inherited by commands the agent started?~~ Yes, with the keeper of section 7. [T] | |
-
-## 13. Decisions for review
-
-1. **Rate limit:** refuse the sender instead of queueing (section 9).
-2. **Display after a crash:** a repeated post rather than a missing one (section 10).
-3. **Unknown input:** stop the queue and ask, rather than sending again (section 5.2).
+- One contract suite runs against every backend: idle, busy, interrupt, question, kill at each state
+  change, relay restart, resume, second writer refused. For Claude, Codex and Agy it runs against stand-ins of the
+  binaries, and by hand against the real CLIs.
+- A `fake` backend with scripted delays and crashes tests `core/`, `tools/` and `discord/` without any CLI.
+- The files `*.real.ts` use the real CLIs with their cheapest models. We run them by hand before accepting a new
+  CLI version (`TESTED` in each backend).

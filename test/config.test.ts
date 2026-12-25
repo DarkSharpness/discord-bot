@@ -33,3 +33,7 @@ test('an installation overrides the defaults key by key', async (t) => {
   assert.deepEqual(config.mcps, {});
   assert.deepEqual(config.owners, ['1']);
 });
+
+test('a mode that is no permission profile is refused, not replaced', async (t) => {
+  await assert.rejects(load(t, { allowedUsers: [1], agents: { claude: { mode: 'auto' } } }), /mode of "claude" is "auto"/);
+});

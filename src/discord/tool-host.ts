@@ -11,7 +11,7 @@ import type { Folders } from './folders.ts';
 import type { Model } from '../core/backend.ts';
 import type { ServerSettings } from './settings.ts';
 import type { AgentThread } from './thread.ts';
-import type { Neighbours, Threads } from './threads.ts';
+import type { Threads } from './threads.ts';
 
 export interface ToolHostOptions {
   client: Client;
@@ -21,7 +21,6 @@ export interface ToolHostOptions {
   access: Access;
   folders: Folders;
   settings: ServerSettings;
-  neighbours: Neighbours;
 }
 
 export class DiscordToolHost implements ToolHost {
@@ -49,7 +48,7 @@ export class DiscordToolHost implements ToolHost {
     const { threads, access, settings } = this.o;
     const mine = this.threadOf(from);
     if (!access.scope(mine.id).parentId) return [];
-    const elsewhere = new Set((settings.data.serverPeers?.[mine.record.guild] ?? []).map((p) => p.agentId));
+    const elsewhere = new Set((settings.data.serverPeers[mine.record.guild] ?? []).map((p) => p.agentId));
     return threads.all.filter((t) => t !== mine).flatMap((t) => {
       const { agent, record: { guild } } = t;
       if (access.sees(mine, t)) return [{ agent, name: agent.record.name }];
@@ -102,12 +101,12 @@ export class DiscordToolHost implements ToolHost {
   }
 
   async createPeer(by: Agent, { id, name, backend, dir, model }: NewAgent): Promise<Agent> {
-    const { threads, access, config, neighbours, client } = this.o;
+    const { threads, access, config, client, settings } = this.o;
     const known = this.fleet.get(id);
     if (known) return known;
     const mine = this.threadOf(by);
     const { guild } = mine.record;
-    const running = threads.inGuild(guild).filter((t) => t.agent.record.run).length + neighbours.running(guild);
+    const running = threads.inGuild(guild).filter((t) => t.agent.record.run).length;
     if (running >= config.maxAgentsPerServer) throw new UserError(`This server already runs ${running} agents (limit ${config.maxAgentsPerServer}). Ask the user to stop one first.`);
     const { user, present } = this.personBehind(by);
     if (!access.isAllowed(user, guild) || !access.scope(mine.id).parentId || !(await access.canView(mine, user))) throw new UserError('The person you work for may not start agents here.');
@@ -121,14 +120,12 @@ export class DiscordToolHost implements ToolHost {
       profile: by.record.profile,
       parent: by.record.id,
       manager: user,
-      listen: settingsOf(this.o.settings, user).listen,
+      listen: settings.data.userPrefs[user]?.listen,
       about: `Started by **${by.record.name}** (<#${mine.id}>)${present ? ` at the request of <@${user}>` : ''}.`,
     });
     return peer.agent;
   }
 }
-
-const settingsOf = (settings: ServerSettings, user: string) => settings.data.userPrefs?.[user] ?? {};
 
 /**
  * The model as the CLI expects it. Discord may submit the label of a suggestion

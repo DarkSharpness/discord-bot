@@ -1,19 +1,11 @@
-import { profiles } from '../profiles.ts';
 import { ApplicationCommandType, ContextMenuCommandBuilder, SlashCommandBuilder } from 'discord.js';
+import { PROFILES } from '../core/backend.ts';
 
 /** Message context-menu commands (right click / long press → Apps). */
 export const FORK_HERE = '🔀 Fork from here';
 
-/** Only while old and new relay code exist side by side, see move.ts. */
-const MOVE = new SlashCommandBuilder()
-  .setName('move')
-  .setDescription('Owner only: move this agent to the rewritten relay, or back')
-  .addBooleanOption((o) => o.setName('confirm').setDescription('Do it (without this, only say what would happen)'))
-  .addStringOption((o) => o.setName('mode').setDescription('Permission profile, if the agent has none').addChoices(...profiles.map(value => ({ name: value, value }))));
-
-export function commandDefinitions(kinds: string[], { move = false } = {}) {
+export function commandDefinitions(kinds: string[]) {
   return [
-    ...(move ? [MOVE] : []),
     new SlashCommandBuilder()
       .setName('new')
       .setDescription('Start an agent in a new thread')
@@ -24,22 +16,22 @@ export function commandDefinitions(kinds: string[], { move = false } = {}) {
       .addStringOption((o) => o.setName('name').setDescription('Agent name, unique in this server (default: the CLI name)'))
       .addStringOption((o) => o.setName('prompt').setDescription('First message to send'))
       .addStringOption((o) => o.setName('model').setDescription('Model (alias or full name)').setAutocomplete(true))
-      .addStringOption((o) => o.setName('mode').setDescription('Permission profile').addChoices(...profiles.map(value => ({ name: value, value }))))
+      .addStringOption((o) => o.setName('mode').setDescription('Permission profile').addChoices(...PROFILES.map(value => ({ name: value, value }))))
       .addStringOption((o) =>
         o.setName('mcps').setDescription('Optional MCPs to enable (comma-separated, e.g. discord-reader)').setAutocomplete(true),
       ),
     new SlashCommandBuilder().setName('status').setDescription("This thread's agent, or every agent in the server"),
     new SlashCommandBuilder().setName('subagents').setDescription("View running and recent subagents for this thread's agent (only you see it)"),
-    new SlashCommandBuilder().setName('screen').setDescription("Show the agent's terminal with control buttons"),
+    new SlashCommandBuilder().setName('screen').setDescription("Show the agent's terminal with control buttons (not needed in normal use)"),
     new SlashCommandBuilder()
       .setName('keys')
       .setDescription('Send tmux keys, e.g. "Escape", "C-c", "Down Enter"')
       .addStringOption((o) => o.setName('keys').setDescription('Space-separated tmux key names').setRequired(true)),
-    new SlashCommandBuilder().setName('interrupt').setDescription('Press Escape (stops the current turn)'),
+    new SlashCommandBuilder().setName('interrupt').setDescription('End the current turn'),
     new SlashCommandBuilder()
       .setName('restart')
       .setDescription('Resume a stopped agent, or restart it with a new mode/model')
-      .addStringOption((o) => o.setName('mode').setDescription('New permission profile').addChoices(...profiles.map(value => ({ name: value, value }))))
+      .addStringOption((o) => o.setName('mode').setDescription('New permission profile').addChoices(...PROFILES.map(value => ({ name: value, value }))))
       .addStringOption((o) => o.setName('model').setDescription('New model (alias or full name)').setAutocomplete(true)),
     new SlashCommandBuilder().setName('kill').setDescription("Stop the agent's process (the conversation is kept)"),
     new SlashCommandBuilder()

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { blockedCommand, stripBotMention, uniqueName } from '../src/discord/routing.ts';
-import { findMenu, findMenuCursor } from '../src/screen.ts';
+import { accessLevel, canAgentSeeInGuild, blockedCommand, forAgent, promptDenial, stripBotMention, uniqueName } from '../src/discord/routing.ts';
 
 test('strips bot user and role mentions', () => {
   assert.deepEqual(stripBotMention('<@123> hi <@&9>', '123', ['9']), { mentioned: true, text: 'hi' });
@@ -22,47 +21,7 @@ test('unique names within a server', () => {
   assert.equal(uniqueName('my reviewer!', []), 'my-reviewer');
 });
 
-test('finds a numbered menu with a cursor', () => {
-  const screen = [
-    'some earlier text',
-    '1. not a menu, just a list',
-    ' Do you want to proceed?',
-    ' ❯ 1. Yes',
-    '   2. Yes, and always allow access to /tmp from this project',
-    '   3. No',
-    ' esc to cancel',
-  ].join('\n');
-  assert.deepEqual(findMenu(screen), [
-    { key: '1', label: 'Yes' },
-    { key: '2', label: 'Yes, and always allow access to /tmp from this project' },
-    { key: '3', label: 'No' },
-  ]);
-  assert.equal(findMenuCursor(screen), '1');
-});
-
-test('a numbered list without a cursor is not a menu', () => {
-  assert.equal(findMenu('Plan:\n1. read code\n2. write tests\n3. ship'), null);
-});
-
-test('agent messages are limited per sliding window', async () => {
-  const { agentWindow } = await import('../src/discord/routing.ts');
-  const min = 60_000;
-  const window = 30 * min;
-  // 5 recent deliveries: room for one more.
-  assert.equal(agentWindow([1, 2, 3, 4, 5].map((m) => m * min), 10 * min, 6, window).nextAt, null);
-  // 6 within 30 min: the next may go when the oldest of them leaves the window.
-  const six = [1, 2, 3, 4, 5, 6].map((m) => m * min);
-  assert.equal(agentWindow(six, 10 * min, 6, window).nextAt, 31 * min);
-  // Old deliveries drop out.
-  const later = agentWindow(six, 31 * min + 1, 6, window);
-  assert.equal(later.nextAt, null);
-  assert.deepEqual(later.recent, six.slice(1));
-  // Window 0: the old behaviour, held until a human speaks.
-  assert.equal(agentWindow(six, 10 ** 12, 6, 0).nextAt, Infinity);
-});
-
-test('which chat messages go to the agent', async () => {
-  const { forAgent } = await import('../src/discord/routing.ts');
+test('which chat messages go to the agent', () => {
   const go = (text: string, o: { addressed?: boolean; listening?: boolean; requireMention?: boolean } = {}) =>
     forAgent({ addressed: false, listening: false, requireMention: true, ...o, text });
   // Default: only addressed messages.
@@ -81,8 +40,7 @@ test('which chat messages go to the agent', async () => {
   assert.equal(go('/kill', { requireMention: false }), false);
 });
 
-test('one-way private channel isolation within a server', async () => {
-  const { canAgentSeeInGuild } = await import('../src/discord/routing.ts');
+test('one-way private channel isolation within a server', () => {
   const pub1 = { parentId: 'c-pub1', isPrivate: false };
   const pub2 = { parentId: 'c-pub2', isPrivate: false };
   const priv1 = { parentId: 'c-priv1', isPrivate: true };
@@ -95,4 +53,24 @@ test('one-way private channel isolation within a server', async () => {
   // Public and other private channels cannot see a private channel's agents.
   assert.equal(canAgentSeeInGuild(pub1, priv1), false);
   assert.equal(canAgentSeeInGuild(priv2, priv1), false);
+});
+
+test('who manages an agent is still subject to admission and gets no rights beyond it', () => {
+  const lists = { allowedUsers: ['admin', 'member', 'manager'], allowedGuilds: ['open'], owners: ['admin'] };
+  assert.equal(accessLevel(lists, 'g', 'stranger', 'stranger'), 'denied');
+  assert.equal(accessLevel(lists, 'open', 'stranger'), 'member');
+  assert.equal(accessLevel(lists, 'g', 'member', 'manager'), 'member');
+  assert.equal(accessLevel(lists, 'g', 'manager', 'manager'), 'manager');
+  assert.equal(accessLevel(lists, 'g', 'admin', 'manager'), 'owner');
+});
+
+test('native commands that end or replace a session', () => {
+  for (const command of ['/rename test', '/restart', '/exit']) {
+    assert.ok(promptDenial(command, false));
+    assert.equal(promptDenial(command, true), undefined);
+  }
+  for (const manager of [false, true]) {
+    for (const command of ['  /Rewind', '/clear title', '/reset', '/new', '/resume']) assert.match(promptDenial(command, manager)!, /Discord/);
+    for (const text of ['/compact', 'Discuss /clear']) assert.equal(promptDenial(text, manager), undefined);
+  }
 });

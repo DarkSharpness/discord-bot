@@ -43,7 +43,7 @@ export class Access {
 
   /** Why this text may not go to the agent, if so. */
   denial(thread: AgentThread, user: string, text: string): string | undefined {
-    return promptDenial(text, this.canManage(thread, user), thread.agent.record.backend);
+    return promptDenial(text, this.canManage(thread, user));
   }
 
   private channel(id: string): GuildBasedChannel | undefined {

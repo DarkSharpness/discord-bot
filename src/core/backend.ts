@@ -19,7 +19,8 @@ export interface Caps {
 }
 
 /** What an agent may do. Each backend maps it to its CLI's own modes. */
-export type Profile = 'plan' | 'trusted';
+export const PROFILES = ['plan', 'trusted'] as const;
+export type Profile = (typeof PROFILES)[number];
 
 /** An MCP server the CLI starts over stdio. */
 export interface McpServer {

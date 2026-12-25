@@ -3,7 +3,6 @@ import type { ChatInputCommandInteraction, GuildTextBasedChannel, MessageContext
 import { UserError } from '../../core/errors.ts';
 import type { Profile } from '../../core/backend.ts';
 import { renderReply } from '../../format/render.ts';
-import { profileOf } from '../../profiles.ts';
 import { promptDenial } from '../routing.ts';
 import type { AgentThread } from '../thread.ts';
 import { modelFor } from '../tool-host.ts';
@@ -18,11 +17,7 @@ async function begin(thread: AgentThread, prompt: string | undefined, user: stri
 }
 
 function profileFor({ config }: Context, backend: string, typed: string | undefined): Profile {
-  // The configuration may name one of the CLI's own modes.
-  const mode = config.agents[backend]?.mode ?? 'trusted';
-  const profile = typed ?? (mode === 'plan' || mode === 'trusted' ? mode : profileOf({ kind: backend, mode }));
-  if (profile !== 'plan' && profile !== 'trusted') throw new UserError(`The configured mode "${mode}" is neither plan nor trusted. Choose one with \`mode:\`.`);
-  return profile;
+  return (typed as Profile | undefined) ?? config.agents[backend]?.mode ?? 'trusted';
 }
 
 /** Names from "a, b". Discord may submit the label of a suggestion, "a — description". */
@@ -43,7 +38,7 @@ export const create: Command = async (c, i) => {
   const profile = profileFor(c, backend, text(i, 'mode'));
   const mcps = chosenMcps(text(i, 'mcps'), Object.keys(c.config.mcps));
   const prompt = text(i, 'prompt');
-  const denial = prompt && promptDenial(prompt, true, backend);
+  const denial = prompt && promptDenial(prompt, true);
   if (denial) throw new UserError(denial);
   const name = c.threads.freeName(i.guildId, text(i, 'name'), backend);
   await i.deferReply();
@@ -51,7 +46,7 @@ export const create: Command = async (c, i) => {
     channel: i.channel as GuildTextBasedChannel, name, backend, profile, mcps, user, manager: user,
     cwd: await c.folders.forAgent(text(i, 'dir')!, user),
     model: await modelFor(c.fleet, c.config, backend, text(i, 'model')),
-    listen: c.settings.data.userPrefs?.[user]?.listen,
+    listen: c.settings.data.userPrefs[user]?.listen,
   });
   await begin(thread, prompt, user);
   return i.editReply(thread.id === i.channelId ? `Started **${name}**.` : `Started **${name}** in <#${thread.id}>.`);
