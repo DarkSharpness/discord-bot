@@ -23,9 +23,12 @@ const SANDBOX: Record<Profile, string> = { plan: 'read-only', trusted: 'danger-f
 class CodexSession extends HostedSession {
   private readonly binary: string;
 
-  constructor(tmux: Tmux, run: RunRef, binary: string) {
+  readonly startupWarning?: string;
+
+  constructor(tmux: Tmux, run: RunRef, binary: string, warning?: string) {
     super(tmux, run);
     this.binary = binary;
+    this.startupWarning = warning;
   }
 
   protected async lookupInHistory(input: InputId): Promise<Lookup> {
@@ -62,7 +65,12 @@ export class CodexBackend implements Backend {
     await startRun(this.tmux, run, { name: 'server', cwd: dir, env: {}, command: locked(lock, [process.execPath, HOST, dir, lock]) });
     // The thread already runs in this directory: the TUI only has to show it.
     const trust = `projects.${JSON.stringify(cwd)}.trust_level="trusted"`;
-    await this.tmux.addWindow(tmux, { name: 'codex', cwd: dir, env: {}, command: [process.execPath, TUI, dir, this.binary, '--remote', `unix://${SOCKET}`, '-c', trust] });
+    try {
+      await this.tmux.addWindow(tmux, { name: 'codex', cwd: dir, env: {}, command: [process.execPath, TUI, dir, this.binary, '--remote', `unix://${SOCKET}`, '-c', trust] });
+    } catch {
+      // The host owns delivery. Losing its optional terminal must never orphan the host.
+      return new CodexSession(this.tmux, run, this.binary, 'The Codex terminal could not be opened. The relay will keep following the server.');
+    }
     return this.session(run);
   }
 

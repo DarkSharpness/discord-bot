@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { findModel, type Answer, type Backend, type ContextReport, type Event, type LaunchSpec, type Outcome, type RunRef, type Session, type TurnId } from './backend.ts';
-import { UserError } from './errors.ts';
+import { LaunchUncertain, UserError } from './errors.ts';
 import { isWaiting, nextInput, prune, stateAfterTurn, stateAfterVerdict, type Input, type InputId, type InputState, type Verdict } from './input.ts';
 import { queuedInputs, statusOf, type AgentRecord, type Display, type Run, type Status } from './record.ts';
 
@@ -91,8 +91,10 @@ export class Agent {
 
   async start(): Promise<void> {
     if (this.record.run) throw new UserError(`${this.record.name} is already running.`);
-    const { name, id } = this.record;
-    const run: Run = { id: randomUUID(), tmux: `relay-${name}-${id.slice(0, 6)}`, startedAt: Date.now(), phase: 'starting', activeAt: Date.now() };
+    const { name } = this.record;
+    // tmux rewrites dots and colons in display names. A new run also needs its own target.
+    const id = randomUUID();
+    const run: Run = { id, tmux: `relay-${id}`, startedAt: Date.now(), phase: 'starting', activeAt: Date.now() };
     const ref = this.runRef(run);
     if (this.o.lockHolder(ref.lock)) throw new UserError(`${this.record.name} is still open in a terminal. Quit it there first.`);
     this.record.run = run;
@@ -112,9 +114,15 @@ export class Agent {
       const { name, cwd, model, effort, profile } = record;
       const session = await this.backend.launch({ run: ref, start, name, cwd, model, effort, profile, ...this.o.launchContext(record, ref) });
       this.follow(session, run);
+      if (session.startupWarning) this.display({ type: 'warning', text: session.startupWarning });
       void this.checkVersion();
     } catch (error) {
-      record.run = undefined;
+      if (error instanceof LaunchUncertain) {
+        run.phase = 'detached';
+        this.display({ type: 'detached', reason: error.message });
+      } else {
+        record.run = undefined;
+      }
       await this.changed();
       throw error;
     }

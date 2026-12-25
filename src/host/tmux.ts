@@ -53,8 +53,15 @@ export class Tmux {
     return ['-c', cwd, ...variables, '--', 'env', ...unset.flatMap((name) => ['-u', name]), ...command];
   }
 
-  has(session: string): Promise<boolean> {
-    return this.run('has-session', '-t', `=${session}`).then(() => true, () => false);
+  async has(session: string): Promise<boolean> {
+    // A timeout or a permission failure is not evidence that a run ended.
+    try {
+      await this.run('has-session', '-t', `=${session}`);
+      return true;
+    } catch (error) {
+      if (/can't find session:|no server running on|error connecting to .*\(No such file or directory\)/.test((error as Error).message)) return false;
+      throw error;
+    }
   }
 
   /** The first process of each of its windows. */

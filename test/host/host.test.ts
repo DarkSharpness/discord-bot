@@ -5,6 +5,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import type { RunRef } from '../../src/core/backend.ts';
+import { LaunchUncertain } from '../../src/core/errors.ts';
 import { append, follow, read } from '../../src/host/journal.ts';
 import { eventsFile, pidFile } from '../../src/host/keeper.ts';
 import { lockHolder } from '../../src/host/lock.ts';
@@ -84,6 +85,42 @@ describe('run', () => {
     await done;
     assert.deepEqual(seen.at(-1), { type: 'exited', code: 3 });
     await until(() => !lockHolder(run.lock), 'the lock');
+  });
+
+  it('recovers a keeper when new-session loses its reply', async () => {
+    await using tmp = await temporary();
+    const run = setup(tmp.dir, 'reply');
+    const client = new Tmux({ socket });
+    client.open = async (name, window) => {
+      await tmux.open(name, window);
+      throw new Error('client timed out');
+    };
+    await startRun(client, run, { name: 'main', cwd: '/', env: {}, command: kept(run, ['sleep', '30']) });
+    assert.ok(await keeperOf(run));
+    await stopRun(tmux, run);
+  });
+
+  it('distinguishes a failed probe from a confirmed failed launch', async () => {
+    await using tmp = await temporary();
+    const run = setup(tmp.dir, 'probe');
+    const client = new Tmux({ socket });
+    const launch = () => startRun(client, run, { name: 'main', cwd: '/', env: {}, command: kept(run, ['true']) });
+    client.open = async () => { throw new Error('lost the reply'); };
+    await assert.rejects(launch(), /ended before/);
+    client.has = async () => { throw new Error('probe timed out'); };
+    await assert.rejects(launch(), LaunchUncertain);
+  });
+
+  it('does not kill a terminal with no verified keeper', async () => {
+    await using tmp = await temporary();
+    const run = setup(tmp.dir, 'unverified');
+    await tmux.open(run.tmux, { name: 'other', cwd: '/', env: {}, command: ['sleep', '30'] });
+    try {
+      await assert.rejects(stopRun(tmux, run), /Cannot verify/);
+      assert.ok(await tmux.has(run.tmux));
+    } finally {
+      await tmux.kill(run.tmux);
+    }
   });
 
   it('refuses a second process while the first lives', async () => {

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { it } from 'node:test';
 import { FakeBackend, FakeMachine } from '../../src/backends/fake/fake.ts';
 import { STALL_MS } from '../../src/core/agent.ts';
+import { LaunchUncertain } from '../../src/core/errors.ts';
 import type { Origin } from '../../src/core/input.ts';
 import { failOnce, person, relay, temporary, until } from '../support/agent.ts';
 
@@ -535,3 +536,40 @@ test('a subagent that cannot be followed is stopped, and its owner is told', asy
   await until(() => shown.some((d) => d.type === 'answer' && d.id === id && d.outcome === 'interrupted'), 'the answer');
   assert.equal(agent.status, 'stopped');
 }, { record: { owner: 'parent' } });
+
+test('a launch of unknown outcome keeps its run and blocks a second launch', async ({ agent, backend, shown }) => {
+  const launch = backend.launch.bind(backend);
+  backend.launch = async (spec) => {
+    await launch(spec);
+    throw new LaunchUncertain('lost the startup reply');
+  };
+  await assert.rejects(agent.start(), LaunchUncertain);
+  assert.equal(agent.status, 'detached');
+  assert.ok(shown.some((d) => d.type === 'detached'));
+  const ref = agent.ref!;
+  await assert.rejects(agent.start(), /already running/);
+  assert.deepEqual(agent.ref, ref);
+  await agent.stop();
+  assert.equal(agent.status, 'stopped');
+});
+
+test('restore uses the stored legacy target, then a restart picks a new one', async ({ agent, backend, restarted }) => {
+  await agent.start();
+  const old = 'relay-legacy-123abc';
+  await agent.update((a) => { a.run!.tmux = old; });
+  const attach = backend.reattach.bind(backend);
+  backend.reattach = async (run) => {
+    assert.equal(run.tmux, old);
+    return attach(run);
+  };
+  const next = await restarted();
+  try {
+    assert.equal(next.agent.ref?.tmux, old);
+    await next.agent.restart();
+    assert.equal(next.agent.ref?.tmux, `relay-${next.agent.ref!.id}`);
+    assert.notEqual(next.agent.ref?.id, agent.ref?.id);
+  } finally {
+    await next.agent.stop();
+    next.agent.detach();
+  }
+});

@@ -6,7 +6,7 @@ import type { Todo, TodoStatus } from './todo.ts';
 /** The agent's current process. Absent while it is stopped. */
 export interface Run {
   id: string;
-  /** Its tmux session, named after the agent at the time. */
+  /** The exact tmux name chosen at launch. Older runs include the agent name. */
   tmux: string;
   startedAt: number;
   phase: 'starting' | 'ready' | 'detached';

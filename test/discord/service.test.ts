@@ -343,7 +343,7 @@ describe('what an agent does', { concurrency: 4 }, () => {
     await d.use(room, 'owner', 'keys', { keys: 'Down Enter' });
     assert.deepEqual(d.keys, [['Down', 'Enter']]);
     assert.match((await d.use(room, 'bob', 'context')).replies[0]!, /🧠 \*\*one\*\*/);
-    assert.match((await d.use(room, 'owner', 'status')).replies[0]!, /\*\*one\*\* · fake · 💤 idle · trusted[\s\S]*tmux attach -t relay-one-/);
+    assert.match((await d.use(room, 'owner', 'status')).replies[0]!, /\*\*one\*\* · fake · 💤 idle · trusted[\s\S]*tmux attach -t relay-[a-f0-9-]{36}/);
     assert.doesNotMatch((await d.use(room, 'bob', 'status')).replies[0]!, /tmux/);
     assert.match((await d.use(d.general, 'bob', 'status')).replies[0]!, new RegExp(`<#${room.id}> \\*\\*one\\*\\*`));
     assert.match((await d.use(room, 'bob', 'help')).replies[0]!, /快速上手/);

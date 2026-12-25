@@ -12,9 +12,10 @@ import { contract, type Harness } from './contract.ts';
 
 let count = 0;
 
-async function open(): Promise<Harness> {
+async function open(configure?: (tmux: Tmux) => void): Promise<Harness> {
   const socket = `relay-codex-${process.pid}-${count++}`;
   const tmux = new Tmux({ socket });
+  configure?.(tmux);
   const { command, remove } = standIn('codex');
   return {
     backend: new CodexBackend(tmux, { command, args: [] }),
@@ -33,6 +34,27 @@ async function open(): Promise<Harness> {
 }
 
 contract('Codex stand-in', open, { patience: 10_000, workMs: 1000, concurrency: 4 });
+
+it('a dotted model name starts a private agent and delivers the first task even without a TUI', async () => {
+  await using tmp = await temporary();
+  const h = await open((tmux) => {
+    tmux.addWindow = async () => { throw new Error('terminal unavailable'); };
+  });
+  const r = await relay(h.backend, tmp.dir, { record: { owner: 'parent', name: 'gpt-6.3-astra-1', model: 'gpt-6.3-astra' } });
+  try {
+    await r.agent.post({ id: 'first', origin: { type: 'owner', id: 'parent', name: 'parent' }, text: 'reply delivered', files: [] });
+    const run = await until(() => r.agent.record.run, 'run');
+    assert.equal(run.tmux, `relay-${run.id}`);
+    await until(() => r.state('first') === 'done', 'first task', 10_000);
+    assert.equal(r.shown.filter((d) => d.type === 'warning' && d.text.includes('terminal')).length, 1);
+    // The stand-in answers a wrapped owner prompt with 'ok'.
+    assert.deepEqual(r.texts(), ['ok']);
+  } finally {
+    await r.agent.stop();
+    r.agent.detach();
+    await h.close();
+  }
+});
 
 describe('Codex: its own features', { concurrency: 4 }, () => {
   const test = (title: string, body: (r: Relay, send: (text: string) => Promise<string>, h: Harness) => Promise<void>) => it(title, async () => {

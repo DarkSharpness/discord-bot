@@ -169,6 +169,8 @@ export type Event =
   | { type: 'exited'; code: number | null };
 
 export interface Session {
+  /** A nonessential part of startup failed, but this session can still take input. */
+  readonly startupWarning?: string;
   /** Rejects only if the input was certainly not handed over. Everything later arrives as an event. */
   submit(input: Input, when: When): Promise<void>;
   /**
@@ -228,6 +230,7 @@ export interface ContextReport {
 export interface Backend {
   readonly name: string;
   readonly caps: Caps;
+  /** Throw LaunchUncertain if the process may exist but cannot be followed yet. */
   launch(spec: LaunchSpec): Promise<Session>;
   /** The session of a run started earlier, also if its process has ended since. */
   reattach(run: RunRef): Promise<Session>;
