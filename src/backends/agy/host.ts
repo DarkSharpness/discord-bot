@@ -293,6 +293,11 @@ class AgyHost implements HostedCli {
     this.report({ type: 'request-closed', id, by });
   }
 
+  async setEffort(effort: string): Promise<void> {
+    await this.rpc.request('session/set_config_option', { sessionId: this.session, configId: 'thought_level', value: effort });
+    this.config.options.thought_level = effort;
+  }
+
   async context(): Promise<ContextReport> {
     const { used, size } = this.usage ?? { used: 0 };
     return { model: this.config.options.model, used, ...(size && { total: size }), categories: [], limits: [] };

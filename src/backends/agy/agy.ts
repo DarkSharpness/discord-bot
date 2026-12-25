@@ -116,8 +116,7 @@ export class AgyBackend implements Backend {
 
   async models(): Promise<Model[]> {
     const { stdout } = await runToEnd(this.binary, ['models'], { cwd: '/', input: '', timeoutMs: 30_000 });
-    return stdout.split('\n').map((line) => line.split('\t')).filter((columns) => columns.length >= 2)
-      .map(([value, label]) => ({ value: value!, label: `${label} — ${value}` }));
+    return parseAgyModels(stdout);
   }
 
   untestedVersion(): Promise<string | undefined> {
@@ -159,6 +158,28 @@ function openCall({ start, cwd, instructions, mcp }: LaunchSpec): HostConfig['op
     case 'resume': return { method: 'session/resume', params: { ...params, sessionId: start.session, _meta: { antigravity } } };
     case 'fork': return { method: 'session/fork', params: { ...params, sessionId: start.session, _meta: { antigravity, ...(start.at && { jetbrains: { air: { fork: { messageId: start.at } } } }) } } };
   }
+}
+
+const AGY_EFFORT_ORDER = ['none', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+const AGY_EFFORT_SUFFIX = /-(none|low|medium|high|xhigh|max)$/;
+
+/** Parse `agy models` rows and attach each model family's supported reasoning efforts. */
+export function parseAgyModels(stdout: string): Model[] {
+  const rows = stdout.split('\n').map((line) => line.split('\t')).filter((columns) => columns.length >= 2)
+    .map(([value, label]) => ({ value: value!, label: `${label} — ${value}` }));
+  const byFamily = new Map<string, Set<string>>();
+  for (const { value } of rows) {
+    const match = AGY_EFFORT_SUFFIX.exec(value);
+    if (!match) continue;
+    const family = value.slice(0, match.index);
+    (byFamily.get(family) ?? byFamily.set(family, new Set()).get(family)!).add(match[1]!);
+  }
+  return rows.map((row) => {
+    const match = AGY_EFFORT_SUFFIX.exec(row.value);
+    const set = byFamily.get(match ? row.value.slice(0, match.index) : row.value);
+    const efforts = set ? AGY_EFFORT_ORDER.filter((e) => set.has(e)) : undefined;
+    return efforts?.length ? { ...row, efforts } : row;
+  });
 }
 
 const HOOKS_NAME = 'discord-relay-agents';

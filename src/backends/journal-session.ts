@@ -21,6 +21,7 @@ export type Command = { id: string } & (
   | { type: 'recall'; input: InputId }
   | { type: 'interrupt'; turn: TurnId; first?: InputId }
   | { type: 'answer'; request: string; answer: Answer }
+  | { type: 'effort'; effort: string }
   | { type: 'context' }
 );
 type NewCommand = Command extends infer C ? (C extends Command ? Omit<C, 'id'> & { id?: string } : never) : never;
@@ -73,7 +74,7 @@ export abstract class JournalSession implements Session {
   }
 
   /** Send a command and wait for the record that answers it. */
-  private async ask(command: NewCommand, ms: number): Promise<Json | undefined> {
+  protected async ask(command: NewCommand, ms: number): Promise<Json | undefined> {
     const { end } = await this.records();
     const id = this.send(command);
     for await (const { record } of follow(eventsFile(this.run.dir), end, AbortSignal.timeout(ms))) {

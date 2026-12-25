@@ -201,7 +201,12 @@ function acp(): void {
         save(session, load(params.sessionId));
         settings.at = params._meta?.jetbrains?.air.fork.messageId;
         return { sessionId: session };
-      case 'session/set_config_option': settings[params.configId] = params.value; return {};
+      case 'session/set_config_option':
+        if (params.configId === 'thought_level' && !['none', 'low', 'medium', 'high', 'xhigh', 'max'].includes(params.value)) {
+          throw new Error(`Thinking level "${params.value}" is not offered`);
+        }
+        settings[params.configId] = params.value;
+        return {};
       case 'session/set_mode': settings.mode = params.modeId; return {};
       case 'session/prompt': return void prompt(id, params.prompt[0].text);
       default: throw new Error(`unknown method ${method}`);

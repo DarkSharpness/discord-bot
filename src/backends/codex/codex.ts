@@ -75,6 +75,7 @@ export class CodexBackend implements Backend {
   }
 
   async ask({ session, cwd, model }: SessionRef, question: string): Promise<{ text: string; session: SessionId }> {
+    const clean = splitModel(model, undefined);
     const answer: string[] = [];
     let end: (turn: Json) => void = () => {};
     const ended = new Promise<Json>((resolve) => (end = resolve));
@@ -83,7 +84,11 @@ export class CodexBackend implements Backend {
       if (method === 'turn/completed') end(turn);
     };
     return withServer(this.binary, cwd, { onNotification }, async (rpc) => {
-      const { thread } = await rpc.request('thread/fork', { threadId: session, cwd, excludeTurns: true, sandbox: 'read-only', approvalPolicy: 'never', ...(model && { model }) });
+      const { thread } = await rpc.request('thread/fork', {
+        threadId: session, cwd, excludeTurns: true, sandbox: 'read-only', approvalPolicy: 'never',
+        ...(clean.model && { model: clean.model }),
+        ...(clean.effort && { config: { model_reasoning_effort: clean.effort } }),
+      });
       await rpc.request('turn/start', { threadId: thread.id, input: [{ type: 'text', text: question, text_elements: [] }] });
       const late = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Codex did not answer in time.')), ASK_MS).unref());
       const { status, error } = await Promise.race([ended, late]);
@@ -106,14 +111,22 @@ export class CodexBackend implements Backend {
   }
 }
 
+/** Split legacy "model:effort" names (e.g. from older records) so app-server gets a clean model id. */
+export function splitModel(model: string | undefined, effort: string | undefined): { model?: string; effort?: string } {
+  const match = model ? /^([^:]+):([a-z0-9_-]+)$/i.exec(model.trim()) : null;
+  if (!match) return { ...(model && { model }), ...(effort && { effort }) };
+  return { model: match[1]!, effort: effort ?? match[2]! };
+}
+
 function openCall({ start, cwd, model, effort, profile, instructions, mcp }: LaunchSpec): HostConfig['open'] {
+  const chosen = splitModel(model, effort);
   const params = {
     cwd,
     approvalPolicy: 'never',
     sandbox: SANDBOX[profile],
     developerInstructions: instructions,
-    config: { mcp_servers: Object.fromEntries(mcp.map(mcpConfig)), ...(effort && { model_reasoning_effort: effort }) },
-    ...(model && { model }),
+    config: { mcp_servers: Object.fromEntries(mcp.map(mcpConfig)), ...(chosen.effort && { model_reasoning_effort: chosen.effort }) },
+    ...(chosen.model && { model: chosen.model }),
   };
   switch (start.type) {
     case 'new': return { method: 'thread/start', params };

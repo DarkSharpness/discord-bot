@@ -6,7 +6,7 @@ import { showSteps } from '../activity.ts';
 import { showMessage, showSource } from '../folded.ts';
 import { isHelpTopic } from '../help.ts';
 import { parseComponentId, PRIVATE } from '../ui.ts';
-import { avatar, close, interrupt, kill, listen, rename, restart } from './agent.ts';
+import { avatar, close, effort, interrupt, kill, listen, rename, restart } from './agent.ts';
 import { here, type Command, type Context } from './context.ts';
 import { ask, continueCopy, create, fork } from './create.ts';
 import { context, file, help, helpFor, keys, prefs, screen, screenButton, status, terminalCommand, subagentCard, subagents } from './look.ts';
@@ -14,7 +14,7 @@ import { peers } from './peers.ts';
 
 export const COMMANDS: Record<string, Command> = {
   new: create, ask, fork,
-  interrupt, restart, kill, close, rename, avatar, listen,
+  interrupt, restart, effort, kill, close, rename, avatar, listen,
   status, subagents, screen, keys, context, file, help, prefs,
   peers,
 };

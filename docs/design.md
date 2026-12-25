@@ -81,6 +81,7 @@ trait Session {
     fn interrupt(&self, turn: TurnId, first: Option<InputId>) -> Result<()>;   // first: go on with this held input
     fn answer(&self, request: RequestId, answer: Answer) -> Result<()>;
     fn lookup(&self, input: InputId) -> Lookup;
+    fn set_effort(&self, effort: &str) -> Result<()>;       // live, without restarting
     fn context(&self) -> Result<ContextReport>;
     fn stop(&self) -> Result<()>;                            // returns once the process is gone
     fn events(&self, after: Cursor) -> Stream<(Cursor, Event)>;
@@ -104,8 +105,11 @@ struct Caps {
 A `RunRef` names one process: its directory (journals, settings, sockets), the agent's lock and the tmux
 session. It is stored before the process is started, so a relay that dies in between finds the process again.
 
-Model and mode change through `/restart`, so there is no live setter. The relay's record
-is what a session starts with; a model picked at the terminal lasts until the next restart.
+Model and mode change through `/restart`. Reasoning effort can be set at `/new` or `/restart`, and
+also changed via `/effort` (live for Codex and Agy; for Claude, restarted cleanly with `--effort` when
+idle because Claude's interactive `/effort` overwrites `~/.claude/settings.json` globally). All changes
+are persisted on the record for later restarts and forks; a model picked at the terminal lasts until
+the next restart.
 
 ### Events
 
@@ -367,8 +371,10 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
 - `plan` is the read-only sandbox, and `trusted` runs without a sandbox. Neither asks for approval,
   and there is no plan to approve: the person replies in words. Approvals can still arise if a person changes
   the mode in the TUI, and are then answered on either side.
-- **Slash commands:** `/compact` works from Discord; every other one only in the TUI, because the app-server has
-  no general call for them.
+- **Slash commands:** `/compact` and `/effort <level>` work from Discord (Discord `/effort` also persists the
+  choice and validates it against `model/list`, applying it via `turn/start.effort`); every other slash command
+  works only in the TUI, because the app-server has no general call for them. Legacy `model:effort` names are
+  split automatically when opening or asking a thread.
 - `app-server` is labelled experimental. We use only calls that its stable schema has, with one exception: ending
   the command of an interrupted turn. It has a connection of its own (`endCommands`), and if it fails, the thread is
   told that the command still runs. Codex does not say which command the agent waits for; `codex/commands.ts` works

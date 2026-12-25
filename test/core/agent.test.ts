@@ -352,6 +352,32 @@ test('a run that stays out of reach ends only once its process is gone', async (
   backend.reattach = reattach;
 }, { lockHolder: () => holder });
 
+test('setEffort restarts when idle if the session has no live setter, refuses while busy, and validates when stopped', async ({ agent, backend, machine, post }) => {
+  const launch = backend.launch.bind(backend);
+  backend.launch = async (spec) => {
+    const session = await launch(spec);
+    (session as { setEffort?: unknown }).setEffort = undefined;
+    return session;
+  };
+  await assert.rejects(agent.setEffort('nonsense'), /not supported/);
+  assert.equal(await agent.setEffort('low'), 'saved');
+  assert.equal(agent.record.effort, 'low');
+
+  await agent.start();
+  await until(() => agent.status === 'idle', 'the start');
+  const firstRun = agent.record.run!.id;
+  assert.equal(await agent.setEffort('high'), 'restarted');
+  await until(() => agent.status === 'idle', 'the restart');
+  assert.notEqual(agent.record.run!.id, firstRun);
+  assert.equal(agent.record.effort, 'high');
+  assert.equal(machine.processes.get(agent.record.run!.id)!.effort, 'high');
+
+  await post('sleep 60000 A');
+  await until(() => agent.status === 'working', 'working');
+  await assert.rejects(agent.setEffort('medium'), /is working right now/);
+  assert.equal(agent.record.effort, 'high');
+});
+
 test('a subagent that cannot be followed is stopped, and its owner is told', async ({ agent, backend, post, shown }) => {
   failOnce(backend, 'tool');
   await agent.start();

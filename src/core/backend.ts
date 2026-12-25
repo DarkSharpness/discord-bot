@@ -185,6 +185,8 @@ export interface Session {
   answer(request: RequestId, answer: Answer): Promise<boolean>;
   /** Works after the process is gone, too. */
   lookup(input: InputId): Promise<Lookup>;
+  /** Change reasoning effort for subsequent turns without restarting, if supported. */
+  setEffort?(effort: string): Promise<void>;
   context(): Promise<ContextReport>;
   /** Resolves once the process is gone. */
   stop(): Promise<void>;

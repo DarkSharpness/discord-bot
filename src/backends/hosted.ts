@@ -15,6 +15,7 @@ export interface HostedCli {
   recall?(input: string): boolean;
   interrupt(turn: string, first?: string): Promise<void>;
   answer(request: string, answer: Answer): Promise<void>;
+  setEffort?(effort: string): Promise<void>;
   context(): Promise<ContextReport>;
 }
 
@@ -45,6 +46,10 @@ export async function serve(dir: string, cli: HostedCli): Promise<void> {
         break;
       case 'answer':
         void cli.answer(c.request, c.answer).catch(failed({ type: 'failed', id: c.id }));
+        break;
+      case 'effort':
+        if (!cli.setEffort) record({ type: 'failed', id: c.id, reason: 'This CLI cannot change reasoning effort while running.' });
+        else void cli.setEffort(c.effort).then(() => record({ type: 'effort', id: c.id, effort: c.effort }), failed({ type: 'failed', id: c.id }));
         break;
       case 'context':
         void cli.context().then((report) => record({ type: 'context', id: c.id, report }), failed({ type: 'failed', id: c.id }));

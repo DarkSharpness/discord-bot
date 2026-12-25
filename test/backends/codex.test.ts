@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { describe, it } from 'node:test';
 import { Commands } from '../../src/backends/codex/commands.ts';
-import { CodexBackend } from '../../src/backends/codex/codex.ts';
+import { CodexBackend, splitModel } from '../../src/backends/codex/codex.ts';
 import { Tmux } from '../../src/host/tmux.ts';
 import { person, relay, temporary, until, type Relay } from '../support/agent.ts';
 import { standIn } from '../support/binary.ts';
@@ -119,7 +119,7 @@ describe('Codex: its own features', { concurrency: 4 }, () => {
     const answer = await h.backend.ask({ session, cwd: '/' }, 'reply C');
     assert.equal(answer.text, 'C');
     assert.notEqual(answer.session, session);
-    assert.deepEqual(await h.backend.models(), [{ value: 'stand-in', label: 'Stand-in — none', efforts: ['low'] }]);
+    assert.deepEqual(await h.backend.models(), [{ value: 'stand-in', label: 'Stand-in — none', efforts: ['low', 'medium', 'high'] }]);
     await using tmp = await temporary();
     const fork = await relay(h.backend, tmp.dir, { record: { start: { type: 'fork', session, at: point! } } });
     await fork.agent.start();
@@ -127,6 +127,39 @@ describe('Codex: its own features', { concurrency: 4 }, () => {
     assert.notEqual(fork.agent.record.session, session);
     await fork.agent.stop();
     fork.agent.detach();
+  });
+
+  test('live /effort and legacy model:effort splitting', async (r, send, h) => {
+    await until(() => r.agent.status === 'idle', 'the start');
+    assert.deepEqual(splitModel('gpt-6.3-astra:xhigh', undefined), { model: 'gpt-6.3-astra', effort: 'xhigh' });
+    assert.deepEqual(splitModel('gpt-6.3-astra:xhigh', 'low'), { model: 'gpt-6.3-astra', effort: 'low' });
+    assert.deepEqual(splitModel('gpt-6.3-astra', 'high'), { model: 'gpt-6.3-astra', effort: 'high' });
+
+    await assert.rejects(r.agent.setEffort('ultra'), /not supported by stand-in/);
+    assert.equal(await r.agent.setEffort('high'), 'live');
+    assert.equal(r.agent.record.effort, 'high');
+    await reaches(r, await send('settings'), 'done');
+    assert.deepEqual(JSON.parse(r.texts().at(-1)!), { model: 'stand-in', effort: 'high' });
+
+    // Persists in Codex for subsequent turns without resending, and @bot /effort also works live.
+    await reaches(r, await send('/effort medium'), 'done');
+    assert.match(r.texts().at(-1)!, /medium/);
+    await reaches(r, await send('settings'), 'done');
+    assert.deepEqual(JSON.parse(r.texts().at(-1)!), { model: 'stand-in', effort: 'medium' });
+
+    // Legacy "model:effort" on launch splits cleanly into model + effort.
+    await using tmp = await temporary();
+    const legacy = await relay(h.backend, tmp.dir, { record: { model: 'stand-in:low' } });
+    try {
+      await legacy.agent.start();
+      const id = 'legacy-1';
+      await legacy.agent.post({ id, origin: person, text: 'settings', files: [] });
+      await reaches(legacy, id, 'done');
+      assert.deepEqual(JSON.parse(legacy.texts().at(-1)!), { model: 'stand-in', effort: 'low' });
+    } finally {
+      await legacy.agent.stop();
+      legacy.agent.detach();
+    }
   });
 });
 

@@ -11,6 +11,8 @@ export interface AgentLaunchConfig {
   args: string[];
   /** Default model, if any. */
   model?: string;
+  /** Default reasoning effort, if any. */
+  effort?: string;
   /** Permission profile of new agents. */
   mode?: Profile;
   /** Webhook avatar URL for agents of this kind (https://). */

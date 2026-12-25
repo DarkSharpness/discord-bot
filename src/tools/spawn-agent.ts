@@ -15,13 +15,14 @@ export const spawnAgent: Tool = {
     task: { type: 'string', description: 'Self-contained first message: what it should do' },
     agent: { type: 'string', description: 'Which CLI to run, as list_agents names them (optional; your own by default)' },
     model: { type: 'string', description: 'Model (optional)' },
+    effort: { type: 'string', description: 'Reasoning effort, e.g. low, medium, high, xhigh, max (optional)' },
   },
   required: ['name', 'dir', 'task'],
   async run({ id, by, host }, args) {
     const text = required(args, 'task');
     const backend = optional(args, 'agent') ?? by.record.backend;
     host.fleet.backend(backend);
-    const agent = await host.createPeer(by, { id, name: plainName(required(args, 'name')), backend, dir: required(args, 'dir'), model: optional(args, 'model') });
+    const agent = await host.createPeer(by, { id, name: plainName(required(args, 'name')), backend, dir: required(args, 'dir'), model: optional(args, 'model'), effort: optional(args, 'effort') });
     await agent.post({ id: `task-${id}`, origin: { type: 'agent', id: by.record.id, name: by.record.name }, text, files: [] });
     if (!agent.record.run) {
       await agent.start().catch((error: Error) => {

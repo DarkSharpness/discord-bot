@@ -12,7 +12,7 @@
 
 - 会新开一个子区，子区名就是 agent 名（默认 `claude`、`claude-2`…，也可以用 `name:` 指定，同一个服务器里不能重名）。
 - 目录必须在工作区下，不存在会自动创建。其他目录只有 owner 能用。
-- `agent:` 选 CLI。先选它，`model:` 的自动补全就会列出这个 CLI 的模型。
+- `agent:` 选 CLI。先选它，`model:` 和 `effort:` 的自动补全就会列出这个 CLI 对应的模型和推理强度。
 - `mode:` 是权限档位：
   - `trusted`（默认）：Claude 用 `auto` 模式，Codex 和 agy 不再逐条询问权限。
   - `plan`：Claude 和 agy 用自带的计划模式，Codex 用只读沙箱。外部工具和其他 agent 仍可能有写权限。
@@ -23,7 +23,7 @@
 - 在它的子区里 **@bot + 内容**。回复 relay 发出的消息也算 @。不 @ 的消息它看不到，方便人和人讨论；想省掉 @，用 `/listen on:True`。
 - agent 停着或启动中也可以发，会按顺序排队，恢复后送达。
 - 附件会存到本地，路径交给它读。
-- 发给 CLI 本身的斜杠指令写在 @bot 之后，例如 `@bot /compact`。Codex 只支持 `/compact`。
+- 发给 CLI 本身的斜杠指令写在 @bot 之后，例如 `@bot /compact`。Codex 支持 `/compact` 和 `/effort <档位>`（更推荐直接用 Discord 的 `/effort` 指令，带补全且持久化）。
 - `/clear`、`/reset`、`/new`、`/resume`、`/rewind` 会被拦下，因为它们会换掉这个子区的对话。新会话请在频道里用 Discord 的 `/new`，分支用 `/fork`。
 
 ### 消息状态
@@ -63,7 +63,7 @@
 
 - `/ask 问题`：由当前对话的**副本**回答。它不会被打断，这次问答也不进入它的上下文。副本看得到目前为止的对话，但看不到它正在做的那一步。加 `private:true` 只有你看得到。
 - 答案下面的 **🔀 Continue in a thread**：以这次问答为起点开一个新子区。
-- `/fork [name] [prompt] [channel]`：带着当前对话的全部上下文分出一个新 agent，继承会话管理者、`model`、`mode`、`mcps`、`listen` 和头像。新旧子区互相带链接。
+- `/fork [name] [prompt] [channel]`：带着当前对话的全部上下文分出一个新 agent，继承会话管理者、`model`、`effort`、`mode`、`mcps`、`listen` 和头像。新旧子区互相带链接。
 - 右键（手机上长按）它某一轮的回复，选「应用」里的 **🔀 Fork from here**：从那一轮结束的地方分出新 agent，原子区不变。
 
 ## 4. 多 agent 协作
@@ -100,7 +100,8 @@
 | `/context` | 上下文用了多少，以及账号的用量额度。只有 Claude 有分类明细，agy 没有额度 |
 | `/interrupt` | 打断当前这一轮和它正在等的命令，接着处理排队的消息。特意放到后台的命令会继续跑（agy 会全部停掉） |
 | `/kill` | 停掉进程，对话保留 |
-| `/restart [mode] [model]` | 接着原来的对话重新启动，可换档位或模型 |
+| `/restart [mode] [model] [effort]` | 接着原来的对话重新启动，可换档位、模型或推理强度 |
+| `/effort [level]` | 查看或切换当前 agent 的推理强度（Codex / agy 免重启生效，Claude 空闲时自动按会话重启应用；同步持久化） |
 | `/close` | 停掉它并归档子区 |
 | `/rename name` | 改名，子区标题跟着改（Discord 限制每 10 分钟 2 次） |
 | `/avatar` | 换头像 |

@@ -16,6 +16,7 @@ export function commandDefinitions(kinds: string[]) {
       .addStringOption((o) => o.setName('name').setDescription('Agent name, unique in this server (default: the CLI name)'))
       .addStringOption((o) => o.setName('prompt').setDescription('First message to send'))
       .addStringOption((o) => o.setName('model').setDescription('Model (alias or full name)').setAutocomplete(true))
+      .addStringOption((o) => o.setName('effort').setDescription('Reasoning effort').setAutocomplete(true))
       .addStringOption((o) => o.setName('mode').setDescription('Permission profile').addChoices(...PROFILES.map(value => ({ name: value, value }))))
       .addStringOption((o) =>
         o.setName('mcps').setDescription('Optional MCPs to enable (comma-separated, e.g. discord-reader)').setAutocomplete(true),
@@ -30,9 +31,14 @@ export function commandDefinitions(kinds: string[]) {
     new SlashCommandBuilder().setName('interrupt').setDescription('End the current turn'),
     new SlashCommandBuilder()
       .setName('restart')
-      .setDescription('Resume a stopped agent, or restart it with a new mode/model')
+      .setDescription('Resume a stopped agent, or restart it with a new mode/model/effort')
       .addStringOption((o) => o.setName('mode').setDescription('New permission profile').addChoices(...PROFILES.map(value => ({ name: value, value }))))
-      .addStringOption((o) => o.setName('model').setDescription('New model (alias or full name)').setAutocomplete(true)),
+      .addStringOption((o) => o.setName('model').setDescription('New model (alias or full name)').setAutocomplete(true))
+      .addStringOption((o) => o.setName('effort').setDescription('New reasoning effort').setAutocomplete(true)),
+    new SlashCommandBuilder()
+      .setName('effort')
+      .setDescription("View or change this agent's reasoning effort")
+      .addStringOption((o) => o.setName('level').setDescription('New reasoning effort (omit to view current)').setAutocomplete(true)),
     new SlashCommandBuilder().setName('kill').setDescription("Stop the agent's process (the conversation is kept)"),
     new SlashCommandBuilder()
       .setName('rename')

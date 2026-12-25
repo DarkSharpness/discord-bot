@@ -15,6 +15,18 @@ export async function autocomplete(c: Context, i: AutocompleteInteraction): Prom
 
 const plain = (values: string[]): Choice[] => values.map((value) => ({ name: value.length > 100 ? `…${value.slice(-99)}` : value, value }));
 
+async function effortChoices(c: Context, i: AutocompleteInteraction, typed: string): Promise<Choice[]> {
+  const thread = c.threads.in(i.channelId);
+  const backend = i.options.getString('agent') ?? thread?.agent.record.backend ?? c.config.defaultAgent;
+  const models = await c.fleet.backend(backend).models().catch(() => []);
+  const wanted = i.options.getString('model') ?? thread?.agent.record.model ?? c.config.agents[backend]?.model;
+  const clean = wanted?.replace(/\s+[—–-]\s.*$/, '').replace(/:[^:]+$/, '').trim();
+  const match = clean ? models.find((m) => m.value === clean || m.label === wanted) : undefined;
+  const list = match?.efforts?.length ? match.efforts : [...new Set(models.flatMap((m) => m.efforts ?? []))];
+  const found = list.filter((e) => e.toLowerCase().includes(typed.toLowerCase())).map((e) => ({ name: e, value: e }));
+  return typed && !found.length ? [{ name: typed, value: typed }] : found;
+}
+
 const SOURCES: Record<string, (c: Context, i: AutocompleteInteraction, typed: string) => Choice[] | Promise<Choice[]>> = {
   dir: async (c, i, typed) => plain(await c.folders.completeDirectory(typed, i.user.id, directoriesIn(c, i.guildId))),
 
@@ -43,6 +55,9 @@ const SOURCES: Record<string, (c: Context, i: AutocompleteInteraction, typed: st
     // The CLI may know more names than it lists.
     return typed && !models.some((m) => m.value === typed) ? [...found.slice(0, 24), { name: typed, value: typed }] : found;
   },
+
+  effort: effortChoices,
+  level: effortChoices,
 
   session: (c, i, typed) => {
     if (!c.access.isOwner(i.user.id)) return [];

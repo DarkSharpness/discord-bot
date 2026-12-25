@@ -437,6 +437,34 @@ describe('managing agents', { concurrency: 4 }, () => {
     assert.match(asked.replies.at(-1)!, /side question to \*\*one\*\*[\s\S]*> why\?/);
   });
 
+  test('/new effort, /effort live & stopped, /restart effort and /fork inheritance', async (d) => {
+    const { room, agent } = await d.agent('one', { options: { effort: 'high' } });
+    assert.match(room.text, /🚀 \*\*one\*\* \(fake · high · trusted\)/);
+    assert.equal(agent.record.effort, 'high');
+    assert.equal(d.processOf(agent).effort, 'high');
+    assert.match((await d.use(room, 'bob', 'status')).replies[0]!, /\*\*one\*\* · fake · high · 💤 idle/);
+    assert.match((await d.use(room, 'bob', 'effort')).replies[0]!, /effort: \*\*high\*\*/);
+    assert.match((await d.use(room, 'bob', 'effort', { level: 'low' })).replies[0]!, /Only the manager/);
+    assert.match((await d.use(room, 'ann', 'effort', { level: 'nonsense' })).replies.at(-1)!, /Unsupported effort/);
+    assert.equal(agent.record.effort, 'high');
+
+    // Live change without restarting.
+    assert.match((await d.use(room, 'ann', 'effort', { level: 'medium' })).replies.at(-1)!, /without restarting/);
+    assert.deepEqual([agent.record.effort, d.processOf(agent).effort], ['medium', 'medium']);
+    await shows(room, /🧠 \*\*one\*\* effort → \*\*medium\*\*/);
+
+    // /fork inherits effort.
+    await d.use(room, 'bob', 'fork');
+    assert.equal(d.service.threads.all[1]!.agent.record.effort, 'medium');
+
+    // /effort on a stopped agent saves for next start; /restart effort overrides it.
+    await d.use(room, 'ann', 'kill');
+    assert.match((await d.use(room, 'ann', 'effort', { level: 'low' })).replies.at(-1)!, /takes effect on \/restart/);
+    assert.equal(agent.record.effort, 'low');
+    await d.use(room, 'ann', 'restart', { effort: 'high' });
+    assert.deepEqual([agent.record.effort, d.processOf(agent).effort], ['high', 'high']);
+  });
+
   test('/file shows the workspace and nothing else', async (d, dir) => {
     const { room } = await d.agent('one');
     await writeFile(join(d.work, 'note.md'), 'some words');
@@ -454,6 +482,8 @@ describe('managing agents', { concurrency: 4 }, () => {
     assert.deepEqual(await d.complete(d.general, 'bob', 'new', 'dir', { dir: '/et' }), []);
     assert.deepEqual(await d.complete(d.general, 'bob', 'new', 'mcps', { mcps: 'disc' }), ['discord-reader']);
     assert.ok((await d.complete(d.general, 'bob', 'new', 'model', { model: 'my-model' })).includes('my-model'));
+    assert.deepEqual(await d.complete(d.general, 'bob', 'new', 'effort'), ['low', 'medium', 'high']);
+    assert.deepEqual(await d.complete(room, 'bob', 'effort', 'level', { level: 'hi' }), ['high']);
     assert.deepEqual(await d.complete(room, 'bob', 'fork', 'channel'), [d.general.id]);
     assert.deepEqual(await d.complete(room, 'owner', 'fork', 'channel'), [d.general.id, secret.id]);
     assert.deepEqual(await d.complete(room, 'stranger', 'fork', 'channel'), []);

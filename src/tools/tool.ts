@@ -21,6 +21,7 @@ export interface NewAgent {
   backend: string;
   dir: string;
   model?: string;
+  effort?: string;
 }
 
 /** What the tools need from the rest of the relay. */

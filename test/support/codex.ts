@@ -22,13 +22,17 @@ const [state, ...args] = process.argv.slice(2) as [string, ...string[]];
 
 class Thread {
   readonly id: string;
+  model: string;
+  effort: string | undefined;
   turns: Json[] = [];
   active: { turn: Json; words: string[]; steered: Json[]; timer?: NodeJS.Timeout; request?: Json } | undefined;
   private readonly tell: Send;
   private readonly ask: Send;
 
-  constructor(id: string, tell: Send, ask: Send) {
+  constructor(id: string, model: string, effort: string | undefined, tell: Send, ask: Send) {
     this.id = id;
+    this.model = model;
+    this.effort = effort;
     this.tell = tell;
     this.ask = ask;
   }
@@ -57,6 +61,7 @@ class Thread {
   }
 
   start(params: Json): Json {
+    if (params.effort) this.effort = String(params.effort);
     const turn: Json = { id: randomUUID(), status: 'inProgress', items: [], error: null };
     this.turns.push(turn);
     this.active = { turn, words: [], steered: [] };
@@ -91,6 +96,8 @@ class Thread {
         return this.request('item/commandExecution/requestApproval', { itemId: 'c', command: 'rm x', commandActions: [], reason: 'outside the sandbox' });
       case 'fail':
         return later(0, () => this.end('failed', { message: 'usage limit' }));
+      case 'settings':
+        return later(0, () => this.say(JSON.stringify({ model: this.model, effort: this.effort ?? null })));
       default:
         return later(0, () => this.say(words[0] === 'reply' ? words[1]! : 'ok'));
     }
@@ -142,11 +149,13 @@ const threads = new Map<string, Thread>();
 const clients = new Set<Send>();
 const all: Send = (message) => clients.forEach((send) => send(message));
 
-function open(id: string, turns: Json[] = []): Json {
-  const thread = new Thread(id, all, all);
+function open(id: string, params: Json, turns: Json[] = []): Json {
+  const model = String(params.model ?? 'stand-in');
+  const effort = params.config?.model_reasoning_effort as string | undefined;
+  const thread = new Thread(id, model, effort, all, all);
   thread.turns = turns;
   threads.set(id, thread);
-  return { thread: { id }, model: 'stand-in' };
+  return { thread: { id }, model };
 }
 
 function saved(id: string): Json[] {
@@ -160,12 +169,12 @@ function call(method: string, params: Json): Json {
   switch (method) {
     case 'initialize': return {};
     case 'thread/backgroundTerminals/terminate': return { terminated: !terminated.has(params.processId) && !!terminated.add(params.processId) };
-    case 'thread/start': return open(randomUUID());
-    case 'thread/resume': return thread ? { thread: { id: thread.id } } : open(params.threadId, saved(params.threadId));
+    case 'thread/start': return open(randomUUID(), params);
+    case 'thread/resume': return thread ? { thread: { id: thread.id }, model: thread.model } : open(params.threadId, params, saved(params.threadId));
     case 'thread/fork': {
       const turns = saved(params.threadId);
       const last = params.lastTurnId ? turns.findIndex((t) => t.id === params.lastTurnId) + 1 : turns.length;
-      return open(randomUUID(), turns.slice(0, last));
+      return open(randomUUID(), params, turns.slice(0, last));
     }
     case 'thread/name/set': thread!.save(); return {};
     case 'thread/turns/list': return { data: saved(params.threadId).reverse() };
@@ -180,7 +189,7 @@ function call(method: string, params: Json): Json {
       return { turnId: params.expectedTurnId };
     case 'turn/interrupt': thread!.end('interrupted'); return {};
     case 'account/rateLimits/read': return { rateLimits: { primary: { usedPercent: 5, windowDurationMins: 10080, resetsAt: null }, secondary: null } };
-    case 'model/list': return { data: [{ model: 'stand-in', displayName: 'Stand-in', description: 'none', hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'low' }] }] };
+    case 'model/list': return { data: [{ model: 'stand-in', displayName: 'Stand-in', description: 'none', hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'medium' }, { reasoningEffort: 'high' }] }] };
     default: throw new Error(`unknown method ${method}`);
   }
 }

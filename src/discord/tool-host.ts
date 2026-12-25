@@ -100,7 +100,7 @@ export class DiscordToolHost implements ToolHost {
     return this.o.folders.forAgent(path, present || own ? user : undefined);
   }
 
-  async createPeer(by: Agent, { id, name, backend, dir, model }: NewAgent): Promise<Agent> {
+  async createPeer(by: Agent, { id, name, backend, dir, model, effort }: NewAgent): Promise<Agent> {
     const { threads, access, config, client, settings } = this.o;
     const known = this.fleet.get(id);
     if (known) return known;
@@ -117,6 +117,7 @@ export class DiscordToolHost implements ToolHost {
       channel: await threads.parentOf(mine),
       privately: thread?.type === ChannelType.PrivateThread,
       model: await modelFor(this.fleet, config, backend, model ?? (backend === by.record.backend ? by.record.model : undefined)),
+      effort: effort ?? (backend === by.record.backend ? by.record.effort : config.agents[backend]?.effort),
       profile: by.record.profile,
       parent: by.record.id,
       manager: user,

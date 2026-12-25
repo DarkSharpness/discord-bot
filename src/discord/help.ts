@@ -16,7 +16,7 @@ const LABELS: Record<HelpTopic, string> = {
 
 const PAGES: Record<HelpTopic, (root: string) => string> = {
   start: (root) => `**快速上手**
-1. 在频道里执行 \`/new dir:${root}/项目名\`：开一个子区，里面住着一个 agent（\`claude\` / \`codex\` / \`agy\`）。目录必须在 \`${root}\` 下（不存在会自动创建）；其他目录只有 owner 能用。可选 \`agent\`、\`name\`、\`model\`、\`mode\`、\`mcps\`、\`prompt\`。
+1. 在频道里执行 \`/new dir:${root}/项目名\`：开一个子区，里面住着一个 agent（\`claude\` / \`codex\` / \`agy\`）。目录必须在 \`${root}\` 下（不存在会自动创建）；其他目录只有 owner 能用。可选 \`agent\`、\`name\`、\`model\`、\`effort\`、\`mode\`、\`mcps\`、\`prompt\`。
 2. 在子区里 **@bot + 内容** 就是和它说话；回复 relay 发的消息也算。\`/listen on:True\` 可省掉每次 @，\`/prefs listen:True\` 设为个人默认。
 3. 消息上的表情：⏳ 还在等 · 📬 已交给 CLI · 👀 已读到 · ✅ 这一轮完成 · ⏹️ 被打断 · 🗑️ 已撤回 · ❌ 没有送达 · ❓ 不确定是否送达，按提示里的按钮决定，后面的消息会等着。
 4. **撤回**：消息旁边有 ↩️ 时点它（别的 agent 发来的 📨 也行），或删掉自己的消息。**插队**：点 ⏩ 打断当前这一轮，先处理这一条。
@@ -39,7 +39,7 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
   side: () => `**临时提问 / fork**
 • \`/ask 问题\`：由当前对话的副本回答，**不打断**它，也**不进它的上下文**，干活时也能问。加 \`private:true\` 仅自己可见。
 • 答案下面的 **🔀 Continue in a thread**：以这次问答为起点开一个新子区继续聊。
-• \`/fork [name] [prompt] [channel]\`：带着当前对话的全部上下文分出一个新 agent，继承会话管理者、\`model\`、\`mode\`、\`mcps\`、\`listen\`。
+• \`/fork [name] [prompt] [channel]\`：带着当前对话的全部上下文分出一个新 agent，继承会话管理者、\`model\`、\`effort\`、\`mode\`、\`mcps\`、\`listen\`。
   - 不选 \`channel\` 就在当前频道下开新子区；可选本服你能发言的频道，私有会话限原频道。仅 owner 可以 fork 到其他服务器。
 • 右键（手机长按）agent 某一轮的回复 → 应用 → **🔀 Fork from here**：从那一轮结束处分出新子区，原子区不变。`,
 
@@ -53,7 +53,7 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
   manage: () => `**管理 agent**
 • \`/status\`：当前子区或本服所有 agent 的状态，等人回答的排在前面。\`/subagents\`：近期 subagent 和步骤。\`/context\`：上下文占用和额度。
 • \`/interrupt\`：打断当前这一轮和它正在等的命令，然后继续处理排队的消息。
-• \`/kill\` 停进程保对话，\`/restart\` 恢复，\`/close\` 停止并归档。\`/restart\` 和 \`/new\` 的 \`mode\` 可选 trusted 或 plan。以上和 \`/rename\`、\`/avatar\`、\`/listen\` 限会话管理者或 owner。
+• \`/kill\` 停进程保对话，\`/restart\` 恢复（可换 \`mode\` / \`model\` / \`effort\`），\`/effort\` 查看或切换推理强度，\`/close\` 停止并归档。以上和 \`/rename\`、\`/avatar\`、\`/listen\` 限会话管理者或 owner。
 • \`/prefs\`：你新建 agent 时的默认设置。
 • \`/screen\` 看 Claude、Codex 的终端，\`/keys\` 按键（仅 owner）。平时用不到，只有登录、额度这类 CLI 自己的菜单才需要。
 • **在本机终端里用**：

@@ -29,6 +29,7 @@ export interface NewThread {
   backend: string;
   cwd: string;
   model?: string;
+  effort?: string;
   profile: Profile;
   mcps?: string[];
   start?: Start;
@@ -147,15 +148,15 @@ export class Threads {
   }
 
   private async create(o: NewThread, name: string): Promise<AgentThread> {
-    const { id = randomUUID(), backend, cwd, model, profile, mcps, start, parent } = o;
+    const { id = randomUUID(), backend, cwd, model, effort, profile, mcps, start, parent } = o;
     this.fleet.backend(backend);
     const channel = await this.newThread(o, name);
     // The record of the thread first: an agent without one could not be shown.
     const document = new Document(join(this.fleet.dirOf(id), FILE), newThreadRecord({ channel: channel.id, guild: channel.guildId, manager: o.manager, listen: o.listen, avatar: o.avatar }));
     await document.save();
-    const agent = await this.fleet.create(newRecord({ id, name, backend, cwd, model, profile, parent, ...(mcps && { mcps }), ...(start && { start }) }));
+    const agent = await this.fleet.create(newRecord({ id, name, backend, cwd, model, effort, profile, parent, ...(mcps && { mcps }), ...(start && { start }) }));
     const thread = this.add(agent, document);
-    const facts = [backend, model, profile, mcps?.length && `mcps: ${mcps.join(', ')}`].filter(Boolean).join(' · ');
+    const facts = [backend, model, effort, profile, mcps?.length && `mcps: ${mcps.join(', ')}`].filter(Boolean).join(' · ');
     const talk = o.listen ? '👂 Every message here goes to it (start with `//` to talk without it).' : 'Mention me in this thread to talk to it.';
     await thread.notice([`🚀 **${name}** (${facts}) in ${await this.folders.shown(cwd)}`, ...(o.about ? [`-# ${o.about}`] : []), `${talk} New here? \`/help\``].join('\n'))
       .catch((error: Error) => this.log(`${name}: not announced: ${error.message}`));
@@ -205,7 +206,7 @@ export class Threads {
       channel, user, manager, listen, start,
       privately: !!scope.privateThreadId,
       name: this.freeName(channel.guildId, name, `${agent.name}-fork`),
-      backend: agent.backend, cwd: agent.cwd, model: agent.model, profile: agent.profile, mcps: [...agent.mcps],
+      backend: agent.backend, cwd: agent.cwd, model: agent.model, effort: agent.effort, profile: agent.profile, mcps: [...agent.mcps],
       avatar: avatar && { ...avatar },
       about: `🔀 Forked from **${agent.name}** (${here ? `<#${source.id}>` : `[there](https://discord.com/channels/${guild}/${source.id})`}). It knows that conversation; the original is not affected.`,
     });

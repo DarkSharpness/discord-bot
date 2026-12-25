@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { describe, it } from 'node:test';
-import { AgyBackend, registerHooks } from '../../src/backends/agy/agy.ts';
+import { AgyBackend, parseAgyModels, registerHooks } from '../../src/backends/agy/agy.ts';
 import type { AgentRecord } from '../../src/core/record.ts';
 import { offer, takePaused } from '../../src/backends/agy/offer.ts';
 import { append, read } from '../../src/host/journal.ts';
@@ -65,13 +65,16 @@ describe('Agy: its own features', { concurrency: 4 }, () => {
   });
   const request = (r: Relay) => until(() => r.agent.record.requests[0], 'the request');
 
-  test('model, effort and mode are set again after every start', { model: 'm', effort: 'high', profile: 'plan' }, async (r, say) => {
+  test('model, effort and mode are set again after every start, and effort can change live', { model: 'm', effort: 'high', profile: 'plan' }, async (r, say) => {
     const expected = { model: 'm', thought_level: 'high', mode: 'plan', flags: [] };
     const { instructions, ...first } = JSON.parse((await say('settings'))[0]!);
     assert.match(instructions, /tested/);
     assert.deepEqual(first, expected);
+    await assert.rejects(r.agent.setEffort('ultra'), /not offered/);
+    assert.equal(await r.agent.setEffort('xhigh'), 'live');
+    assert.equal(JSON.parse((await say('settings'))[0]!).thought_level, 'xhigh');
     await r.agent.restart();
-    assert.deepEqual(JSON.parse((await say('settings'))[0]!), expected);
+    assert.deepEqual(JSON.parse((await say('settings'))[0]!), { ...expected, thought_level: 'xhigh' });
   });
 
   test('a trusted agent needs no permissions', {}, async (_, say) => {
@@ -330,6 +333,19 @@ describe('Agy hooks', () => {
     assert.equal(JSON.parse(stranger).decision, 'deny');
     writeFileSync(directory, '{');
     assert.equal(JSON.parse(await to('friend-id')).decision, 'deny');
+  });
+
+  it('parses agy models and groups supported efforts by model family', () => {
+    const models = parseAgyModels([
+      'gemini-4-neon-xhigh\tGemini Neon (Extra High)',
+      'gemini-4-neon-low\tGemini Neon (Low)',
+      'gemini-4-neon-high\tGemini Neon (High)',
+      'gemini-4-carbon-high\tGemini Carbon (High)',
+      'gemini-pro-orchestrator\tOrchestrator',
+    ].join('\n'));
+    assert.deepEqual(models.find((m) => m.value === 'gemini-4-neon-high')?.efforts, ['low', 'high', 'xhigh']);
+    assert.deepEqual(models.find((m) => m.value === 'gemini-4-carbon-high')?.efforts, ['high']);
+    assert.equal(models.find((m) => m.value === 'gemini-pro-orchestrator')?.efforts, undefined);
   });
 
   it('are added to the shared file once, next to the others', async () => {

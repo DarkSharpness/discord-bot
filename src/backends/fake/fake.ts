@@ -28,6 +28,7 @@ interface History {
 export class FakeProcess {
   readonly log: Event[] = [];
   alive = true;
+  effort: string | undefined;
   turn: Turn | undefined;
   private readonly steered: Input[] = [];
   private listeners = new Set<() => void>();
@@ -207,6 +208,11 @@ class FakeSession implements Session {
     return turn ? { type: 'read', turn } : { type: 'absent' };
   }
 
+  async setEffort(effort: string): Promise<void> {
+    if (!['low', 'medium', 'high'].includes(effort)) throw new UserError(`Unsupported effort "${effort}". Supported: low, medium, high.`);
+    this.process.effort = effort;
+  }
+
   async context(): Promise<ContextReport> {
     return { used: 1, total: 100, categories: [], limits: [] };
   }
@@ -247,7 +253,7 @@ export class FakeBackend implements Backend {
     return this.machine.caps;
   }
 
-  async launch({ run, start }: LaunchSpec): Promise<Session> {
+  async launch({ run, start, effort }: LaunchSpec): Promise<Session> {
     const { machine } = this;
     const session = start.type === 'resume' ? start.session : randomUUID();
     if (machine.openedBy(session)) throw new UserError('Another process has this session open.');
@@ -255,6 +261,7 @@ export class FakeBackend implements Backend {
     const history = start.type === 'resume' && from ? from : { read: new Map(from?.read), texts: [...(from?.texts ?? [])] };
     machine.histories.set(session, history);
     const process = new FakeProcess(machine, session, history);
+    process.effort = effort;
     machine.processes.set(run.id, process);
     setTimeout(() => process.alive && process.emit({ type: 'ready', session }), machine.startMs);
     return new FakeSession(machine, process);
@@ -274,8 +281,8 @@ export class FakeBackend implements Backend {
     return { text: `${question} (after ${this.machine.histories.get(session)?.texts.length ?? 0} inputs)`, session: randomUUID() };
   }
 
-  async models(): Promise<{ value: string; label: string }[]> {
-    return [{ value: 'fake', label: 'fake' }];
+  async models(): Promise<{ value: string; label: string; efforts?: string[] }[]> {
+    return [{ value: 'fake', label: 'fake', efforts: ['low', 'medium', 'high'] }];
   }
 
   async untestedVersion(): Promise<string | undefined> {

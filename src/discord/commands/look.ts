@@ -20,7 +20,7 @@ const STATUS: Record<Status, string> = {
   stopped: '⏹️ stopped', starting: '🚀 starting', idle: '💤 idle', working: '⚙️ working', waiting: '✋ waiting for an answer', detached: '⚠️ out of reach',
 };
 
-const label = ({ record, status }: Agent) => [`**${record.name}**`, record.backend, record.model, STATUS[status]].filter(Boolean).join(' · ');
+const label = ({ record, status }: Agent) => [`**${record.name}**`, record.backend, record.model, record.effort, STATUS[status]].filter(Boolean).join(' · ');
 
 /** The agents of a server that `user` may see, one line each; first those that wait for a person. */
 export async function listAgents({ threads, access }: Context, guild: string | null, user: string): Promise<string[]> {

@@ -13,7 +13,7 @@ export const spawnSubagent: Tool = {
     agent: { type: 'string', description: 'Which CLI runs it, as list_agents names them' },
     task: { type: 'string', description: 'Self-contained instructions, including what to report back' },
     model: { type: 'string', description: 'Model (optional; defaults to that CLI\'s)' },
-    effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'], description: 'Reasoning effort (optional)' },
+    effort: { type: 'string', description: 'Reasoning effort, e.g. low, medium, high, xhigh, max (optional)' },
     dir: { type: 'string', description: 'Working directory (optional; yours by default)' },
   },
   required: ['agent', 'task'],

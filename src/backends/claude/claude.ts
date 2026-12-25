@@ -104,8 +104,13 @@ export class ClaudeBackend implements Backend {
 
   async models(): Promise<Model[]> {
     const settings = await readFile(join(homedir(), '.claude/settings.json'), 'utf8').then(JSON.parse, () => ({}));
+    const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
     // Aliases that always point at the latest model of each family.
-    return ['fable', 'opus', 'sonnet', 'haiku'].map((value) => ({ value, label: `${value} — latest${value === settings.model ? ' (your default)' : ''}` }));
+    return ['fable', 'opus', 'sonnet', 'haiku'].map((value) => ({
+      value,
+      label: `${value} — latest${value === settings.model ? ' (your default)' : ''}`,
+      ...(value !== 'haiku' && { efforts }),
+    }));
   }
 }
 

@@ -42,6 +42,8 @@ class CodexHost implements HostedCli {
   private handedOver: { input: string; turn: string } | undefined;
   /** The input that asked for the compaction that starts next. */
   private compaction: string | undefined;
+  /** Effort override to apply on the next `turn/start` (persists for subsequent turns in Codex). */
+  private pendingEffort: string | undefined;
   private usage: Json | undefined;
   /** Items that run now, for the requests that refer to them. */
   private readonly running = new Map<string, Json>();
@@ -62,6 +64,8 @@ class CodexHost implements HostedCli {
 
   async submit(input: string, text: string): Promise<void> {
     if (text.trim() === '/compact') return this.compact(input);
+    const effortCommand = /^\/effort(?:\s+(\S+))?$/i.exec(text.trim());
+    if (effortCommand) return this.effortSlash(input, effortCommand[1]);
     this.own.add(input);
     const message = { threadId: this.thread, clientUserMessageId: input, input: [{ type: 'text', text, text_elements: [] }] };
     while (this.turn) {
@@ -76,10 +80,34 @@ class CodexHost implements HostedCli {
         await this.endOf(turn);
       }
     }
-    const { turn } = await this.rpc.request('turn/start', message);
+    const effort = this.pendingEffort;
+    const { turn } = await this.rpc.request('turn/start', { ...message, ...(effort && { effort }) });
+    if (this.pendingEffort === effort) this.pendingEffort = undefined;
     if (this.seen.has(input)) return;
     this.handedOver = { input, turn: turn.id };
     if (this.lastTurn?.id === turn.id) this.settle(this.lastTurn!);
+  }
+
+  private async effortSlash(input: string, level: string | undefined): Promise<void> {
+    if (!level) throw new UserError('Usage: /effort <level> (or use Discord /effort).');
+    await this.setEffort(level);
+    while (this.turn) await this.endOf(this.turn);
+    this.report({ type: 'turn-start', turn: input });
+    this.report({ type: 'input-read', input, turn: input });
+    this.report({ type: 'text', text: `Reasoning effort set to **${level}** for the next turn.` });
+    this.report({ type: 'turn-end', turn: input, outcome: 'answered' });
+  }
+
+  async setEffort(effort: string): Promise<void> {
+    const clean = effort.trim();
+    if (!clean) throw new UserError('Reasoning effort cannot be empty.');
+    const { data } = await this.rpc.request('model/list', {}).catch(() => ({ data: [] as Json[] }));
+    const info = this.model ? (data as Json[]).find((m) => m.model === this.model) : undefined;
+    const supported = ((info?.supportedReasoningEfforts ?? []) as Json[]).map((e) => String(e.reasoningEffort));
+    if (supported.length && !supported.includes(clean)) {
+      throw new UserError(`Reasoning effort "${clean}" is not supported by ${this.model}. Supported: ${supported.join(', ')}.`);
+    }
+    this.pendingEffort = clean;
   }
 
   private async compact(input: string): Promise<void> {

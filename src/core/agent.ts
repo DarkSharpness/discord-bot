@@ -199,6 +199,43 @@ export class Agent {
     return this.session.context();
   }
 
+  /** Change reasoning effort. Applied live when supported; saved when stopped; restarts when idle if no live setter exists. */
+  async setEffort(effort: string, restart?: (effort: string) => Promise<void>): Promise<'live' | 'restarted' | 'saved'> {
+    const clean = effort.trim();
+    if (!clean) throw new UserError('Reasoning effort cannot be empty.');
+    const { run, requests } = this.record;
+    if (!run) {
+      await this.checkEffort(clean);
+      this.record.effort = clean;
+      await this.changed();
+      return 'saved';
+    }
+    if (!this.session || run.phase !== 'ready') throw new UserError(`${this.record.name} is not ready yet. Try again in a moment, or use /restart.`);
+    if (this.session.setEffort) {
+      await this.session.setEffort(clean);
+      this.record.effort = clean;
+      await this.changed();
+      return 'live';
+    }
+    if (run.turn || requests.length) throw new UserError(`${this.record.name} is working right now. Wait for the turn to finish, or use /restart effort:${clean}.`);
+    await this.checkEffort(clean);
+    if (restart) await restart(clean);
+    else await this.restart({ effort: clean });
+    return 'restarted';
+  }
+
+  /** Validate against the backend's known efforts for this model when no live setter validates it. */
+  private async checkEffort(effort: string): Promise<void> {
+    const models = await this.backend.models().catch(() => []);
+    const { model } = this.record;
+    const cleanModel = model?.replace(/:[^:]+$/, '').trim();
+    const match = cleanModel ? models.find((m) => m.value === cleanModel) : undefined;
+    const supported = match?.efforts?.length ? match.efforts : [...new Set(models.flatMap((m) => m.efforts ?? []))];
+    if (supported.length && !supported.includes(effort)) {
+      throw new UserError(`Reasoning effort "${effort}" is not supported${match ? ` by ${match.value}` : ''}. Supported: ${supported.join(', ')}.`);
+    }
+  }
+
   async stopAt(when: 'turn-end' | 'idle'): Promise<void> {
     this.record.stopAt = when;
     // What the CLI's side holds would begin a turn of its own. It stays in the queue instead.

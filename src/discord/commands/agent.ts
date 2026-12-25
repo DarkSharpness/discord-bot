@@ -21,10 +21,37 @@ export const restart: Command = async (c, i) => {
   const profile = (text(i, 'mode') as Profile | undefined) ?? agent.record.profile;
   const typed = text(i, 'model');
   const model = typed ? await modelFor(c.fleet, c.config, agent.record.backend, typed) : agent.record.model;
-  await c.fleet.restart(agent, { profile, model });
-  const facts = [profile, model].filter(Boolean).join(' · ');
+  const effort = text(i, 'effort') ?? agent.record.effort;
+  await c.fleet.restart(agent, { profile, model, effort });
+  const facts = [profile, model, effort].filter(Boolean).join(' · ');
   await thread.notice(`-# 🔄 **${agent.record.name}** restarted (${facts})`);
   return i.editReply(`Restarted ${agent.record.name} (${facts}).`);
+};
+
+export const effort: Command = async (c, i) => {
+  const thread = here(c, i);
+  const { agent } = thread;
+  const level = text(i, 'level');
+  if (!level) {
+    const { name, model, effort: current } = agent.record;
+    return i.reply({
+      content: `🧠 **${name}**${model ? ` (${model})` : ''} · effort: **${current ?? 'default'}**. Use \`/effort level:…\` to change it.`,
+      ...PRIVATE,
+    });
+  }
+  c.access.mustManage(thread, i.user.id, 'change effort for');
+  await i.deferReply(PRIVATE);
+  const how = await c.fleet.setEffort(agent, level);
+  if (how === 'live') {
+    await thread.notice(`-# 🧠 **${agent.record.name}** effort → **${level}**`);
+    return i.editReply(`Set reasoning effort of ${agent.record.name} to **${level}** (takes effect without restarting).`);
+  }
+  if (how === 'restarted') {
+    await thread.notice(`-# 🔄 **${agent.record.name}** restarted (effort → **${level}**)`);
+    return i.editReply(`Restarted ${agent.record.name} with reasoning effort **${level}**.`);
+  }
+  await thread.notice(`-# 🧠 **${agent.record.name}** effort → **${level}** (takes effect on next /restart)`);
+  return i.editReply(`Saved reasoning effort **${level}** for ${agent.record.name} (it is stopped; takes effect on /restart).`);
 };
 
 export const kill: Command = async (c, i) => {

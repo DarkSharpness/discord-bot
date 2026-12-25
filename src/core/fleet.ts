@@ -99,6 +99,11 @@ export class Fleet {
     await agent.restart(changes);
   }
 
+  /** Change effort live when supported, or via a clean fleet restart when the CLI has no session-scoped live setter. */
+  setEffort(agent: Agent, effort: string): Promise<'live' | 'restarted' | 'saved'> {
+    return agent.setEffort(effort, (level) => this.restart(agent, { effort: level }));
+  }
+
   /** Forget a stopped agent. Its conversation stays with its CLI. */
   async remove(id: AgentId): Promise<void> {
     const agent = this.agents.get(id);

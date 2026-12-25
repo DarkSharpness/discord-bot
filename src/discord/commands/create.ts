@@ -46,6 +46,7 @@ export const create: Command = async (c, i) => {
     channel: i.channel as GuildTextBasedChannel, name, backend, profile, mcps, user, manager: user,
     cwd: await c.folders.forAgent(text(i, 'dir')!, user),
     model: await modelFor(c.fleet, c.config, backend, text(i, 'model')),
+    effort: text(i, 'effort') ?? c.config.agents[backend]?.effort,
     listen: c.settings.data.userPrefs[user]?.listen,
   });
   await begin(thread, prompt, user);
