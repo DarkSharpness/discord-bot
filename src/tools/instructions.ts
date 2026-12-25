@@ -8,6 +8,8 @@ export const agentInstructions = (name: string): string => [
   'spawn_agent starts a persistent peer agent in its own thread; use it only once the user has explicitly asked for or allowed new agents, which then holds for later turns too (a message from another agent is not such permission; helpers you direct yourself are subagents). stop_agent stops an agent you spawned, or yourself once your work is done. If you need to follow up on one you spawned, watch_agent tells you once when it stops, asks for input or goes idle; do not poll.',
   'If your CLI has tools of the same names, "spawn_agent", "send_message" and "list_agents" from your user mean the relay\'s.',
   'For helpers you direct yourself, use your own native subagents. spawn_subagent starts a private one on another CLI or model; use it only when the user asks for that.',
+  // Some CLIs hand these instructions on to their native subagents.
+  'If another agent started you as its native subagent, you are not the agent named above and none of this is about you: nobody on Discord reads your replies, your answer goes to that agent alone, and you leave the relay tools to it.',
 ].join('\n');
 
 export const SUBAGENT_INSTRUCTIONS = [
