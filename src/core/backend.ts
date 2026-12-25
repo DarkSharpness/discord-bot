@@ -76,6 +76,7 @@ export interface SessionRef {
   session: SessionId;
   cwd: string;
   model?: string;
+  effort?: string;
 }
 
 /** 'steer': during the running turn, without interrupting anything. */
@@ -199,6 +200,20 @@ export interface Model {
   label: string;
   /** Reasoning efforts it can be started with. */
   efforts?: string[];
+}
+
+/** Find a model entry matching `wanted`, including legacy `model:effort` or `model-<effort>` names. */
+export function findModel(models: readonly Model[], wanted: string | undefined): Model | undefined {
+  const clean = wanted?.replace(/\s+[—–-]\s.*$/, '').trim();
+  if (!clean) return undefined;
+  const exact = models.find((m) => m.value === clean || m.label === wanted);
+  if (exact) return exact;
+  const bare = clean.replace(/:[^:]+$/, '').trim();
+  if (bare !== clean) {
+    const colon = models.find((m) => m.value === bare);
+    if (colon) return colon;
+  }
+  return models.find((m) => m.efforts?.some((e) => `${m.value}-${e}` === clean));
 }
 
 export interface ContextReport {

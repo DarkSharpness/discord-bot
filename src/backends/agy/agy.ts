@@ -67,13 +67,14 @@ export class AgyBackend implements Backend {
 
   async launch(spec: LaunchSpec): Promise<Session> {
     const { run, cwd, name, profile, model, effort, mcp, directory } = spec;
+    const chosen = splitAgyModel(model, effort);
     if (this.hooksFile) registerHooks(this.hooksFile);
     await mkdir(run.dir, { recursive: true, mode: 0o700 });
     const config: HostConfig & { directory: string } = {
       command: [this.binary, ...ACP, ...FLAGS[profile], ...this.args],
       name, cwd, directory,
       open: openCall(spec),
-      options: { ...(model && { model }), ...(effort && { thought_level: effort }) },
+      options: { ...(chosen.model && { model: chosen.model }), ...(chosen.effort && { thought_level: chosen.effort }) },
       mode: MODES[profile],
       approved: mcp.filter((m) => m.autoApprove).map((m) => m.name),
     };
@@ -87,7 +88,8 @@ export class AgyBackend implements Backend {
     return new AgySession(this.tmux, run);
   }
 
-  async ask({ session, cwd, model }: SessionRef, question: string): Promise<{ text: string; session: SessionId }> {
+  async ask({ session, cwd, model, effort }: SessionRef, question: string): Promise<{ text: string; session: SessionId }> {
+    const chosen = splitAgyModel(model, effort);
     let text = '';
     const child = spawn(this.binary, ACP, { cwd, stdio: ['pipe', 'pipe', 'ignore'] });
     const rpc = overStdio(child, {
@@ -99,7 +101,8 @@ export class AgyBackend implements Backend {
     try {
       await rpc.request('initialize', INITIALIZE);
       const { sessionId } = await rpc.request('session/fork', { sessionId: session, cwd, mcpServers: [] });
-      if (model) await rpc.request('session/set_config_option', { sessionId, configId: 'model', value: model });
+      if (chosen.model) await rpc.request('session/set_config_option', { sessionId, configId: 'model', value: chosen.model });
+      if (chosen.effort) await rpc.request('session/set_config_option', { sessionId, configId: 'thought_level', value: chosen.effort });
       await rpc.request('session/set_mode', { sessionId, modeId: MODES.plan });
       await rpc.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: question }] });
       if (!text.trim()) throw new Error('Agy gave no answer.');
@@ -124,11 +127,12 @@ export class AgyBackend implements Backend {
   }
 
   async terminalCommand({ run: { dir, lock }, cwd, model, effort, profile }: Omit<LaunchSpec, 'start'>, session: SessionId): Promise<string> {
+    const chosen = splitAgyModel(model, effort);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const agy = [
       this.binary, '--no-server', '--conversation', session,
       ...(profile === 'plan' ? ['--mode', MODES.plan] : FLAGS[profile]),
-      ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []),
+      ...(chosen.model ? ['--model', chosen.model] : []), ...(chosen.effort ? ['--effort', chosen.effort] : []),
       '--settings', JSON.stringify({ trustedWorkspaces: [cwd] }),
     ];
     const script = join(dir, 'terminal.sh');
@@ -162,23 +166,36 @@ function openCall({ start, cwd, instructions, mcp }: LaunchSpec): HostConfig['op
 
 const AGY_EFFORT_ORDER = ['none', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 const AGY_EFFORT_SUFFIX = /-(none|low|medium|high|xhigh|max)$/;
+const AGY_EFFORT_LABEL = /\s*\((None|Low|Medium|High|Extra High|Max)\)$/i;
 
-/** Parse `agy models` rows and attach each model family's supported reasoning efforts. */
+/** Split legacy `family-effort` names (e.g. `gemini-4-neon-xhigh`) into base model + effort. */
+export function splitAgyModel(model: string | undefined, effort: string | undefined): { model?: string; effort?: string } {
+  const clean = model?.trim();
+  if (!clean) return { ...(effort && { effort }) };
+  const match = AGY_EFFORT_SUFFIX.exec(clean);
+  if (!match || match.index === 0) return { model: clean, ...(effort && { effort }) };
+  return { model: clean.slice(0, match.index), effort: effort ?? match[1]! };
+}
+
+/** Collapse `agy models` rows (`family-effort`) into one base model entry per family with its supported efforts. */
 export function parseAgyModels(stdout: string): Model[] {
-  const rows = stdout.split('\n').map((line) => line.split('\t')).filter((columns) => columns.length >= 2)
-    .map(([value, label]) => ({ value: value!, label: `${label} — ${value}` }));
-  const byFamily = new Map<string, Set<string>>();
-  for (const { value } of rows) {
+  const families = new Map<string, { label: string; efforts: Set<string> }>();
+  for (const line of stdout.split('\n')) {
+    const columns = line.split('\t');
+    if (columns.length < 2) continue;
+    const value = columns[0]!.trim();
+    const rawLabel = columns[1]!.trim();
+    if (!value) continue;
     const match = AGY_EFFORT_SUFFIX.exec(value);
-    if (!match) continue;
-    const family = value.slice(0, match.index);
-    (byFamily.get(family) ?? byFamily.set(family, new Set()).get(family)!).add(match[1]!);
+    const hasEffort = !!match && match.index > 0;
+    const family = hasEffort ? value.slice(0, match.index) : value;
+    const baseLabel = (hasEffort ? rawLabel.replace(AGY_EFFORT_LABEL, '').trim() : rawLabel) || family;
+    const entry = families.get(family) ?? families.set(family, { label: baseLabel, efforts: new Set() }).get(family)!;
+    if (hasEffort) entry.efforts.add(match[1]!);
   }
-  return rows.map((row) => {
-    const match = AGY_EFFORT_SUFFIX.exec(row.value);
-    const set = byFamily.get(match ? row.value.slice(0, match.index) : row.value);
-    const efforts = set ? AGY_EFFORT_ORDER.filter((e) => set.has(e)) : undefined;
-    return efforts?.length ? { ...row, efforts } : row;
+  return [...families.entries()].map(([value, { label, efforts }]) => {
+    const ordered = AGY_EFFORT_ORDER.filter((e) => efforts.has(e));
+    return { value, label: `${label} — ${value}`, ...(ordered.length && { efforts: ordered }) };
   });
 }
 

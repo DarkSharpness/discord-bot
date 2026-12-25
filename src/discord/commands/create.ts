@@ -87,12 +87,12 @@ export async function continueCopy(c: Context, source: AgentThread, session: str
 
 export const ask: Command = async (c, i: ChatInputCommandInteraction) => {
   const { agent } = here(c, i);
-  const { session, name, cwd, model } = agent.record;
+  const { session, name, cwd, model, effort } = agent.record;
   if (!session) throw new UserError(`${name} has no conversation yet.`);
   const reply = i.options.getBoolean('private') ? PRIVATE : {};
   await i.deferReply(reply);
   const [question, started] = [text(i, 'question')!, Date.now()];
-  const answer = await agent.backend.ask({ session, cwd, model }, question);
+  const answer = await agent.backend.ask({ session, cwd, model, effort }, question);
   const parts = await renderReply(answer.text, {
     cwd, maxParts: c.config.maxReplyParts, maxUploadBytes: c.config.maxUploadBytes,
     header: `-# 🔀 side question to **${name}**, answered by a copy · ${duration(Date.now() - started)}\n${quote(question)}\n`,

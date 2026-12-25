@@ -12,12 +12,12 @@ const READ_ONLY_TOOLS = [
 ];
 
 /** Continue a copy of the session with one prompt. It may use only `tools` and never asks. */
-async function continueCopy(binary: string, { session, cwd, model }: SessionRef, prompt: string, tools: string[], extra: string[] = []): Promise<{ text: string; session: SessionId }> {
+async function continueCopy(binary: string, { session, cwd, model, effort }: SessionRef, prompt: string, tools: string[], extra: string[] = []): Promise<{ text: string; session: SessionId }> {
   const copy = randomUUID();
   const argv = [
     '-p', '--resume', session, '--fork-session', '--session-id', copy, '--output-format', 'json',
     '--permission-mode', 'dontAsk', ...(tools.length ? ['--allowedTools', tools.join(',')] : []),
-    ...(model ? ['--model', model] : []), ...extra,
+    ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []), ...extra,
   ];
   const { stdout, stderr, code } = await runToEnd(binary, argv, { cwd, input: prompt, timeoutMs: TIMEOUT_MS });
   let result: { result?: unknown; is_error?: boolean };

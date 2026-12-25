@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { describe, it } from 'node:test';
-import { AgyBackend, parseAgyModels, registerHooks } from '../../src/backends/agy/agy.ts';
+import { AgyBackend, parseAgyModels, registerHooks, splitAgyModel } from '../../src/backends/agy/agy.ts';
 import type { AgentRecord } from '../../src/core/record.ts';
 import { offer, takePaused } from '../../src/backends/agy/offer.ts';
 import { append, read } from '../../src/host/journal.ts';
@@ -75,6 +75,17 @@ describe('Agy: its own features', { concurrency: 4 }, () => {
     assert.equal(JSON.parse((await say('settings'))[0]!).thought_level, 'xhigh');
     await r.agent.restart();
     assert.deepEqual(JSON.parse((await say('settings'))[0]!), { ...expected, thought_level: 'xhigh' });
+  });
+
+  test('legacy family-effort model names split into base model and thought_level, with explicit effort winning', { model: 'gemini-4-neon-xhigh', profile: 'plan' }, async (r, say, h) => {
+    const first = JSON.parse((await say('settings'))[0]!);
+    assert.deepEqual({ model: first.model, thought_level: first.thought_level }, { model: 'gemini-4-neon', thought_level: 'xhigh' });
+    assert.equal(await r.agent.setEffort('low'), 'live');
+    await r.agent.restart();
+    const after = JSON.parse((await say('settings'))[0]!);
+    assert.deepEqual({ model: after.model, thought_level: after.thought_level }, { model: 'gemini-4-neon', thought_level: 'low' });
+    const asked = await h.backend.ask({ session: r.agent.record.session!, cwd: '/', model: 'gemini-4-neon-xhigh', effort: 'medium' }, 'settings');
+    assert.deepEqual({ model: JSON.parse(asked.text).model, thought_level: JSON.parse(asked.text).thought_level }, { model: 'gemini-4-neon', thought_level: 'medium' });
   });
 
   test('a trusted agent needs no permissions', {}, async (_, say) => {
@@ -335,17 +346,26 @@ describe('Agy hooks', () => {
     assert.equal(JSON.parse(await to('friend-id')).decision, 'deny');
   });
 
-  it('parses agy models and groups supported efforts by model family', () => {
+  it('collapses agy models into base families with supported efforts and splits legacy names', () => {
     const models = parseAgyModels([
+      'Fetching available models...',
       'gemini-4-neon-xhigh\tGemini Neon (Extra High)',
       'gemini-4-neon-low\tGemini Neon (Low)',
       'gemini-4-neon-high\tGemini Neon (High)',
       'gemini-4-carbon-high\tGemini Carbon (High)',
+      'gemini-4-carbon-low\tGemini Carbon (Low)',
       'gemini-pro-orchestrator\tOrchestrator',
     ].join('\n'));
-    assert.deepEqual(models.find((m) => m.value === 'gemini-4-neon-high')?.efforts, ['low', 'high', 'xhigh']);
-    assert.deepEqual(models.find((m) => m.value === 'gemini-4-carbon-high')?.efforts, ['high']);
-    assert.equal(models.find((m) => m.value === 'gemini-pro-orchestrator')?.efforts, undefined);
+    assert.deepEqual(models, [
+      { value: 'gemini-4-neon', label: 'Gemini Neon — gemini-4-neon', efforts: ['low', 'high', 'xhigh'] },
+      { value: 'gemini-4-carbon', label: 'Gemini Carbon — gemini-4-carbon', efforts: ['low', 'high'] },
+      { value: 'gemini-pro-orchestrator', label: 'Orchestrator — gemini-pro-orchestrator' },
+    ]);
+    assert.deepEqual(splitAgyModel('gemini-4-neon-xhigh', undefined), { model: 'gemini-4-neon', effort: 'xhigh' });
+    assert.deepEqual(splitAgyModel('gemini-4-neon-xhigh', 'low'), { model: 'gemini-4-neon', effort: 'low' });
+    assert.deepEqual(splitAgyModel('gemini-4-neon', 'high'), { model: 'gemini-4-neon', effort: 'high' });
+    assert.deepEqual(splitAgyModel('gemini-pro-orchestrator', undefined), { model: 'gemini-pro-orchestrator' });
+    assert.deepEqual(splitAgyModel(undefined, 'medium'), { effort: 'medium' });
   });
 
   it('are added to the shared file once, next to the others', async () => {

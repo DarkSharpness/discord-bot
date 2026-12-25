@@ -1,4 +1,5 @@
 import { ChannelType, type AutocompleteInteraction, type Guild } from 'discord.js';
+import { findModel } from '../../core/backend.ts';
 import type { Context } from './context.ts';
 import { directoriesIn, fileBase } from './look.ts';
 import { peerChoices } from './peers.ts';
@@ -20,8 +21,7 @@ async function effortChoices(c: Context, i: AutocompleteInteraction, typed: stri
   const backend = i.options.getString('agent') ?? thread?.agent.record.backend ?? c.config.defaultAgent;
   const models = await c.fleet.backend(backend).models().catch(() => []);
   const wanted = i.options.getString('model') ?? thread?.agent.record.model ?? c.config.agents[backend]?.model;
-  const clean = wanted?.replace(/\s+[—–-]\s.*$/, '').replace(/:[^:]+$/, '').trim();
-  const match = clean ? models.find((m) => m.value === clean || m.label === wanted) : undefined;
+  const match = findModel(models, wanted);
   const list = match?.efforts?.length ? match.efforts : [...new Set(models.flatMap((m) => m.efforts ?? []))];
   const found = list.filter((e) => e.toLowerCase().includes(typed.toLowerCase())).map((e) => ({ name: e, value: e }));
   return typed && !found.length ? [{ name: typed, value: typed }] : found;

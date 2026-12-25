@@ -74,8 +74,8 @@ export class CodexBackend implements Backend {
     return this.session(run);
   }
 
-  async ask({ session, cwd, model }: SessionRef, question: string): Promise<{ text: string; session: SessionId }> {
-    const clean = splitModel(model, undefined);
+  async ask({ session, cwd, model, effort }: SessionRef, question: string): Promise<{ text: string; session: SessionId }> {
+    const clean = splitModel(model, effort);
     const answer: string[] = [];
     let end: (turn: Json) => void = () => {};
     const ended = new Promise<Json>((resolve) => (end = resolve));

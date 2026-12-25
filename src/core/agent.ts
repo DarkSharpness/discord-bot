@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Answer, Backend, ContextReport, Event, LaunchSpec, Outcome, RunRef, Session, TurnId } from './backend.ts';
+import { findModel, type Answer, type Backend, type ContextReport, type Event, type LaunchSpec, type Outcome, type RunRef, type Session, type TurnId } from './backend.ts';
 import { UserError } from './errors.ts';
 import { isWaiting, nextInput, prune, stateAfterTurn, stateAfterVerdict, type Input, type InputId, type InputState, type Verdict } from './input.ts';
 import { queuedInputs, statusOf, type AgentRecord, type Display, type Run, type Status } from './record.ts';
@@ -227,9 +227,7 @@ export class Agent {
   /** Validate against the backend's known efforts for this model when no live setter validates it. */
   private async checkEffort(effort: string): Promise<void> {
     const models = await this.backend.models().catch(() => []);
-    const { model } = this.record;
-    const cleanModel = model?.replace(/:[^:]+$/, '').trim();
-    const match = cleanModel ? models.find((m) => m.value === cleanModel) : undefined;
+    const match = findModel(models, this.record.model);
     const supported = match?.efforts?.length ? match.efforts : [...new Set(models.flatMap((m) => m.efforts ?? []))];
     if (supported.length && !supported.includes(effort)) {
       throw new UserError(`Reasoning effort "${effort}" is not supported${match ? ` by ${match.value}` : ''}. Supported: ${supported.join(', ')}.`);

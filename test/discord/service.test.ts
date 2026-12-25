@@ -484,6 +484,13 @@ describe('managing agents', { concurrency: 4 }, () => {
     assert.ok((await d.complete(d.general, 'bob', 'new', 'model', { model: 'my-model' })).includes('my-model'));
     assert.deepEqual(await d.complete(d.general, 'bob', 'new', 'effort'), ['low', 'medium', 'high']);
     assert.deepEqual(await d.complete(room, 'bob', 'effort', 'level', { level: 'hi' }), ['high']);
+    d.service['o'].backends.get('fake')!.models = async () => [
+      { value: 'alpha', label: 'Alpha — alpha', efforts: ['low', 'high'] },
+      { value: 'beta', label: 'Beta — beta', efforts: ['low', 'medium', 'high', 'xhigh'] },
+    ];
+    assert.deepEqual(await d.complete(d.general, 'bob', 'new', 'effort', { model: 'alpha' }), ['low', 'high']);
+    assert.deepEqual(await d.complete(d.general, 'bob', 'new', 'effort', { model: 'alpha-high' }), ['low', 'high']);
+    assert.deepEqual(await d.complete(d.general, 'bob', 'new', 'effort', { model: 'beta:xhigh' }), ['low', 'medium', 'high', 'xhigh']);
     assert.deepEqual(await d.complete(room, 'bob', 'fork', 'channel'), [d.general.id]);
     assert.deepEqual(await d.complete(room, 'owner', 'fork', 'channel'), [d.general.id, secret.id]);
     assert.deepEqual(await d.complete(room, 'stranger', 'fork', 'channel'), []);
