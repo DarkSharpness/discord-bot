@@ -47,7 +47,11 @@ export class World {
       limits: () => this.limits,
       reachable: async (from) => this.fleet.all.filter((a) => a !== from && !a.record.owner).map((agent) => ({ agent, name: agent.record.name })),
       createPeer: (by, { id, name, backend, dir: cwd, model }) => this.fleet.create(newRecord({ id, name, backend, cwd, model, profile: by.record.profile, parent: by.record.id })),
-      readable: () => this.fleet.all.map((agent) => ({ agent, channel: '#general' })),
+      readable: () => this.fleet.all.map((agent) => ({
+        id: agent.record.id, name: agent.record.name, backend: agent.record.backend, cwd: agent.record.cwd,
+        ...(agent.record.model && { model: agent.record.model }), ...(agent.record.session && { session: agent.record.session }),
+        channel: '#general', status: agent.status,
+      })),
       messages: async () => [],
       link: (agent, message) => `https://chat/${agent.record.name}/${message}`,
       directory: async (_, path) => path,

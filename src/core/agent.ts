@@ -43,6 +43,7 @@ export class Agent {
   private following: Promise<void> = Promise.resolve();
   private launching: Promise<void> | undefined;
   private stopping: Promise<void> | undefined;
+  private restarting = false;
   /** This relay process cannot follow the current run. The run itself may be fine. */
   private lost = false;
   private readonly closed = new AbortController();
@@ -167,10 +168,19 @@ export class Agent {
     }
   }
 
+  get isRestarting(): boolean {
+    return this.restarting;
+  }
+
   async restart(changes: Partial<Pick<AgentRecord, 'model' | 'effort' | 'profile'>> = {}): Promise<void> {
-    await this.stop();
-    Object.assign(this.record, changes);
-    await this.start();
+    this.restarting = true;
+    try {
+      await this.stop();
+      Object.assign(this.record, changes);
+      await this.start();
+    } finally {
+      this.restarting = false;
+    }
   }
 
   /** End the running turn and nothing else; the queue goes on with its next input. */

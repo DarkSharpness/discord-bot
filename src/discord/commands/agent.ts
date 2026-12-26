@@ -7,7 +7,9 @@ import { cutLines, PRIVATE } from '../ui.ts';
 import { here, text, type Command } from './context.ts';
 
 export const interrupt: Command = async (c, i) => {
-  const { agent } = here(c, i);
+  const thread = here(c, i);
+  const { agent } = thread;
+  await thread.noteHuman();
   await i.deferReply(PRIVATE);
   await agent.interrupt();
   const { waiting } = agent;
@@ -18,6 +20,7 @@ export const restart: Command = async (c, i) => {
   const thread = here(c, i);
   const { agent } = thread;
   c.access.mustManage(thread, i.user.id, 'restart');
+  await thread.noteHuman();
   await i.deferReply(PRIVATE);
   const profile = (text(i, 'mode') as Profile | undefined) ?? agent.record.profile;
   const typed = text(i, 'model');
@@ -41,6 +44,7 @@ export const effort: Command = async (c, i) => {
     });
   }
   c.access.mustManage(thread, i.user.id, 'change effort for');
+  await thread.noteHuman();
   await i.deferReply(PRIVATE);
   const how = await c.fleet.setEffort(agent, level);
   if (how === 'live') {
@@ -60,6 +64,7 @@ export const kill: Command = async (c, i) => {
   const { agent } = thread;
   c.access.mustManage(thread, i.user.id, 'stop');
   if (!agent.record.run) throw new UserError(`${agent.record.name} is not running.`);
+  await thread.noteHuman();
   await i.deferReply(PRIVATE);
   await c.fleet.stop(agent);
   return i.editReply(`Stopped ${agent.record.name}. Its conversation is kept; /restart resumes it.`);
@@ -77,6 +82,7 @@ export const close: Command = async (c, i) => {
 export const rename: Command = async (c, i) => {
   const thread = here(c, i);
   c.access.mustManage(thread, i.user.id, 'rename');
+  await thread.noteHuman();
   const old = thread.agent.record.name;
   await i.deferReply();
   const titled = await c.threads.rename(thread, text(i, 'name')!);
@@ -86,6 +92,7 @@ export const rename: Command = async (c, i) => {
 export const listen: Command = async (c, i) => {
   const thread = here(c, i);
   c.access.mustManage(thread, i.user.id, 'change listening for');
+  await thread.noteHuman();
   const on = i.options.getBoolean('on', true);
   thread.record.listen = on;
   await thread.save();
@@ -100,6 +107,7 @@ const MAX_AVATAR_BYTES = 8 << 20;
 export const avatar: Command = async (c, i) => {
   const thread = here(c, i);
   c.access.mustManage(thread, i.user.id, 'change the avatar of');
+  await thread.noteHuman();
   const { name, backend } = thread.agent.record;
   const image = i.options.getAttachment('image');
   const url = text(i, 'url');

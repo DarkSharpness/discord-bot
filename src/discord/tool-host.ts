@@ -4,8 +4,11 @@ import type { Config } from '../config.ts';
 import type { Agent } from '../core/agent.ts';
 import { UserError } from '../core/errors.ts';
 import type { Fleet } from '../core/fleet.ts';
-import { asked, type Limits, type NewAgent, type ThreadMessage, type ToolHost } from '../tools/tool.ts';
+import type { AgentId } from '../core/input.ts';
+import { workOf } from '../tools/describe.ts';
+import { asked, type Limits, type NewAgent, type ReadableSession, type ThreadMessage, type ToolHost } from '../tools/tool.ts';
 import type { Access } from './access.ts';
+import type { Archive } from './archive.ts';
 import { unfold } from './folded.ts';
 import type { Folders } from './folders.ts';
 import type { Model } from '../core/backend.ts';
@@ -19,6 +22,7 @@ export interface ToolHostOptions {
   fleet: Fleet;
   threads: Threads;
   access: Access;
+  archive: Archive;
   folders: Folders;
   settings: ServerSettings;
 }
@@ -60,23 +64,59 @@ export class DiscordToolHost implements ToolHost {
     return this.reachableNow(from);
   }
 
-  readable(by: Agent): { agent: Agent; channel: string }[] {
-    const { threads, access } = this.o;
-    return threads.inGuild(this.threadOf(by).record.guild).filter((t) => access.isPublic(t)).map((t) => ({ agent: t.agent, channel: access.parentName(t) }));
+  readable(by: Agent, options: { archived?: boolean } = {}): ReadableSession[] {
+    const { threads, access, archive } = this.o;
+    const { guild } = this.threadOf(by).record;
+    const active: ReadableSession[] = threads.inGuild(guild)
+      .filter((t) => access.isPublic(t))
+      .map((t) => {
+        const { id, name, backend, model, cwd, session } = t.agent.record;
+        return { id, name, backend, ...(model && { model }), cwd, ...(session && { session }), channel: access.parentName(t), status: workOf(t.agent).text };
+      });
+    if (!options.archived) return active;
+    const archived: ReadableSession[] = archive.inGuild(guild).flatMap((e) => {
+      const channel = access.archivedChannel(e);
+      if (!channel) return [];
+      const at = new Date(e.closedAt).toISOString().slice(0, 16).replace('T', ' ');
+      return [{
+        id: e.id, name: e.name, backend: e.backend, ...(e.model && { model: e.model }), cwd: e.cwd,
+        ...(e.session && { session: e.session }), channel, status: `archived (${at}Z)`, archived: true, closedAt: e.closedAt,
+      }];
+    });
+    return [...active, ...archived];
   }
 
-  async messages(agent: Agent, limit: number, before?: string): Promise<ThreadMessage[]> {
-    const { id, messagesDir } = this.threadOf(agent);
-    const channel = await this.o.client.channels.fetch(id);
-    if (!channel?.isTextBased()) throw new UserError(`The thread of ${agent.record.name} is not available.`);
+  async messages(by: Agent, sessionId: AgentId, limit: number, before?: string): Promise<ThreadMessage[]> {
+    const { threads, access, archive, client } = this.o;
+    const { guild } = this.threadOf(by).record;
+    const active = threads.of(sessionId);
+    if (active) {
+      if (active.record.guild !== guild || !access.isPublic(active)) throw new UserError(`There is no public agent thread "${sessionId}" in this server.`);
+      const channel = await client.channels.fetch(active.id);
+      if (!channel?.isTextBased()) throw new UserError(`The thread of ${active.agent.record.name} is not available.`);
+      const found = await channel.messages.fetch({ limit, before });
+      return Promise.all([...found.values()].map(async (m) => {
+        // Folding is for people: an agent reads the whole text.
+        const text = await unfold(m, active.messagesDir);
+        return {
+          id: m.id, at: m.createdTimestamp, author: m.member?.displayName ?? m.author.displayName,
+          text: text ? `${m.content}\n${text}` : m.content, files: [...m.attachments.values()].map((a) => a.name),
+        };
+      }));
+    }
+    const entry = archive.get(sessionId);
+    if (!entry || entry.guild !== guild || entry.privately) throw new UserError(`There is no public agent thread "${sessionId}" in this server.`);
+    const channel = await client.channels.fetch(entry.threadId).catch(() => null);
+    const parent = channel && !channel.isDMBased() && channel.isThread() ? channel.parent : undefined;
+    const isPublic = !!channel && !channel.isDMBased() && channel.guildId === guild
+      && channel.type !== ChannelType.PrivateThread
+      && !!parent?.permissionsFor(parent.guild.roles.everyone)?.has('ViewChannel');
+    if (!isPublic || !channel.isTextBased()) throw new UserError(`There is no public agent thread "${entry.name}" in this server.`);
+    // Reading an archived thread must not unarchive it.
     const found = await channel.messages.fetch({ limit, before });
-    return Promise.all([...found.values()].map(async (m) => {
-      // Folding is for people: an agent reads the whole text.
-      const text = await unfold(m, messagesDir);
-      return {
-        id: m.id, at: m.createdTimestamp, author: m.member?.displayName ?? m.author.displayName,
-        text: text ? `${m.content}\n${text}` : m.content, files: [...m.attachments.values()].map((a) => a.name),
-      };
+    return [...found.values()].map((m) => ({
+      id: m.id, at: m.createdTimestamp, author: m.member?.displayName ?? m.author.displayName,
+      text: m.content, files: [...m.attachments.values()].map((a) => a.name),
     }));
   }
 

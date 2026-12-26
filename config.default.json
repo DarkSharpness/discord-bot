@@ -40,5 +40,9 @@
   "subagentMinutes": 30,
   "maxReplyParts": 4,
   "maxUploadBytes": 10485760,
+  "autoCloseStoppedMinutes": {
+    "unattended": 0,
+    "human": null
+  },
   "terminal": { "width": 120, "height": 40 }
 }

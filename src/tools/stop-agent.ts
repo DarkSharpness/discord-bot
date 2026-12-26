@@ -3,7 +3,7 @@ import { child, optional, plainName, subagent, type Tool } from './tool.ts';
 export const stopAgent: Tool = {
   name: 'stop_agent',
   description:
-    'Stop an agent; its thread, conversation and waiting messages stay, and a person can /restart it. ' +
+    'Stop an agent; threads with human participation stay so a person can /restart them, while unattended threads may auto-archive (keeping history readable). ' +
     'Without `name`, you stop yourself once this turn ends (when your work is finished). With `name`, you stop an agent you started, or end the current work of a subagent from spawn_subagent (its conversation is kept).',
   properties: { name: { type: 'string', description: 'An agent or subagent you started (omit to stop yourself)' } },
   async run(call, args) {

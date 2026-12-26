@@ -553,17 +553,108 @@ describe('agents among each other', { concurrency: 4 }, () => {
     assert.equal(d.service['c'].fleet.get('sub')!.record.profile, 'plan');
   });
 
-  test('the reader reads public threads, if it was enabled', async (d) => {
+  test('the reader reads public threads, active and archived, if it was enabled', async (d, dir) => {
     const hidden = new FakeChannel(d.guild, 'hidden', ['ann']);
-    const [{ agent }, plain] = [await d.agent('one', { options: { mcps: 'discord-reader' } }), await d.agent('two', { options: { prompt: 'reply HELLO' } })];
-    await d.agent('three', { channel: hidden });
-    await shows(plain.room, /HELLO$/);
+    const [{ agent }, plain, priv] = [
+      await d.agent('one', { options: { mcps: 'discord-reader' } }),
+      await d.agent('two', { options: { prompt: 'reply HELLO' } }),
+      await d.agent('three', { channel: hidden, options: { prompt: 'reply SECRET' } }),
+    ];
+    await shows(plain.room, /^\*\*two\*\*\nHELLO$/);
+    await shows(priv.room, /^\*\*three\*\*\nSECRET$/);
     const list = await tool(d, agent, 'list_readable_sessions');
     assert.match(list, /two \[id: .*#general/);
     assert.doesNotMatch(list, /three/);
     assert.match(await tool(d, agent, 'read_session', { target: 'two' }), /bot: \*\*two\*\*\nHELLO/);
     await assert.rejects(tool(d, agent, 'read_session', { target: 'three' }), /no public agent thread/);
     await assert.rejects(tool(d, plain.agent, 'read_session', { target: 'one' }), /not enabled/);
+
+    // Once closed, public threads remain discoverable (include_archived) and readable without unarchiving, also after a relay restart.
+    const twoSession = plain.agent.record.session!;
+    await d.use(plain.room, 'ann', 'close');
+    await d.use(priv.room, 'ann', 'close');
+    assert.equal(plain.room.archived, true);
+    assert.doesNotMatch(await tool(d, agent, 'list_readable_sessions'), /\btwo\b/);
+    const withArchived = await tool(d, agent, 'list_readable_sessions', { include_archived: true });
+    assert.match(withArchived, new RegExp(`two \\[id: .*archived.*#general[\\s\\S]*session_id: ${twoSession}`));
+    assert.doesNotMatch(withArchived, /three/);
+    assert.match(await tool(d, agent, 'list_readable_sessions', { include_archived: true, query: twoSession.slice(0, 8) }), /\btwo\b/);
+    assert.match(await tool(d, agent, 'read_session', { target: 'two' }), /bot: \*\*two\*\*\nHELLO/);
+    assert.equal(plain.room.archived, true);
+    await assert.rejects(tool(d, agent, 'read_session', { target: 'three' }), /no public agent thread/);
+
+    const next = await d.restarted(dir);
+    const readerAfter = next.service.threads.of(agent.record.id)!.agent;
+    assert.match(await tool(next, readerAfter, 'list_readable_sessions', { include_archived: true }), /\btwo\b.*archived/);
+    assert.match(await tool(next, readerAfter, 'read_session', { target: 'two' }), /bot: \*\*two\*\*\nHELLO/);
+    assert.equal(plain.room.archived, true);
+  });
+
+  test('unattended spawned threads auto-close on clean stop while human-participated, crashed, waiting, or restarting ones stay', async (d, dir) => {
+    const { agent: lead } = await d.agent('lead', { options: { mcps: 'discord-reader' } });
+    // 1. Default config (unattended: 0, human: null): unattended worker auto-closes after posting its final reply and stays readable in archive.
+    await tool(d, lead, 'spawn_agent', { name: 'w1', dir: d.work, task: 'reply DONE1' }, 'w1');
+    const w1 = d.service.threads.all.find((t) => t.agent.record.name === 'w1')!;
+    const w1Room = d.client.channels.cache.get(w1.id) as FakeThread;
+    await shows(w1Room, /^\*\*w1\*\*\nDONE1$/);
+    await tool(d, w1.agent, 'stop_agent');
+    await until(() => w1Room.archived && !d.service.threads.of('w1'), 'w1 auto-closed');
+    assert.match(w1Room.text, /stopped and archived/);
+    assert.equal(existsSync(join(dir, 'data/fleet', 'w1')), false);
+    assert.match(await tool(d, lead, 'read_session', { target: 'w1' }), /DONE1/);
+
+    // 2. Restarting an unattended worker must not auto-close it mid-restart.
+    await tool(d, lead, 'spawn_agent', { name: 'w2', dir: d.work, task: 'reply HI2' }, 'w2');
+    const w2 = d.service.threads.all.find((t) => t.agent.record.name === 'w2')!;
+    await shows(d.client.channels.cache.get(w2.id) as FakeThread, /^\*\*w2\*\*\nHI2$/);
+    await d.service['c'].fleet.restart(w2.agent, { effort: 'high' });
+    assert.ok(d.service.threads.of('w2') && w2.agent.record.run);
+
+    // 3. Unexpected crash (non-zero exit) on unattended worker does not auto-close.
+    d.processOf(w2.agent).kill(1);
+    await until(() => w2.agent.status === 'stopped' && !w2.agent.record.outbox.length, 'w2 crash');
+    await d.service.closeStopped(Date.now() + 60_000);
+    assert.ok(d.service.threads.of('w2'));
+
+    // 4. Unattended worker stopped while a message waits in queue does not auto-close.
+    await tool(d, lead, 'spawn_agent', { name: 'w3', dir: d.work, task: 'sleep 60000' }, 'w3');
+    const w3 = d.service.threads.all.find((t) => t.agent.record.name === 'w3')!;
+    await until(() => w3.agent.status === 'working', 'w3 busy');
+    await tool(d, lead, 'send_message', { to: 'w3', message: 'follow-up' }, 'f1');
+    await tool(d, lead, 'stop_agent', { name: 'w3' });
+    await until(() => w3.agent.status === 'stopped' && !w3.agent.record.outbox.length, 'w3 stopped');
+    await d.service.closeStopped(Date.now() + 60_000);
+    assert.ok(d.service.threads.of('w3'));
+
+    // 5. Human participation (e.g. a person speaking or /kill) switches a spawned thread to the `human` delay.
+    await tool(d, lead, 'spawn_agent', { name: 'w4', dir: d.work, task: 'reply HI4' }, 'w4');
+    const w4 = d.service.threads.all.find((t) => t.agent.record.name === 'w4')!;
+    const w4Room = d.client.channels.cache.get(w4.id) as FakeThread;
+    await shows(w4Room, /^\*\*w4\*\*\nHI4$/);
+    d.say(w4Room, 'ann', '// taking a look');
+    await until(() => w4.record.humanParticipated === true, 'human noted');
+    await tool(d, lead, 'stop_agent', { name: 'w4' });
+    await until(() => w4.agent.status === 'stopped' && !w4.agent.record.outbox.length, 'w4 stopped');
+    await d.service.closeStopped(Date.now() + 10 * 24 * 3600_000);
+    assert.ok(d.service.threads.of('w4') && !w4Room.archived);
+
+    // 6. Non-zero configurable delays close unattended and human threads at their respective thresholds.
+    d.config.autoCloseStoppedMinutes = { unattended: 5, human: 60 };
+    await tool(d, lead, 'spawn_agent', { name: 'w5', dir: d.work, task: 'reply HI5' }, 'w5');
+    const w5 = d.service.threads.all.find((t) => t.agent.record.name === 'w5')!;
+    await shows(d.client.channels.cache.get(w5.id) as FakeThread, /^\*\*w5\*\*\nHI5$/);
+    await tool(d, lead, 'stop_agent', { name: 'w5' });
+    await until(() => w5.agent.status === 'stopped' && !w5.agent.record.outbox.length && w5.record.stoppedAt !== undefined, 'w5 stopped');
+    const t0 = w5.record.stoppedAt!;
+    await d.service.closeStopped(t0 + 4 * 60_000);
+    assert.ok(d.service.threads.of('w5'));
+    await d.service.closeStopped(t0 + 5 * 60_000);
+    assert.equal(d.service.threads.of('w5'), undefined);
+    // w4 (humanParticipated) closes once 60 minutes pass from its stoppedAt.
+    await d.service.closeStopped(w4.record.stoppedAt! + 59 * 60_000);
+    assert.ok(d.service.threads.of('w4'));
+    await d.service.closeStopped(w4.record.stoppedAt! + 60 * 60_000);
+    assert.equal(d.service.threads.of('w4'), undefined);
   });
 
   test('/peers opens the way to another server', async (d) => {

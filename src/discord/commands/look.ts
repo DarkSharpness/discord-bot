@@ -126,6 +126,7 @@ export async function screenButton(c: Context, i: ButtonInteraction, pressed?: s
 export const keys: Command = async (c, i) => {
   c.access.ownerOnly(i.user.id, 'Pressing keys in the terminal');
   const thread = here(c, i);
+  await thread.noteHuman();
   const typed = text(i, 'keys')!.split(/\s+/);
   await c.tmux.sendKeys(terminal(thread), typed);
   return i.reply({ content: `Pressed \`${typed.join(' ')}\` in the terminal of ${thread.agent.record.name}.`, ...PRIVATE });

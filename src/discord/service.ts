@@ -10,6 +10,7 @@ import { UserError } from '../core/errors.ts';
 import { Fleet } from '../core/fleet.ts';
 import type { Input } from '../core/input.ts';
 import type { AgentRecord, Display } from '../core/record.ts';
+import { pendingTodos } from '../core/todo.ts';
 import { lockHolder } from '../host/lock.ts';
 import type { Tmux } from '../host/tmux.ts';
 import { ToolCalls } from '../tools/calls.ts';
@@ -17,6 +18,7 @@ import { TOOL_SETS } from '../tools/index.ts';
 import { agentInstructions, SUBAGENT_INSTRUCTIONS } from '../tools/instructions.ts';
 import { notify, Supervisor } from '../tools/notices.ts';
 import { Access } from './access.ts';
+import { Archive } from './archive.ts';
 import { FORK_HERE } from './commands.ts';
 import { autocomplete } from './commands/autocomplete.ts';
 import type { Context } from './commands/context.ts';
@@ -28,11 +30,12 @@ import type { ServerSettings } from './settings.ts';
 import type { AgentThread } from './thread.ts';
 import { Threads } from './threads.ts';
 import { DiscordToolHost } from './tool-host.ts';
-import { discreet, PRIVATE } from './ui.ts';
+import { cutLines, discreet, PRIVATE } from './ui.ts';
 
 const TOOL_SERVER = join(import.meta.dirname, '../tools/server.ts');
 const DIRECTORY_MS = 10_000;
 const REMINDER_MS = 30_000;
+const CLOSE_MS = 30_000;
 /** How often to look for agents that have been silent. */
 const SILENCE_MS = 5000;
 const MAX_ATTACHMENT_BYTES = 25 << 20;
@@ -49,11 +52,13 @@ export interface ServiceOptions {
 export class Service {
   private readonly o: ServiceOptions;
   private readonly c: Context;
+  private readonly archive: Archive;
   private readonly host: DiscordToolHost;
   private readonly calls: ToolCalls;
   private supervisor: Supervisor | undefined;
   private directoryTimer: NodeJS.Timeout | undefined;
   private reminderTimer: NodeJS.Timeout | undefined;
+  private closeTimer: NodeJS.Timeout | undefined;
   private silenceTimer: NodeJS.Timeout | undefined;
   /** What the directory files say now. */
   private readonly directories = new Map<string, string>();
@@ -69,10 +74,14 @@ export class Service {
       show: (agent, item) => this.show(agent, item),
     });
     const access = new Access(client, config);
+    const archive = new Archive(config.dataDir);
     const folders = new Folders(config, (user) => access.isOwner(user));
-    const threads = new Threads({ client, config, fleet, access, folders, log });
+    const onAutoClose = (thread: AgentThread) => setImmediate(() =>
+      void thread.agent.saved().then(() => this.closeStopped(Date.now())).catch((error: Error) => log(`${thread.agent.record.name}: auto-close failed: ${error.message}`)));
+    const threads = new Threads({ client, config, fleet, access, archive, folders, onAutoClose, log });
+    this.archive = archive;
     this.c = { client, config, fleet, threads, access, folders, settings, tmux };
-    this.host = new DiscordToolHost({ client, config, fleet, threads, access, folders, settings });
+    this.host = new DiscordToolHost({ client, config, fleet, threads, access, archive, folders, settings });
     this.calls = new ToolCalls(this.host, log);
   }
 
@@ -84,6 +93,7 @@ export class Service {
   async load(): Promise<void> {
     await this.c.fleet.load();
     await this.c.threads.load();
+    await this.archive.load();
   }
 
   /** Pick up all agents. Needs a client that is logged in. */
@@ -95,8 +105,36 @@ export class Service {
     this.supervisor = new Supervisor(fleet, () => this.host.limits(), this.o.log);
     this.directoryTimer = setInterval(() => this.writeDirectories(), DIRECTORY_MS).unref();
     this.reminderTimer = setInterval(() => void this.remind(Date.now()), REMINDER_MS).unref();
+    this.closeTimer = setInterval(() => void this.closeStopped(Date.now()), CLOSE_MS).unref();
+    void this.closeStopped(Date.now());
     for (const thread of this.c.threads.all) void thread.tidy();
     this.silenceTimer = setInterval(() => this.lookAtSilence(Date.now()), SILENCE_MS).unref();
+  }
+
+  /** Auto-close cleanly stopped threads past their configured delay. */
+  async closeStopped(now: number): Promise<void> {
+    for (const thread of this.c.threads.all) {
+      if (thread.agent.record.run) {
+        if (thread.record.stoppedAt !== undefined) {
+          delete thread.record.stoppedAt;
+          await thread.save();
+        }
+        continue;
+      }
+      const { stoppedAt } = thread.record;
+      if (stoppedAt === undefined || thread.agent.record.outbox.length || !thread.canAutoClose()) continue;
+      const delay = thread.autoCloseDelayMs();
+      if (delay === null || now - stoppedAt < delay) continue;
+      try {
+        if (delay > 0) {
+          const left = pendingTodos(thread.agent).map((t) => `- ${t.text}`);
+          await thread.notice(cutLines([`-# 📦 **${thread.agent.record.name}** auto-closed after being stopped.`, ...(left.length ? ['Still to do were:', ...left] : [])])).catch(() => {});
+        }
+        await this.c.threads.close(thread);
+      } catch (error) {
+        this.o.log(`${thread.agent.record.name}: auto-close failed: ${(error as Error).message}`);
+      }
+    }
   }
 
   /** Say what agents are at that have been silent for long. */
@@ -114,6 +152,7 @@ export class Service {
   stop(): void {
     clearInterval(this.directoryTimer);
     clearInterval(this.reminderTimer);
+    clearInterval(this.closeTimer);
     clearInterval(this.silenceTimer);
     this.supervisor?.stop();
     this.calls.stop();
@@ -190,6 +229,7 @@ export class Service {
   async onMessage(m: Message<true>): Promise<void> {
     const thread = this.c.threads.in(m.channelId);
     if (!thread || m.author.bot || m.webhookId || !this.c.access.isAllowed(m.author.id, m.guildId)) return;
+    await thread.noteHuman();
     const { mentioned, text } = this.mentions(m);
     const addressed = mentioned || (!!m.reference?.messageId && thread.record.posted.includes(m.reference.messageId));
     if (!forAgent({ addressed, listening: !!thread.record.listen, requireMention: this.o.config.requireMention, text })) return;
@@ -233,7 +273,10 @@ export class Service {
     const name = emoji.name?.replace(/\uFE0F/g, '');
     if (!thread || (name !== '↩' && name !== '⏩') || !this.c.access.isAllowed(user, thread.record.guild)) return;
     const input = thread.agent.record.inputs.find((i) => i.ref === message.id);
-    if (input && (input.origin.type !== 'person' || input.origin.user === user)) await (name === '⏩' ? thread.agent.hurry(input.id) : thread.agent.recall(input.id));
+    if (input && (input.origin.type !== 'person' || input.origin.user === user)) {
+      await thread.noteHuman();
+      await (name === '⏩' ? thread.agent.hurry(input.id) : thread.agent.recall(input.id));
+    }
   }
 
   async onInteraction(i: Interaction): Promise<void> {

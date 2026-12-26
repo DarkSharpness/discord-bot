@@ -11,6 +11,7 @@ import { UserError } from '../core/errors.ts';
 import type { Fleet } from '../core/fleet.ts';
 import { newRecord } from '../core/record.ts';
 import type { Access } from './access.ts';
+import type { Archive } from './archive.ts';
 import { identityOf } from './avatars.ts';
 import { DiscordChat } from './chat.ts';
 import { Links } from './links.ts';
@@ -50,7 +51,9 @@ export class Threads {
   private readonly config: Config;
   private readonly fleet: Fleet;
   private readonly access: Access;
+  private readonly archive: Archive;
   private readonly folders: Folders;
+  private readonly onAutoClose: ((thread: AgentThread) => void) | undefined;
   private readonly log: (message: string) => void;
   private readonly poster: Poster;
   private readonly links = new Links();
@@ -58,13 +61,16 @@ export class Threads {
   /** Names of agents that are being created, by server. */
   private readonly reserved = new Set<string>();
   private readonly opening = new Set<string>();
+  private readonly closing = new Set<AgentId>();
 
-  constructor(o: { client: Client; config: Config; fleet: Fleet; access: Access; folders: Folders; log(message: string): void }) {
+  constructor(o: { client: Client; config: Config; fleet: Fleet; access: Access; archive: Archive; folders: Folders; onAutoClose?(thread: AgentThread): void; log(message: string): void }) {
     this.client = o.client;
     this.config = o.config;
     this.fleet = o.fleet;
     this.access = o.access;
+    this.archive = o.archive;
     this.folders = o.folders;
+    this.onAutoClose = o.onAutoClose;
     this.log = o.log;
     this.poster = new Poster(o.client, o.config.agentIdentities);
   }
@@ -87,6 +93,7 @@ export class Threads {
       identity: (other) => identityOf(this.client, this.config, other, this.of(other.record.id)),
       other: (id) => this.of(id),
       links: this.links,
+      onAutoClose: this.onAutoClose,
       log: this.log,
     });
     this.byAgent.set(agent.record.id, thread);
@@ -152,7 +159,10 @@ export class Threads {
     this.fleet.backend(backend);
     const channel = await this.newThread(o, name);
     // The record of the thread first: an agent without one could not be shown.
-    const document = new Document(join(this.fleet.dirOf(id), FILE), newThreadRecord({ channel: channel.id, guild: channel.guildId, manager: o.manager, listen: o.listen, avatar: o.avatar }));
+    const document = new Document(join(this.fleet.dirOf(id), FILE), newThreadRecord({
+      channel: channel.id, guild: channel.guildId, manager: o.manager, listen: o.listen, avatar: o.avatar,
+      humanParticipated: !parent,
+    }));
     await document.save();
     const agent = await this.fleet.create(newRecord({ id, name, backend, cwd, model, effort, profile, parent, ...(mcps && { mcps }), ...(start && { start }) }));
     const thread = this.add(agent, document);
@@ -224,14 +234,37 @@ export class Threads {
     return !!channel?.isThread() && channel.setName(name).then(() => true, () => false);
   }
 
-  /** Stop the agent, forget it, and archive its thread. */
+  /** Stop the agent, record lightweight archive metadata, forget it, and archive its thread. */
   async close(thread: AgentThread): Promise<void> {
-    const { id } = thread.agent.record;
-    await this.fleet.stop(thread.agent);
-    await thread.close();
-    await this.fleet.remove(id);
-    this.byAgent.delete(id);
-    const channel = await this.client.channels.fetch(thread.id).catch(() => null);
-    if (channel?.isThread()) await channel.setArchived(true).catch(() => {});
+    const { record } = thread.agent;
+    const { id } = record;
+    if (this.closing.has(id) || !this.byAgent.has(id)) return;
+    this.closing.add(id);
+    try {
+      const scope = this.access.scope(thread.id);
+      await this.fleet.stop(thread.agent);
+      await this.archive.add({
+        id,
+        name: record.name,
+        guild: thread.record.guild,
+        threadId: thread.id,
+        ...(scope.parentId && { channelId: scope.parentId }),
+        ...(scope.privateThreadId && { privately: true }),
+        backend: record.backend,
+        ...(record.model && { model: record.model }),
+        ...(record.effort && { effort: record.effort }),
+        cwd: record.cwd,
+        ...(record.session && { session: record.session }),
+        ...(record.parent && { parent: record.parent }),
+        closedAt: Date.now(),
+      }).catch((error: Error) => this.log(`${record.name}: could not record archive: ${error.message}`));
+      await thread.close();
+      await this.fleet.remove(id);
+      this.byAgent.delete(id);
+      const channel = await this.client.channels.fetch(thread.id).catch(() => null);
+      if (channel?.isThread()) await channel.setArchived(true).catch(() => {});
+    } finally {
+      this.closing.delete(id);
+    }
   }
 }

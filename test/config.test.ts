@@ -37,3 +37,15 @@ test('an installation overrides the defaults key by key', async (t) => {
 test('a mode that is no permission profile is refused, not replaced', async (t) => {
   await assert.rejects(load(t, { allowedUsers: [1], agents: { claude: { mode: 'auto' } } }), /mode of "claude" is "auto"/);
 });
+
+test('autoCloseStoppedMinutes enforces valid values and unattended <= human', async (t) => {
+  const defaults = await load(t, { allowedUsers: [1] });
+  assert.deepEqual(defaults.autoCloseStoppedMinutes, { unattended: 0, human: null });
+  const both = await load(t, { allowedUsers: [1], autoCloseStoppedMinutes: { unattended: 5, human: 4320 } });
+  assert.deepEqual(both.autoCloseStoppedMinutes, { unattended: 5, human: 4320 });
+  const never = await load(t, { allowedUsers: [1], autoCloseStoppedMinutes: { unattended: null, human: null } });
+  assert.deepEqual(never.autoCloseStoppedMinutes, { unattended: null, human: null });
+  await assert.rejects(load(t, { allowedUsers: [1], autoCloseStoppedMinutes: { unattended: 60, human: 30 } }), /unattended.*<=.*human/);
+  await assert.rejects(load(t, { allowedUsers: [1], autoCloseStoppedMinutes: { unattended: null, human: 4320 } }), /unattended.*<=.*human/);
+  await assert.rejects(load(t, { allowedUsers: [1], autoCloseStoppedMinutes: { unattended: -1 } }), /non-negative number or null/);
+});

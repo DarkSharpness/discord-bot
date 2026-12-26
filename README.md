@@ -54,6 +54,7 @@ The defaults are in [`config.default.json`](config.default.json). `config.json` 
 | `agentMessageWindowMinutes` * | `10` | That window, sliding. |
 | `maxReplyParts` * | `4` | Longer replies become a preview and a file. |
 | `maxUploadBytes` * | 10 MiB | Largest file that is uploaded. |
+| `autoCloseStoppedMinutes` * | `unattended: 0`, `human: null` | Minutes after a clean stop before a thread auto-closes (`0` = at once, `null` = never; requires `unattended <= human`). Closed threads stay searchable via `discord-reader`. |
 | `terminal` | 120×40 | Size of the tmux windows. |
 
 ## Security

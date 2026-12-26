@@ -66,6 +66,22 @@ export class Access {
     return !!parentId && !isPrivate;
   }
 
+  /** Live public check for an archived thread (whose thread channel may no longer be cached). */
+  archivedChannel(entry: { threadId: string; channelId?: string; privately?: boolean }): string | undefined {
+    if (entry.privately) return undefined;
+    const cached = this.channel(entry.threadId);
+    if (cached) {
+      const { parentId, isPrivate } = this.scope(entry.threadId);
+      if (!parentId || isPrivate) return undefined;
+      const parent = cached.isThread() ? cached.parent : cached;
+      return parent ? `#${parent.name}` : undefined;
+    }
+    const parent = entry.channelId ? this.channel(entry.channelId) : undefined;
+    const everyone = parent?.permissionsFor(parent.guild.roles.everyone);
+    if (!parent || !everyone?.has('ViewChannel')) return undefined;
+    return `#${parent.name}`;
+  }
+
   parentName(thread: AgentThread): string {
     const channel = this.channel(thread.id);
     const parent = channel?.isThread() ? channel.parent : channel;

@@ -74,7 +74,16 @@ export interface Config {
   /** Replies longer than this many Discord messages are sent as a file. */
   maxReplyParts: number;
   maxUploadBytes: number;
+  /** Minutes after a clean stop before a thread auto-closes (0 = at once, null = never; unattended <= human). */
+  autoCloseStoppedMinutes: AutoCloseStoppedMinutes;
   terminal: { width: number; height: number };
+}
+
+export interface AutoCloseStoppedMinutes {
+  /** Thread with no human participation (e.g. spawned worker). */
+  unattended: number | null;
+  /** Thread a human created or participated in. */
+  human: number | null;
 }
 
 /** Shipped defaults for every setting; each installation overrides them in its own config.json. */
@@ -106,8 +115,25 @@ export const HOT_SETTINGS = [
   'subagentMinutes',
   'maxReplyParts',
   'maxUploadBytes',
+  'autoCloseStoppedMinutes',
   'mcps',
 ] as const satisfies readonly (keyof Config)[];
+
+function parseAutoCloseDelay(value: unknown, name: string, file: string): number | null {
+  if (value === null) return null;
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
+  throw new Error(`${file}: autoCloseStoppedMinutes.${name} must be a non-negative number or null`);
+}
+
+function resolveAutoClose(defaults: AutoCloseStoppedMinutes, raw: Partial<AutoCloseStoppedMinutes> | undefined, file: string): AutoCloseStoppedMinutes {
+  const merged = { ...defaults, ...raw };
+  const unattended = parseAutoCloseDelay(merged.unattended, 'unattended', file);
+  const human = parseAutoCloseDelay(merged.human, 'human', file);
+  if ((unattended ?? Infinity) > (human ?? Infinity)) {
+    throw new Error(`${file}: autoCloseStoppedMinutes.unattended (${unattended ?? 'null'}) must be <= autoCloseStoppedMinutes.human (${human ?? 'null'})`);
+  }
+  return { unattended, human };
+}
 
 export async function loadConfig(dataDir = defaultDataDir()): Promise<Config> {
   const defaults = await loadDefaults();
@@ -134,6 +160,7 @@ export async function loadConfig(dataDir = defaultDataDir()): Promise<Config> {
     ...raw,
     agents,
     mcps,
+    autoCloseStoppedMinutes: resolveAutoClose(defaults.autoCloseStoppedMinutes, raw.autoCloseStoppedMinutes, file),
     terminal: { ...defaults.terminal, ...raw.terminal },
     dataDir,
     token,

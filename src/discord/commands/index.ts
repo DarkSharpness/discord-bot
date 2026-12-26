@@ -32,6 +32,8 @@ export async function component(c: Context, i: ButtonInteraction | StringSelectM
   }
   const thread = here(c, i);
   const { agent } = thread;
+  const active = new Set(['answer', 'pick', 'write', 'resolve', 'restart', 'terminal', 'key', 'todo', 'todo-drop', 'stop-subagent']);
+  if (active.has(action)) await thread.noteHuman();
   if (action === 'answer' || action === 'pick' || action === 'write') return thread.requests.interact(i, action, argument);
   if (action === 'todo' && !i.isModalSubmit()) return todoButton(c, i, argument);
   if (!i.isButton()) return;

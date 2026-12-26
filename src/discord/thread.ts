@@ -7,6 +7,7 @@ import type { Outcome, Point, SessionId } from '../core/backend.ts';
 import type { Document } from '../core/document.ts';
 import { isWaiting, type Input, type InputId, type InputState } from '../core/input.ts';
 import type { Display } from '../core/record.ts';
+import { pendingTodos } from '../core/todo.ts';
 import { countSteps } from '../format/activity.ts';
 import { illustrate } from '../format/illustrate.ts';
 import { renderReply, type RenderOptions } from '../format/render.ts';
@@ -17,7 +18,7 @@ import { fold, isLong, sourceButton } from './folded.ts';
 import { withoutLinks, type Copy, type Links } from './links.ts';
 import { withName, type Identity, type Post } from './poster.ts';
 import { Requests, type OpenRequest } from './requests.ts';
-import { button, discreet, duration, quote, rows, type Row } from './ui.ts';
+import { button, cutLines, discreet, duration, quote, rows, type Row } from './ui.ts';
 
 export interface Avatar {
   url: string;
@@ -57,6 +58,10 @@ export interface ThreadRecord {
   /** Says for how long the agent has been silent. */
   quiet?: QuietLine;
   subagents: SubagentRun[];
+  /** Whether a human created or interacted with this thread. */
+  humanParticipated?: boolean;
+  /** When the agent cleanly stopped (and became eligible for auto-close). */
+  stoppedAt?: number;
 }
 
 export const newThreadRecord = (o: Pick<ThreadRecord, 'channel' | 'guild'> & Partial<ThreadRecord>): ThreadRecord =>
@@ -74,6 +79,7 @@ export interface ThreadOptions {
   /** The thread of the agent with this id. */
   other(id: string): AgentThread | undefined;
   links: Links;
+  onAutoClose?(thread: AgentThread): void;
   log(message: string): void;
 }
 
@@ -159,6 +165,33 @@ export class AgentThread {
 
   async save(): Promise<void> {
     if (!this.closed) await this.o.document.save();
+  }
+
+  /** Whether a human created or actively interacted with this thread. */
+  get hasHuman(): boolean {
+    return this.record.humanParticipated ?? (!this.agent.record.parent || this.agent.record.inputs.some((i) => i.origin.type === 'person'));
+  }
+
+  /** Record human participation so unattended auto-close no longer applies. */
+  async noteHuman(): Promise<void> {
+    if (this.record.humanParticipated) return;
+    this.record.humanParticipated = true;
+    await this.save();
+  }
+
+  /** Configured auto-close delay after a clean stop, in ms, or null for never. */
+  autoCloseDelayMs(): number | null {
+    const { unattended, human } = this.o.config.autoCloseStoppedMinutes;
+    const minutes = this.hasHuman ? human : unattended;
+    return minutes === null ? null : minutes * 60_000;
+  }
+
+  /** Whether this thread is cleanly stopped with nothing waiting or in doubt. */
+  canAutoClose(code?: number | null): boolean {
+    const { record } = this.agent;
+    if (record.run || this.agent.isRestarting || this.closed) return false;
+    if (code !== undefined && code !== null && code !== 0) return false;
+    return !this.agent.waiting && !record.inputs.some((i) => i.state.type === 'unknown' || i.state.type === 'sending');
   }
 
   /** Run after all earlier calls. */
@@ -293,6 +326,7 @@ export class AgentThread {
     this.unsure = false;
     this.record.shownUntil = this.record.posted.at(-1);
     await this.save();
+    if (item.type === 'exited' && this.record.stoppedAt !== undefined && this.autoCloseDelayMs() === 0) this.o.onAutoClose?.(this);
   }
 
   private async draw(item: Display): Promise<void> {
@@ -308,6 +342,7 @@ export class AgentThread {
         return this.activity.add(item.step);
       case 'tool-ended': return this.activity.ended(item.id);
       case 'turn-start':
+        delete record.stoppedAt;
         record.turn = [];
         return this.reactToWaiting();
       case 'turn-end':
@@ -359,6 +394,16 @@ export class AgentThread {
       case 'detached': return void (await this.notice(`⚠️ The relay lost its connection to **${name}** (${discreet(item.reason)}). It may still be working. /restart connects again.`));
       case 'exited':
         await this.closeCompacting();
+        if (this.canAutoClose(item.code)) {
+          record.stoppedAt = Date.now();
+          if (this.autoCloseDelayMs() === 0) {
+            const left = pendingTodos(this.agent).map((t) => `- ${t.text}`);
+            await this.notice(cutLines([`⏹️ **${name}** stopped and archived.`, ...(left.length ? ['Still to do were:', ...left] : [])]));
+            return this.reactToWaiting();
+          }
+        } else {
+          delete record.stoppedAt;
+        }
         await this.showExit(item.code);
         return this.reactToWaiting();
       case 'answer': return; // only subagents have it, and they have no thread

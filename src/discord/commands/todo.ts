@@ -14,7 +14,9 @@ const short = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 
 export const todo: Command = async (c, i) => {
   const add = text(i, 'add');
   if (add) {
-    const { agent } = here(c, i);
+    const thread = here(c, i);
+    await thread.noteHuman();
+    const { agent } = thread;
     const { id } = await addTodo(agent, { text: add, key: i.id }, i.user.id);
     return i.reply({ content: `Noted as #${id}. ${agent.record.name} is not told; it can look at the list.`, ...PRIVATE });
   }

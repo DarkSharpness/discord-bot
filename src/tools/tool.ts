@@ -1,7 +1,9 @@
 // What a relay tool is, and what it may use.
 import type { Agent } from '../core/agent.ts';
+import type { SessionId } from '../core/backend.ts';
 import { UserError } from '../core/errors.ts';
 import type { Fleet } from '../core/fleet.ts';
+import type { AgentId } from '../core/input.ts';
 import type { Input } from '../core/input.ts';
 
 export interface Limits {
@@ -33,14 +35,27 @@ export interface ToolHost {
   reachable(from: Agent): Promise<{ agent: Agent; name: string }[]>;
   /** Create a peer with a thread of its own, on behalf of the person `by` works for. It is not started. */
   createPeer(by: Agent, request: NewAgent): Promise<Agent>;
-  /** Agents whose threads `by` may read. */
-  readable(by: Agent): { agent: Agent; channel: string }[];
-  /** Messages in the thread of `agent`, the newest up to `before`. */
-  messages(agent: Agent, limit: number, before?: string): Promise<ThreadMessage[]>;
+  /** Public agent sessions (active, and optionally closed/archived) in `by`'s server. */
+  readable(by: Agent, options?: { archived?: boolean }): ReadableSession[];
+  /** Messages in the thread of a readable session (active or archived), the newest up to `before`. */
+  messages(by: Agent, sessionId: AgentId, limit: number, before?: string): Promise<ThreadMessage[]>;
   /** Where people find a message in the thread of `agent`. */
   link(agent: Agent, message: string): string | undefined;
   /** The directory `path` means for `by`, if it may start something there. */
   directory(by: Agent, path: string): Promise<string>;
+}
+
+export interface ReadableSession {
+  id: AgentId;
+  name: string;
+  backend: string;
+  model?: string;
+  cwd: string;
+  session?: SessionId;
+  channel: string;
+  status: string;
+  archived?: boolean;
+  closedAt?: number;
 }
 
 export interface ThreadMessage {

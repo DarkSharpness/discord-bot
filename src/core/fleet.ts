@@ -94,8 +94,10 @@ export class Fleet {
   /** Subagents never keep rights that their owner no longer has. */
   async restart(agent: Agent, changes: Partial<Pick<AgentRecord, 'model' | 'effort' | 'profile'>> = {}): Promise<void> {
     const { profile } = { ...agent.record, ...changes };
-    for (const subagent of this.subagentsOf(agent.record.id)) await subagent.update((record) => { record.profile = profile; });
-    await this.stop(agent);
+    for (const subagent of this.subagentsOf(agent.record.id)) {
+      await subagent.update((record) => { record.profile = profile; });
+      await subagent.stop();
+    }
     await agent.restart(changes);
   }
 
