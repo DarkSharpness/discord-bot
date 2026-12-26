@@ -9,6 +9,7 @@ import { isWaiting } from '../../core/input.ts';
 import type { Status } from '../../core/record.ts';
 import { formatTokens, renderContext } from '../../format/context.ts';
 import { screenExcerpt } from '../../format/screen.ts';
+import { canonicalTimeZone, CLEAR_TIMEZONE, defaultTimeZone, utcOffsetLabel } from '../../format/timezone.ts';
 import { expandHome } from '../folders.ts';
 import { viewPath } from '../files.ts';
 import { helpCard, type HelpTopic } from '../help.ts';
@@ -182,9 +183,30 @@ export const help: Command = async (c, i) => i.reply({ ...(await helpFor(c, i, '
 export const prefs: Command = async ({ settings }, i) => {
   const mine = (settings.data.userPrefs[i.user.id] ??= {});
   const listen = i.options.getBoolean('listen');
+  const tzInput = text(i, 'timezone');
+  let changed = false;
   if (listen !== null) {
     mine.listen = listen;
-    await settings.save();
+    changed = true;
   }
-  return i.reply({ content: `${listen === null ? 'Your defaults' : 'Saved. Your defaults'} for new agents: \`/listen\` is **${mine.listen ? 'on' : 'off'}**. A fork takes over the setting of its original.`, ...PRIVATE });
+  if (tzInput !== undefined) {
+    if (CLEAR_TIMEZONE.has(tzInput.toLowerCase())) {
+      delete mine.timezone;
+    } else {
+      const canonical = canonicalTimeZone(tzInput);
+      if (!canonical) throw new UserError(`Unknown timezone "${tzInput}". Pick an IANA timezone such as Asia/Shanghai or America/Los_Angeles.`);
+      mine.timezone = canonical;
+    }
+    changed = true;
+  }
+  if (changed) await settings.save();
+  const tz = mine.timezone ?? defaultTimeZone();
+  const tzNote = mine.timezone ? `\`${tz}\` (${utcOffsetLabel(tz)})` : `\`${tz}\` (${utcOffsetLabel(tz)}, server default)`;
+  return i.reply({
+    content: [
+      `${changed ? 'Saved. Your defaults' : 'Your defaults'} for new agents: \`/listen\` is **${mine.listen ? 'on' : 'off'}**. A fork takes over the setting of its original.`,
+      `Timezone for \`/usage\`: ${tzNote}.`,
+    ].join('\n'),
+    ...PRIVATE,
+  });
 };

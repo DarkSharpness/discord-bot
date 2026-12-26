@@ -71,14 +71,22 @@ export function replyFrom(method: string, params: Json, answer: Answer): Json {
   };
 }
 
+export function formatLimits(limits: Json): string[] {
+  const out = [limits?.primary, limits?.secondary].filter(Boolean).map(({ usedPercent, windowDurationMins: minutes, resetsAt }) =>
+    `${span(minutes)} limit: ${usedPercent}% used${resetsAt ? `, resets <t:${resetsAt}:R>` : ''}`);
+  if (limits?.credits?.hasCredits && !limits.credits.unlimited && Number(limits.credits.balance) > 0) {
+    out.push(`credits: $${limits.credits.balance}`);
+  }
+  return out;
+}
+
 export function contextReport(model: string | undefined, usage: Json, limits: Json): ContextReport {
   return {
     model,
     used: usage.last.totalTokens,
     ...(usage.modelContextWindow && { total: usage.modelContextWindow }),
     categories: [], // Codex reports no breakdown
-    limits: [limits.primary, limits.secondary].filter(Boolean).map(({ usedPercent, windowDurationMins: minutes, resetsAt }) =>
-      `${span(minutes)} limit: ${usedPercent}% used${resetsAt ? `, resets <t:${resetsAt}:R>` : ''}`),
+    limits: formatLimits(limits),
   };
 }
 

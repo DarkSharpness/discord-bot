@@ -11,6 +11,7 @@ import type { Tmux } from '../../host/tmux.ts';
 import { HostedSession } from '../hosted-session.ts';
 import type { Json } from '../journal-session.ts';
 import { SOCKET, type HostConfig } from './host.ts';
+import { formatLimits } from './protocol.ts';
 import { withServer } from './server.ts';
 
 const TESTED = ['0.180.0'];
@@ -112,6 +113,11 @@ export class CodexBackend implements Backend {
       label: `${m.displayName} — ${m.description}`,
       efforts: (m.supportedReasoningEfforts as Json[]).map((e) => e.reasoningEffort),
     }));
+  }
+
+  async accountLimits(): Promise<string[]> {
+    const { rateLimits } = await withServer(this.binary, '/', {}, (rpc) => rpc.request('account/rateLimits/read', {}));
+    return formatLimits(rateLimits);
   }
 
   untestedVersion(): Promise<string | undefined> {

@@ -7,6 +7,7 @@ import { Service } from '../../src/discord/service.ts';
 import { noSettings, type ServerSettings } from '../../src/discord/settings.ts';
 import type { AgentThread } from '../../src/discord/thread.ts';
 import type { Tmux } from '../../src/host/tmux.ts';
+import type { ReadUsageOptions, UsageResult } from '../../src/host/usage.ts';
 import { until } from './agent.ts';
 import { FakeClient, FakeGuild, FakeChannel, interaction, type Asked, type FakeMessage, type FakeThread } from './discord.ts';
 
@@ -21,6 +22,7 @@ export class Desk {
   readonly service: Service;
   readonly log: string[] = [];
   readonly keys: string[][] = [];
+  readUsage: (options: ReadUsageOptions) => Promise<UsageResult> = async () => ({ ok: false, error: 'not stubbed' });
 
   private constructor(config: Config, before?: Desk) {
     this.config = config;
@@ -35,6 +37,7 @@ export class Desk {
       settings: this.settings,
       backends: new Map([['fake', new FakeBackend(this.machine)]]),
       tmux: { capture: async () => 'the screen', sendKeys: async (_: string, keys: string[]) => void this.keys.push(keys) } as unknown as Tmux,
+      readUsage: (options) => this.readUsage(options),
       log: (message) => { this.log.push(message); if (process.env.RELAY_TEST_LOG) console.error(message); },
     });
   }
@@ -74,7 +77,7 @@ export class Desk {
     return this.config.workspaceRoots[0]!;
   }
 
-  async use(where: FakeChannel | FakeThread, user: string, command: string, options: Record<string, string | boolean> = {}, subcommand?: string): Promise<Asked> {
+  async use(where: FakeChannel | FakeThread, user: string, command: string, options: Record<string, string | boolean | number> = {}, subcommand?: string): Promise<Asked> {
     const asked = interaction(where, user, { command, options, subcommand });
     await this.service.onInteraction(asked.interaction);
     return asked;

@@ -13,6 +13,7 @@ import type { AgentRecord, Display } from '../core/record.ts';
 import { pendingTodos } from '../core/todo.ts';
 import { lockHolder } from '../host/lock.ts';
 import type { Tmux } from '../host/tmux.ts';
+import { readUsage, type ReadUsageOptions, type UsageResult } from '../host/usage.ts';
 import { ToolCalls } from '../tools/calls.ts';
 import { TOOL_SETS } from '../tools/index.ts';
 import { agentInstructions, SUBAGENT_INSTRUCTIONS } from '../tools/instructions.ts';
@@ -46,6 +47,7 @@ export interface ServiceOptions {
   settings: ServerSettings;
   backends: ReadonlyMap<string, Backend>;
   tmux: Tmux;
+  readUsage?(options: ReadUsageOptions): Promise<UsageResult>;
   log(message: string): void;
 }
 
@@ -80,7 +82,7 @@ export class Service {
       void thread.agent.saved().then(() => this.closeStopped(Date.now())).catch((error: Error) => log(`${thread.agent.record.name}: auto-close failed: ${error.message}`)));
     const threads = new Threads({ client, config, fleet, access, archive, folders, onAutoClose, log });
     this.archive = archive;
-    this.c = { client, config, fleet, threads, access, folders, settings, tmux };
+    this.c = { client, config, fleet, threads, archive, access, folders, settings, tmux, readUsage: options.readUsage ?? readUsage };
     this.host = new DiscordToolHost({ client, config, fleet, threads, access, archive, folders, settings });
     this.calls = new ToolCalls(this.host, log);
   }

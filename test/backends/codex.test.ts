@@ -160,6 +160,7 @@ describe('Codex: its own features', { concurrency: 4 }, () => {
     const { point } = r.shown.find((d) => d.type === 'turn-end')!;
     await reaches(r, await send('reply B'), 'done');
     assert.deepEqual(await r.agent.context(), { model: 'stand-in', used: 50, total: 1000, categories: [], limits: ['7-day limit: 5% used'] });
+    assert.deepEqual(await h.backend.accountLimits!(), ['7-day limit: 5% used']);
     const session = r.agent.record.session!;
     const answer = await h.backend.ask({ session, cwd: '/' }, 'reply C');
     assert.equal(answer.text, 'C');

@@ -17,7 +17,7 @@ export type Action =
   | 'screen' | 'key'
   | 'look' // opens the screen from a notice
   | 'terminal' // the command that opens a stopped agent in a terminal
-  | 'restart' | 'fork' | 'help';
+  | 'restart' | 'fork' | 'help' | 'usage';
 
 export const componentId = (action: Action, argument: string | number = ''): string => `agent:${action}:${argument}`;
 

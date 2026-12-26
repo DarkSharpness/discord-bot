@@ -61,6 +61,11 @@ export class Archive {
     return this.byId.get(id);
   }
 
+  /** All archived sessions, newest closed first. */
+  all(): ArchivedSession[] {
+    return [...this.byId.values()].sort((a, b) => b.closedAt - a.closedAt);
+  }
+
   /** Newest closed first. */
   inGuild(guild: string): ArchivedSession[] {
     return [...this.byId.values()].filter((e) => e.guild === guild).sort((a, b) => b.closedAt - a.closedAt);

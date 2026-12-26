@@ -12,11 +12,12 @@ import { ask, continueCopy, create, fork } from './create.ts';
 import { context, file, help, helpFor, keys, prefs, screen, screenButton, status, terminalCommand, subagentCard, subagents } from './look.ts';
 import { peers } from './peers.ts';
 import { dropNoted, todo, todoButton } from './todo.ts';
+import { usage, usageButton } from './usage.ts';
 
 export const COMMANDS: Record<string, Command> = {
   new: create, ask, fork,
   interrupt, restart, effort, kill, close, rename, avatar, listen,
-  status, subagents, todo, screen, keys, context, file, help, prefs,
+  status, subagents, todo, screen, keys, context, usage, file, help, prefs,
   peers,
 };
 
@@ -30,6 +31,7 @@ export async function component(c: Context, i: ButtonInteraction | StringSelectM
     const topic = isHelpTopic(argument) && (argument !== 'owner' || c.access.isOwner(i.user.id)) ? argument : 'start';
     return i.update(await helpFor(c, i, topic));
   }
+  if (action === 'usage' && i.isButton()) return usageButton(c, i, argument);
   const thread = here(c, i);
   const { agent } = thread;
   const active = new Set(['answer', 'pick', 'write', 'resolve', 'restart', 'terminal', 'key', 'todo', 'todo-drop', 'stop-subagent']);

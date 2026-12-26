@@ -24,8 +24,8 @@ export interface Settings {
   peers: Record<string, LocalPeer[]>;
   /** By server. */
   serverPeers: Record<string, RemotePeer[]>;
-  /** By person: defaults for the agents they create. */
-  userPrefs: Record<string, { listen?: boolean }>;
+  /** By person: defaults for the agents they create and personal display settings. */
+  userPrefs: Record<string, { listen?: boolean; timezone?: string }>;
 }
 
 export type ServerSettings = Pick<Document<Settings>, 'data' | 'save'>;

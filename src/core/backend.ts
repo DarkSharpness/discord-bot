@@ -237,6 +237,8 @@ export interface Backend {
   /** Answer from a read-only copy; the session is not touched. Returns the copy, too. */
   ask(ref: SessionRef, question: string): Promise<{ text: string; session: SessionId }>;
   models(): Promise<Model[]>;
+  /** Account-level usage or rate limits, when readable without a running session. */
+  accountLimits?(): Promise<string[]>;
   /** The installed CLI's version, if this backend was not tested with it. */
   untestedVersion(): Promise<string | undefined>;
   /** Sessions on this machine that native messages of this CLI can reach, those of the relay included. */

@@ -63,12 +63,19 @@ export function commandDefinitions(kinds: string[]) {
       .addBooleanOption((o) => o.setName('on').setDescription('True: listen to every message (// opts out); False: only @mentions').setRequired(true)),
     new SlashCommandBuilder()
       .setName('prefs')
-      .setDescription('View or set your personal defaults for new agents (only you see it)')
-      .addBooleanOption((o) => o.setName('listen').setDescription('Default /listen state for new agents you create')),
+      .setDescription('View or set your personal defaults (only you see it)')
+      .addBooleanOption((o) => o.setName('listen').setDescription('Default /listen state for new agents you create'))
+      .addStringOption((o) => o.setName('timezone').setDescription('IANA timezone for /usage (e.g. Asia/Shanghai; "default" to clear)').setAutocomplete(true)),
     new SlashCommandBuilder()
       .setName('context')
       .setDescription("How full this agent's context is, by category")
       .addBooleanOption((o) => o.setName('private').setDescription('Only you can see it')),
+    new SlashCommandBuilder()
+      .setName('usage')
+      .setDescription('Owner only: live account limits and recent token/cost usage')
+      .addIntegerOption((o) => o.setName('days').setDescription('Number of days to summarize (1-90, default 7)').setMinValue(1).setMaxValue(90))
+      .addStringOption((o) => o.setName('timezone').setDescription('IANA timezone for daily grouping (default: /prefs or server timezone)').setAutocomplete(true))
+      .addBooleanOption((o) => o.setName('private').setDescription('Only you can see it (default: true)')),
     new SlashCommandBuilder().setName('help').setDescription('使用说明 / How to use this bot (only you see it)'),
     new SlashCommandBuilder()
       .setName('ask')

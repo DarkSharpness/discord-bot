@@ -933,3 +933,107 @@ describe('todos', { concurrency: 4 }, () => {
     assert.match((await d.use(d.general, 'ann', 'todo')).replies[0]!, /public[\s\S]*private/);
   });
 });
+
+describe('/usage and /prefs timezone', { concurrency: 4 }, () => {
+  test('/prefs saves, validates, autocompletes, and clears timezone', async (d) => {
+    const tzChoices = await d.complete(d.general, 'ann', 'prefs', 'timezone', { timezone: '+8' });
+    assert.ok(tzChoices.includes('Asia/Shanghai'));
+    const defaultChoices = await d.complete(d.general, 'ann', 'prefs', 'timezone', { timezone: '' });
+    assert.equal(defaultChoices[0], 'default');
+
+    assert.match((await d.use(d.general, 'ann', 'prefs', { timezone: 'Mars/Base' })).replies[0]!, /Unknown timezone/);
+
+    const saved = await d.use(d.general, 'ann', 'prefs', { timezone: 'Asia/Shanghai' });
+    assert.match(saved.replies[0]!, /Saved\.[\s\S]*`Asia\/Shanghai` \(UTC\+8\)/);
+    assert.equal(d.settings.data.userPrefs.ann?.timezone, 'Asia/Shanghai');
+
+    const cleared = await d.use(d.general, 'ann', 'prefs', { timezone: 'default' });
+    assert.match(cleared.replies[0]!, /server default/);
+    assert.equal(d.settings.data.userPrefs.ann?.timezone, undefined);
+  });
+
+  test('/usage is owner-only, respects /prefs timezone, caches view switches, and resolves relay sessions', async (d) => {
+    // Non-owner cannot use /usage or autocomplete its timezone.
+    assert.match((await d.use(d.general, 'ann', 'usage')).replies[0]!, /limited to the relay owner/);
+    assert.deepEqual(await d.complete(d.general, 'ann', 'usage', 'timezone', { timezone: '+8' }), []);
+    assert.ok((await d.complete(d.general, 'owner', 'usage', 'timezone', { timezone: '+8' })).includes('Asia/Shanghai'));
+
+    // One live agent and one archived agent, so Top Sessions can resolve both.
+    const { agent: live } = await d.agent('live-worker', { user: 'owner' });
+    const { agent: gone, room: goneRoom } = await d.agent('old-worker', { user: 'owner' });
+    const liveSession = live.record.session!;
+    const goneSession = gone.record.session!;
+    await d.use(goneRoom, 'owner', 'close');
+
+    // Provide live limits via backend.accountLimits.
+    const fakeBackend = d.service.threads.all[0]!.agent.backend as { accountLimits?: () => Promise<string[]> };
+    fakeBackend.accountLimits = async () => ['7-day limit: 42% used'];
+
+    await d.use(d.general, 'owner', 'prefs', { timezone: 'Asia/Shanghai' });
+
+    let calls = 0;
+    let seenTz = '';
+    d.readUsage = async ({ since, today, days, timezone, now }) => {
+      calls++;
+      seenTz = timezone;
+      return {
+        ok: true,
+        data: {
+          today,
+          since,
+          days,
+          timezone,
+          fetchedAt: now ?? Date.now(),
+          unpricedModels: [],
+          daily: [
+            {
+              date: today,
+              cost: 123.45,
+              tokens: 200_000_000,
+              inputTokens: 10_000_000,
+              outputTokens: 1_000_000,
+              cacheReadTokens: 189_000_000,
+              cacheCreationTokens: 0,
+              byAgent: [{ name: 'fake', cost: 123.45, tokens: 200_000_000, inputTokens: 10_000_000, outputTokens: 1_000_000, cacheReadTokens: 189_000_000, cacheCreationTokens: 0 }],
+              byModel: [{ name: 'model-1', cost: 123.45, tokens: 200_000_000, inputTokens: 10_000_000, outputTokens: 1_000_000, cacheReadTokens: 189_000_000, cacheCreationTokens: 0 }],
+            },
+          ],
+          sessions: [
+            { agent: 'fake', period: liveSession, sessionId: liveSession, cost: 80, tokens: 120_000_000, models: ['model-1'] },
+            { agent: 'fake', period: `2026/12/26/rollout-${goneSession}`, sessionId: goneSession, cost: 43.45, tokens: 80_000_000, models: ['model-1'] },
+          ],
+        },
+      };
+    };
+
+    const asked = await d.use(d.general, 'owner', 'usage', { days: 7 });
+    assert.equal(seenTz, 'Asia/Shanghai');
+    assert.equal(calls, 1);
+    assert.equal(asked.payloads[0].flags, PRIVATE.flags);
+    const replyPayload = asked.payloads.at(-1);
+    assert.match(replyPayload.content, /Asia\/Shanghai.*\(UTC\+8\)/);
+    assert.match(replyPayload.content, /7-day limit: 42% used/);
+    assert.match(replyPayload.content, /\$123\.45/);
+
+    // View switches work in a plain channel (no agent thread) and hit the cache.
+    const card = new FakeMessage(d.general as unknown as FakeThread, 'bot', replyPayload);
+    assert.match((await d.press(card, 'ann', '📅 Daily')).replies[0]!, /limited to the relay owner/);
+
+    await d.press(card, 'owner', '📅 Daily');
+    assert.equal(calls, 1);
+    assert.match(card.content, /Daily breakdown/);
+
+    await d.press(card, 'owner', '🤖 Models');
+    assert.equal(calls, 1);
+    assert.match(card.content, /`model-1` — \*\*\$123\.45\*\*/);
+
+    await d.press(card, 'owner', '🔥 Sessions');
+    assert.equal(calls, 1);
+    assert.match(card.content, /\*\*live-worker\*\*/);
+    assert.match(card.content, /\*\*old-worker\*\* \(archived\)/);
+
+    // Refresh bypasses the cache.
+    await d.press(card, 'owner', '🔄 Refresh');
+    assert.equal(calls, 2);
+  });
+});

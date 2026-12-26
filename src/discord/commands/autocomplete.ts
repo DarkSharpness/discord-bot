@@ -1,5 +1,6 @@
 import { ChannelType, type AutocompleteInteraction, type Guild } from 'discord.js';
 import { findModel } from '../../core/backend.ts';
+import { timeZoneChoices } from '../../format/timezone.ts';
 import type { Context } from './context.ts';
 import { directoriesIn, fileBase } from './look.ts';
 import { peerChoices } from './peers.ts';
@@ -58,6 +59,11 @@ const SOURCES: Record<string, (c: Context, i: AutocompleteInteraction, typed: st
 
   effort: effortChoices,
   level: effortChoices,
+
+  timezone: (c, i, typed) => {
+    if (i.commandName === 'usage' && !c.access.isOwner(i.user.id)) return [];
+    return timeZoneChoices(typed, Date.now(), i.commandName === 'prefs');
+  },
 
   session: (c, i, typed) => {
     if (!c.access.isOwner(i.user.id)) return [];

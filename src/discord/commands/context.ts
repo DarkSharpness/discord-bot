@@ -3,7 +3,9 @@ import type { Config } from '../../config.ts';
 import { UserError } from '../../core/errors.ts';
 import type { Fleet } from '../../core/fleet.ts';
 import type { Tmux } from '../../host/tmux.ts';
+import type { ReadUsageOptions, UsageResult } from '../../host/usage.ts';
 import type { Access } from '../access.ts';
+import type { Archive } from '../archive.ts';
 import type { Folders } from '../folders.ts';
 import type { ServerSettings } from '../settings.ts';
 import type { AgentThread } from '../thread.ts';
@@ -15,10 +17,12 @@ export interface Context {
   config: Config;
   fleet: Fleet;
   threads: Threads;
+  archive: Archive;
   access: Access;
   folders: Folders;
   settings: ServerSettings;
   tmux: Tmux;
+  readUsage(options: ReadUsageOptions): Promise<UsageResult>;
 }
 
 export type Command = (c: Context, i: ChatInputCommandInteraction) => Promise<unknown>;

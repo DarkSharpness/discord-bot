@@ -198,7 +198,7 @@ export interface Asked {
   payloads: any[];
 }
 
-type Extra = { command?: string; options?: Record<string, string | boolean>; subcommand?: string; button?: string; on?: FakeMessage; pick?: string[]; written?: string; target?: FakeMessage; focused?: string };
+type Extra = { command?: string; options?: Record<string, string | boolean | number>; subcommand?: string; button?: string; on?: FakeMessage; pick?: string[]; written?: string; target?: FakeMessage; focused?: string };
 
 /** One use of a command, a button, a menu or a form. */
 export function interaction(where: FakeChannel | FakeThread, user: string, o: Extra): Asked {
@@ -222,12 +222,17 @@ export function interaction(where: FakeChannel | FakeThread, user: string, o: Ex
     isButton: () => !!o.button && !o.pick && o.written === undefined,
     isStringSelectMenu: () => !!o.pick,
     isModalSubmit: () => o.written !== undefined,
-    options: { getString: get, getBoolean: get, getAttachment: get, getSubcommand: () => o.subcommand, getFocused: () => ({ name: o.focused, value: o.options?.[o.focused!] ?? '' }) },
+    options: { getString: get, getBoolean: get, getInteger: get, getAttachment: get, getSubcommand: () => o.subcommand, getFocused: () => ({ name: o.focused, value: o.options?.[o.focused!] ?? '' }) },
     fields: { getTextInputValue: () => o.written },
-    deferReply: async () => { self.deferred = true; },
+    deferReply: async (opts?: any) => { self.deferred = true; if (opts) payloads.push({ deferred: true, ...opts }); },
     deferUpdate: async () => { self.deferred = true; },
     reply: (payload: any) => { self.replied = true; return say(payload); },
-    editReply: say, followUp: say,
+    editReply: async (payload: any) => {
+      const body = typeof payload === 'string' ? { content: payload } : payload;
+      if (o.button && o.on) await o.on.edit(body);
+      return say(body);
+    },
+    followUp: say,
     update: async (payload: Payload) => { self.replied = true; payloads.push(payload); await o.on?.edit(payload); },
     showModal: async (modal: { toJSON(): any }) => { payloads.push(modal.toJSON()); },
     respond: async (choices: any[]) => { payloads.push(...choices); },
