@@ -1,6 +1,6 @@
 // One-shot runs of Claude Code on a copy of a session.
 import { randomUUID } from 'node:crypto';
-import type { Point, SessionId, SessionRef } from '../../core/backend.ts';
+import { ASK_INSTRUCTIONS, type Point, type SessionId, type SessionRef } from '../../core/backend.ts';
 import { runToEnd } from '../../host/process.ts';
 
 const TIMEOUT_MS = 10 * 60_000;
@@ -30,7 +30,8 @@ async function continueCopy(binary: string, { session, cwd, model, effort }: Ses
   return { text: result.result, session: copy };
 }
 
-export const askCopy = (binary: string, ref: SessionRef, question: string) => continueCopy(binary, ref, question, READ_ONLY_TOOLS);
+export const askCopy = (binary: string, ref: SessionRef, question: string) =>
+  continueCopy(binary, ref, question, READ_ONLY_TOOLS, ['--append-system-prompt', ASK_INSTRUCTIONS]);
 
 /**
  * A copy that ends at `at`. The interactive CLI ignores --resume-session-at [T

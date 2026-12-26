@@ -302,6 +302,26 @@ describe('Agy: its own features', { concurrency: 4 }, () => {
     fork.agent.detach();
   });
 
+  test('/ask sends Agy-specific read-only instructions, recovers from denied permission aborts, and falls back to artifacts', {}, async (r, say, h) => {
+    await say('reply A');
+    const session = r.agent.record.session!;
+
+    const settings = JSON.parse((await h.backend.ask({ session, cwd: '/' }, 'settings')).text);
+    assert.match(settings.instructions, /read-only side question \(\/ask\)/);
+    assert.match(settings.instructions, /run_command.*immediately abort your turn/s);
+
+    // Real Agy ends the turn silently with empty text when a permission request is denied; ask() follows up once.
+    const recovered = await h.backend.ask({ session, cwd: '/' }, 'deny-abort');
+    assert.equal(recovered.text, 'ok');
+
+    // UserFacing artifacts count as an answer when no chat text was streamed.
+    const artifact = await h.backend.ask({ session, cwd: '/' }, 'plan-only');
+    assert.equal(artifact.text, '# Artifact answer');
+
+    // If even recovery yields no output, the error explains what was denied.
+    await assert.rejects(h.backend.ask({ session, cwd: '/' }, 'deny-twice'), /denied: run_command; stopReason: end_turn/);
+  });
+
   test('the terminal is borrowed: nobody else has the session meanwhile, and the agent remembers it', {}, async (r, say, h, dir) => {
     await say('reply A');
     await r.agent.stop();

@@ -2,7 +2,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Backend, Caps, LaunchSpec, Lookup, McpServer, Model, Profile, RunRef, Session, SessionId, SessionRef } from '../../core/backend.ts';
+import { ASK_INSTRUCTIONS, type Backend, type Caps, type LaunchSpec, type Lookup, type McpServer, type Model, type Profile, type RunRef, type Session, type SessionId, type SessionRef } from '../../core/backend.ts';
 import type { InputId } from '../../core/input.ts';
 import { locked } from '../../host/lock.ts';
 import { untestedVersion } from '../../host/process.ts';
@@ -95,6 +95,7 @@ export class CodexBackend implements Backend {
     return withServer(this.binary, cwd, { onNotification }, async (rpc) => {
       const { thread } = await rpc.request('thread/fork', {
         threadId: session, cwd, excludeTurns: true, sandbox: 'read-only', approvalPolicy: 'never',
+        developerInstructions: ASK_INSTRUCTIONS,
         ...(clean.model && { model: clean.model }),
         ...(clean.effort && { config: { model_reasoning_effort: clean.effort } }),
       });

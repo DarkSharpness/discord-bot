@@ -6,7 +6,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Backend, Caps, LaunchSpec, LocalSession, Lookup, Model, Profile, RunRef, Session, SessionId, SessionRef } from '../../core/backend.ts';
+import { ASK_INSTRUCTIONS, type Backend, type Caps, type LaunchSpec, type LocalSession, type Lookup, type Model, type Profile, type RunRef, type Session, type SessionId, type SessionRef } from '../../core/backend.ts';
 import type { InputId } from '../../core/input.ts';
 import { locked, LOCK_TAKEN } from '../../host/lock.ts';
 import { runToEnd, untestedVersion } from '../../host/process.ts';
@@ -17,7 +17,7 @@ import type { Json } from '../journal-session.ts';
 import { finish, overStdio } from '../rpc.ts';
 import type { HostConfig } from './host.ts';
 import { OFFER } from './offer.ts';
-import { ACP, INITIALIZE, replyFrom } from './protocol.ts';
+import { ACP, documentFrom, INITIALIZE, replyFrom } from './protocol.ts';
 import { localAgySessions } from './registry.ts';
 
 const TESTED = ['1.6.4'];
@@ -25,6 +25,13 @@ const HOST = fileURLToPath(new URL('./host.ts', import.meta.url));
 const HOOK = fileURLToPath(new URL('./hook.ts', import.meta.url));
 const KEEPER = fileURLToPath(new URL('../../host/keeper.ts', import.meta.url));
 const ASK_MS = 10 * 60_000;
+
+/** Agy ends a turn silently with empty output whenever a permission prompt is denied in plan mode. */
+const AGY_ASK_INSTRUCTIONS = [
+  ASK_INSTRUCTIONS,
+  'IMPORTANT: In this read-only mode, calling any tool that requires permission (especially run_command, write_file, edit_file, reading files outside the workspace, or ask_question) will be denied and will immediately abort your turn with no answer delivered to the user.',
+  'Never call run_command or any tool that needs approval. Only use the conversation history and approval-free workspace read tools (such as read_file, grep_search, find_by_name, list_dir), and reply directly in plain text.',
+].join('\n');
 
 /** `plan` is a mode of the session, `trusted` a flag of the process. */
 const MODES: Record<Profile, string> = { plan: 'plan', trusted: 'default' };
@@ -92,22 +99,66 @@ export class AgyBackend implements Backend {
   async ask({ session, cwd, model, effort }: SessionRef, question: string): Promise<{ text: string; session: SessionId }> {
     const chosen = splitAgyModel(model, effort);
     let text = '';
-    const child = spawn(this.binary, ACP, { cwd, stdio: ['pipe', 'pipe', 'ignore'] });
+    const documents: string[] = [];
+    const seenTools = new Set<string>();
+    const denied: string[] = [];
+    let stderr = '';
+    const child = spawn(this.binary, ACP, { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    child.stderr.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString()).slice(-1000); });
     const rpc = overStdio(child, {
-      onNotification: (_, { update }) => { if (update?.sessionUpdate === 'agent_message_chunk') text += update.content?.text ?? ''; },
+      onNotification: (_, { update }) => {
+        if (update?.sessionUpdate === 'agent_message_chunk') text += update.content?.text ?? '';
+        else if (update?.sessionUpdate === 'tool_call' && !seenTools.has(update.toolCallId)) {
+          seenTools.add(update.toolCallId);
+          const doc = documentFrom(update);
+          if (doc) documents.push(doc);
+        }
+      },
       // Nobody is there, and a side question must not change anything.
-      onRequest: (id, method, params) => rpc.reply(id, replyFrom(method, params, undefined)),
+      onRequest: (id, method, params) => {
+        const name = String(params?.toolCall?.name ?? method);
+        denied.push(name);
+        const reject = method === 'session/request_permission'
+          ? (params?.options as Json[] | undefined)?.find((o) => o.kind === 'reject_once' || o.kind === 'reject_always')
+          : undefined;
+        rpc.reply(id, reject ? { outcome: { outcome: 'selected', optionId: reject.optionId } } : replyFrom(method, params, undefined));
+      },
     });
     const timer = setTimeout(() => child.kill('SIGKILL'), ASK_MS);
     try {
       await rpc.request('initialize', INITIALIZE);
-      const { sessionId } = await rpc.request('session/fork', { sessionId: session, cwd, mcpServers: [] });
+      const { sessionId } = await rpc.request('session/fork', {
+        sessionId: session, cwd, mcpServers: [],
+        _meta: { antigravity: { systemPrompt: { append: AGY_ASK_INSTRUCTIONS } } },
+      });
       if (chosen.model) await rpc.request('session/set_config_option', { sessionId, configId: 'model', value: chosen.model });
       if (chosen.effort) await rpc.request('session/set_config_option', { sessionId, configId: 'thought_level', value: chosen.effort });
       await rpc.request('session/set_mode', { sessionId, modeId: MODES.plan });
-      await rpc.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: question }] });
-      if (!text.trim()) throw new Error('Agy gave no answer.');
-      return { text: text.trim(), session: sessionId };
+      let { stopReason } = await rpc.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: question }] });
+      const allDenied = [...denied];
+      if (!text.trim() && !documents.length && denied.length) {
+        // Agy aborts the turn with empty output when a permission request is denied; give it one chance to answer directly.
+        const blocked = [...new Set(denied)].join(', ');
+        denied.length = 0;
+        ({ stopReason } = await rpc.request('session/prompt', {
+          sessionId,
+          prompt: [{
+            type: 'text',
+            text: `Your previous tool call (${blocked}) was denied because /ask is read-only and unattended, which ended the turn without a reply. Answer the user's question directly in plain text using only the conversation history and approval-free workspace read tools; do not call ${blocked} or any tool requiring approval.`,
+          }],
+        }));
+        allDenied.push(...denied);
+      }
+      const answer = text.trim() || documents.join('\n\n').trim();
+      if (!answer) {
+        const why = [
+          allDenied.length && `denied: ${[...new Set(allDenied)].join(', ')}`,
+          stopReason && `stopReason: ${stopReason}`,
+          stderr.trim().split('\n').at(-1),
+        ].filter(Boolean).join('; ');
+        throw new Error(why ? `Agy gave no answer (${why}).` : 'Agy gave no answer.');
+      }
+      return { text: answer, session: sessionId };
     } finally {
       clearTimeout(timer);
       await finish(child);

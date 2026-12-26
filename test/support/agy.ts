@@ -39,6 +39,7 @@ function acp(): void {
   const settings: Json = {};
   let session = '';
   let steps = 0;
+  let keepDenying = false;
   let open: { id: number; injected: string[]; timer?: NodeJS.Timeout; answered?: (result: Json) => unknown } | undefined;
   let bg: { timer: NodeJS.Timeout } | undefined;
   const queued: { id: number; text: string }[] = [];
@@ -149,6 +150,20 @@ function acp(): void {
           q2: { type: 'array', title: 'Which fruits?', items: { anyOf: [{ const: '1', title: 'apple' }, { const: '2', title: 'pear' }] } },
         } } }, ({ action, content }) => answer(action === 'accept' ? `${content.q1_other ?? ['', 'red', 'blue'][content.q1]} ${content.q2 ?? ''}` : action));
       case 'allow': return permission('run_command', { CommandLine: 'rm x' });
+      case 'deny-abort':
+        return request('session/request_permission', {
+          toolCall: { toolCallId: 'p', name: 'run_command', args: { CommandLine: 'ls' } },
+          options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
+        }, () => end('end_turn'));
+      case 'deny-twice':
+        keepDenying = true;
+        return request('session/request_permission', {
+          toolCall: { toolCallId: 'p', name: 'run_command', args: { CommandLine: 'ls' } },
+          options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
+        }, () => end('end_turn'));
+      case 'plan-only':
+        tool('write_file', { TargetFile: '/plan.md', Content: '# Artifact answer', ArtifactMetadata: { UserFacing: true } });
+        return end('end_turn');
       case 'mcp': return permission('call_mcp_tool', { ServerName: first, ToolName: 'do', Arguments: {} });
       case 'mcp-eager': return permission(`mcp_${first}_do`, { toolSummary: 'Do it' });
       case 'plan':
@@ -181,7 +196,14 @@ function acp(): void {
         send({ id: open!.id, error: { code: -32603, message: 'not signed in' } });
         open = undefined;
         return;
-      default: return void setImmediate(() => answer(verb === 'reply' ? first! : 'ok'));
+      default:
+        if (keepDenying) {
+          return request('session/request_permission', {
+            toolCall: { toolCallId: 'p2', name: 'run_command', args: { CommandLine: 'ls' } },
+            options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
+          }, () => end('end_turn'));
+        }
+        return void setImmediate(() => answer(verb === 'reply' ? first! : 'ok'));
     }
   }
 
@@ -201,6 +223,7 @@ function acp(): void {
         session = randomUUID();
         save(session, load(params.sessionId));
         settings.at = params._meta?.jetbrains?.air.fork.messageId;
+        if (params._meta?.antigravity?.systemPrompt?.append) settings.instructions = params._meta.antigravity.systemPrompt.append;
         return { sessionId: session };
       case 'session/set_config_option':
         if (params.configId === 'thought_level' && !['none', 'low', 'medium', 'high', 'xhigh', 'max'].includes(params.value)) {
