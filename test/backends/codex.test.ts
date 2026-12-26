@@ -35,6 +35,29 @@ async function open(configure?: (tmux: Tmux) => void): Promise<Harness> {
 
 contract('Codex stand-in', open, { patience: 10_000, workMs: 1000, concurrency: 4 });
 
+it('a workspace with dots and spaces attaches the remote terminal without overriding project trust', async () => {
+  await using tmp = await temporary('relay-.vscode-work tree-');
+  let args: string[] = [];
+  const h = await open((tmux) => {
+    const add = tmux.addWindow.bind(tmux);
+    tmux.addWindow = async (name, window) => {
+      args = window.command;
+      await add(name, window);
+    };
+  });
+  const r = await relay(h.backend, tmp.dir);
+  try {
+    await r.agent.start();
+    assert.deepEqual(args.slice(args.indexOf('--remote')), ['--remote', 'unix://app.sock']);
+    await until(() => r.agent.status === 'idle', 'Codex startup');
+    assert.ok(!r.shown.some((d) => d.type === 'warning'));
+  } finally {
+    await r.agent.stop();
+    r.agent.detach();
+    await h.close();
+  }
+});
+
 it('a dotted model name starts a private agent and delivers the first task even without a TUI', async () => {
   await using tmp = await temporary();
   const h = await open((tmux) => {

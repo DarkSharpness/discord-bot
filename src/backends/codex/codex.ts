@@ -63,10 +63,10 @@ export class CodexBackend implements Backend {
     await writeFile(join(run.dir, 'host.json'), JSON.stringify(config, null, 2), { mode: 0o600 });
     const { dir, lock, tmux } = run;
     await startRun(this.tmux, run, { name: 'server', cwd: dir, env: {}, command: locked(lock, [process.execPath, HOST, dir, lock]) });
-    // The thread already runs in this directory: the TUI only has to show it.
-    const trust = `projects.${JSON.stringify(cwd)}.trust_level="trusted"`;
+    // The remote TUI attaches to an existing thread. Leave project trust alone:
+    // Codex also splits dotted paths in -c keys, even inside quotes.
     try {
-      await this.tmux.addWindow(tmux, { name: 'codex', cwd: dir, env: {}, command: [process.execPath, TUI, dir, this.binary, '--remote', `unix://${SOCKET}`, '-c', trust] });
+      await this.tmux.addWindow(tmux, { name: 'codex', cwd: dir, env: {}, command: [process.execPath, TUI, dir, this.binary, '--remote', `unix://${SOCKET}`] });
     } catch {
       // The host owns delivery. Losing its optional terminal must never orphan the host.
       return new CodexSession(this.tmux, run, this.binary, 'The Codex terminal could not be opened. The relay will keep following the server.');
