@@ -21,3 +21,34 @@ test('20-cell bar, legend, deferred marked as not loaded, limits', () => {
   assert.ok(!/Free space/.test(text.split('```')[1]!));
   assert.match(text, /Usage limits: 5-hour limit: 1% used · 7-day limit: 11% used/);
 });
+
+test('falls back to total used when backend reports no category breakdown', () => {
+  const text = renderContext({
+    model: 'gemini-4-neon',
+    used: 298_800,
+    total: 1_048_576,
+    categories: [],
+    limits: [],
+  }, 'LEAD-worker');
+  const bar = text.split('\n')[1]!.split('  ')[0]!;
+  assert.equal([...bar].length, 20);
+  // 298_800 / 1_048_576 = 28.5% -> 6 filled cells, 14 free cells.
+  assert.equal(bar, '🟦'.repeat(6) + '⬜'.repeat(14));
+  assert.match(text, /🟦 used 298\.8k · ⬜ free 749\.8k/);
+  assert.ok(!text.includes('```'));
+});
+
+test('clamps breakdown bar to exact cell width even when full', () => {
+  const text = renderContext({
+    used: 100_000,
+    total: 100_000,
+    categories: [
+      { name: 'System prompt', tokens: 2000 },
+      { name: 'Messages', tokens: 96_000 },
+      { name: 'Autocompact buffer', tokens: 2000 },
+    ],
+    limits: [],
+  }, 'full');
+  const bar = text.split('\n')[1]!.split('  ')[0]!;
+  assert.equal([...bar].length, 20);
+});
