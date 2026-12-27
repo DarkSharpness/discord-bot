@@ -46,9 +46,12 @@ const pushed: { task: string; command: string }[] = []
 
 const send = ($: EngineInterface, event: Json) => $.process.send({ token: bridge, text: JSON.stringify(event) + '\n' })
 
-function report($: EngineInterface, event: Json): void {
-  sent = sent.then(() => send($, event)).catch(() => {})
+/** The guard refuses an event whose text names certain files, such as Claude's settings. Then `instead` is sent. */
+function report($: EngineInterface, event: Json, instead?: Json): void {
+  sent = sent.then(() => send($, event)).catch(() => instead && send($, instead)).catch(() => {})
 }
+
+const unshown = (what: string): Json => ({ type: 'warning', text: `${what} could not be shown here, because Claude Code does not let the relay pass on text that names some of its own files. /screen shows it.` })
 
 /**
  * An organization's guard refuses to pass on a tool call that is not allowed yet:
@@ -85,7 +88,7 @@ async function submit($: EngineInterface, c: Submit): Promise<void> {
 async function run($: EngineInterface, id: string, command: string, args: string): Promise<void> {
   report($, { type: 'input-read', input: id, turn: id })
   const { text } = await $.command.run({ command, args })
-  if (text) report($, { type: 'text', text })
+  if (text) report($, { type: 'text', text }, unshown(`The output of /${command}`))
   report($, { type: 'turn-end', turn: id, outcome: 'answered' })
 }
 
@@ -306,7 +309,8 @@ export const register: Register = on => {
       aborting = false
       turnEnded()
       if (held.length) void release()
-      report($, { type: 'turn-complete', turn: e.turnId, reason: e.reason, ...((e.reason === 'error' || e.reason === 'refusal') && { answer: e.answer }), point: await lastRow($) })
+      const end = { type: 'turn-complete', turn: e.turnId, reason: e.reason, point: await lastRow($) }
+      report($, { ...end, ...((e.reason === 'error' || e.reason === 'refusal') && { answer: e.answer }) }, end)
     }
     return next(e)
   })
@@ -320,7 +324,9 @@ export const register: Register = on => {
       if (held.length) void release()
     }
     const answer = yield* next(asChosen(e))
-    if (answer.answer.trim()) report($, { type: 'said', agent: e.agentId, text: answer.answer })
+    // The final answer is added by the Stop hook of the settings file (../../hooks.ts).
+    const goesOn = !e.agentId && answer.toolUses.length > 0
+    if (answer.answer.trim()) report($, { type: 'said', agent: e.agentId, text: answer.answer }, goesOn ? unshown('Something the agent said') : undefined)
     reportCalls($, (answer.toolUses as readonly Json[]).map(use => ({ type: 'called', agent: e.agentId, tool: use.name, input: clip(use.input) })))
     mine.calls = answer.toolUses.length
     await readOn($, mine)

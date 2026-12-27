@@ -339,6 +339,9 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
   permission requests, on `session.append` and on `classic.Stop`, and tells the model so; and it does not let a
   mod pass on a tool call that is not allowed yet. [T] The mod registers none of these hooks. A `Stop` hook in
   the settings file counts what still runs in the background when a turn ends.
+- The guard also refuses whatever a mod sends to a process if the text names Claude's settings files, even when the agent
+  only talks about them. [T] The `Stop` hook gets the final answer from Claude Code itself and adds it to the journal
+  if it is missing there. For other texts the mod reports that something could not be shown.
 - **Compactions** come through `PreCompact` and `PostCompact` in the settings file. The same guard passes over the
   mod's `session.compact` hook, for `/compact` as well as for automatic ones. [T] A cancelled compaction has no
   `PostCompact` [T]; its line is closed when the turn or the process ends.

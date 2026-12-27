@@ -1,9 +1,11 @@
 // Hooks in the settings file, for what an organization's guard keeps from the
-// mod: questions, permission prompts, plans, compactions, and what still runs
-// when a turn ends.
+// mod: questions, permission prompts, plans, compactions, what still runs when
+// a turn ends, and a final answer that the mod was not allowed to pass on.
 //
 //   node hooks.ts   (the event comes on stdin, the run directory from RELAY_RUN_DIR)
+import { stat } from 'node:fs/promises';
 import { text } from 'node:stream/consumers';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { Answer, Request } from '../../core/backend.ts';
 import { append, follow, read } from '../../host/journal.ts';
 import { eventsFile } from '../../host/keeper.ts';
@@ -74,12 +76,37 @@ async function askRelay(dir: string, event: Json): Promise<Json | undefined> {
   return decision as Json | undefined;
 }
 
+/** How much of the journal is searched for the end of the turn. */
+const TAIL = 1 << 20;
+/** The mod's report may still be on its way. */
+const REPORT_MS = 1000;
+
+/** The last thing that the mod reported the agent to have said in this turn. */
+async function lastSaid(file: string): Promise<string | undefined> {
+  const size = await stat(file).then((s) => s.size, () => 0);
+  const records: Json[] = (await read(file, Math.max(0, size - TAIL))).entries.map((e) => e.record);
+  return records.slice(records.findLastIndex((r) => r.type === 'turn-start') + 1).findLast((r) => r.type === 'said' && !r.agent)?.text;
+}
+
+/**
+ * The guard refuses everything a mod sends that names certain files, such as Claude's settings, even if the
+ * agent only talks about them. So the final answer is added here if it did not arrive.
+ */
+async function completeAnswer(file: string, answer: string): Promise<void> {
+  const same = (said = ''): boolean => said.trim().endsWith(answer) || (!!said.trim() && answer.endsWith(said.trim()));
+  for (const end = Date.now() + REPORT_MS; !same(await lastSaid(file)); await sleep(100)) {
+    if (Date.now() >= end) return append(file, { type: 'said', text: answer });
+  }
+}
+
 const FINISHED = new Set(['completed', 'failed', 'killed', 'stopped']);
 
 if (import.meta.main) {
   const dir = process.env.RELAY_RUN_DIR!;
   const event = JSON.parse(await text(process.stdin)) as Json;
   if (event.hook_event_name === 'Stop') {
+    const answer = String(event.last_assistant_message ?? '').trim();
+    if (answer) await completeAnswer(eventsFile(dir), answer);
     const running = ((event.background_tasks ?? []) as Json[]).filter((task) => !FINISHED.has(task.status)).length;
     append(eventsFile(dir), { type: 'background', count: running + (event.session_crons?.length ?? 0) });
   } else if (event.hook_event_name === 'PreCompact') {

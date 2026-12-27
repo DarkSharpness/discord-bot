@@ -220,5 +220,16 @@ describe('hook script', () => {
     await using tmp = await temporary();
     await run(tmp.dir, { hook_event_name: 'Stop', background_tasks: [{ status: 'running' }, { status: 'completed' }], session_crons: [{}] });
     assert.deepEqual((await read(join(tmp.dir, 'events.jsonl'), 1)).entries[0]!.record, { type: 'background', count: 2 });
+
+    // A final answer is added only if the mod did not report it.
+    const events = join(tmp.dir, 'events.jsonl');
+    const stop = async (answer: string, ...before: object[]) => {
+      for (const event of before) append(events, event);
+      const { length } = (await read(events)).entries;
+      await run(tmp.dir, { hook_event_name: 'Stop', last_assistant_message: answer });
+      return (await read(events)).entries.slice(length).map((e) => e.record.text ?? e.record.type);
+    };
+    assert.deepEqual(await stop('Done.', { type: 'turn-start', turn: 'a' }, { type: 'said', text: 'Done.\n' }), ['background']);
+    assert.deepEqual(await stop('Done.', { type: 'turn-start', turn: 'b' }, { type: 'said', text: 'First' }, { type: 'said', agent: 'x', text: 'Done.' }), ['Done.', 'background']);
   });
 });
