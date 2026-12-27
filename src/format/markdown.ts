@@ -74,7 +74,8 @@ export function tableCells(line: string): string[] | null {
   return cells;
 }
 
-const isSeparator = (cells: string[] | null) => !!cells?.length && cells.every((c) => /^:?-{3,}:?$/.test(c));
+const isSeparator = (cells: string[] | null, columns: number) =>
+  !!cells?.length && cells.length === columns && cells.every((c) => /^:?-+:?$/.test(c));
 /** A cell without its Markdown. */
 export const plainCell = (s: string) => s.replace(/\*\*|__|`/g, '').replace(/<br\s*\/?>/gi, ' ');
 
@@ -103,7 +104,7 @@ export function blocks(text: string): Block[] {
   for (let i = 0; i < lines.length; i++) {
     const { line, fenced } = lines[i]!;
     const header = fenced ? null : tableCells(line);
-    if (!header || !isSeparator(tableCells(lines[i + 1]?.line ?? ''))) {
+    if (!header || !isSeparator(tableCells(lines[i + 1]?.line ?? ''), header.length)) {
       out.push({ source: line });
       continue;
     }

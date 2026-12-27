@@ -85,6 +85,10 @@ test('a wide table is a picture at its place; a small one stays a block', drawn,
   assert.deepEqual(outline(parts), [[`-# from\nBefore\n\n${convertTables(small)}`, 'table.png'], ['Between', 'table.png'], ['', 'table.png'], ['After']]);
   assert.deepEqual(parts[0]!.picture!.source, { name: 'table.md', text: wide });
   assert.equal(parts[0]!.picture!.plain, convertTables(wide));
+
+  // Short GFM alignment cells like `:-:` must also be recognised and drawn as wide tables.
+  const shortSep = `| Source | Items | A | B |\n|---|---|:-:|:-:|\n| local | ${'item, '.repeat(12)} | ✅ | ❌ |`;
+  assert.deepEqual(outline(await renderReply(shortSep, pictures())), [['', 'table.png']]);
 });
 
 test('without pictures, or if there is no room for one, tables are blocks', async () => {

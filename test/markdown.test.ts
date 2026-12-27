@@ -52,6 +52,15 @@ test('tables become aligned code blocks, CJK-aware', () => {
   assert.match(out, /After$/);
 });
 
+test('tables accept GFM short alignment separators and require matching column counts', () => {
+  const short = '| A | B | C |\n|---|:-:|:-|\n| 1 | 2 | 3 |';
+  assert.match(convertTables(short), /^```\nA │ B │ C/);
+  const single = '| A | B |\n|-|-|\n| 1 | 2 |';
+  assert.match(convertTables(single), /^```\nA │ B/);
+  const mismatched = '| A | B |\n|---|\n| 1 | 2 |';
+  assert.equal(convertTables(mismatched), mismatched);
+});
+
 test('tables inside code fences are left alone', () => {
   const text = '```\n| a | b |\n|---|---|\n| 1 | 2 |\n```';
   assert.equal(convertTables(text), text);
