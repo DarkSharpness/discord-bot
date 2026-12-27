@@ -68,7 +68,7 @@ it('a dotted model name starts a private agent and delivers the first task even 
     await r.agent.post({ id: 'first', origin: { type: 'owner', id: 'parent', name: 'parent' }, text: 'reply delivered', files: [] });
     const run = await until(() => r.agent.record.run, 'run');
     assert.equal(run.tmux, `relay-${run.id}`);
-    await until(() => r.state('first') === 'done', 'first task', 10_000);
+    await until(() => r.state('first') === 'done' && !r.agent.record.outbox.length, 'first task', 10_000);
     assert.equal(r.shown.filter((d) => d.type === 'warning' && d.text.includes('terminal')).length, 1);
     // The stand-in answers a wrapped owner prompt with 'ok'.
     assert.deepEqual(r.texts(), ['ok']);
