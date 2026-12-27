@@ -6,6 +6,7 @@ import type { Agent } from '../../src/core/agent.ts';
 import { Service } from '../../src/discord/service.ts';
 import { noSettings, type ServerSettings } from '../../src/discord/settings.ts';
 import type { AgentThread } from '../../src/discord/thread.ts';
+import type { BuildInfo } from '../../src/host/build.ts';
 import type { Tmux } from '../../src/host/tmux.ts';
 import type { ReadUsageOptions, UsageResult } from '../../src/host/usage.ts';
 import { until } from './agent.ts';
@@ -22,6 +23,7 @@ export class Desk {
   readonly service: Service;
   readonly log: string[] = [];
   readonly keys: string[][] = [];
+  readonly build: BuildInfo = { pid: 4242, rev: 'abc1234', dirty: false, startedAt: Date.UTC(2026, 11, 27, 12, 0, 0) };
   readUsage: (options: ReadUsageOptions) => Promise<UsageResult> = async () => ({ ok: false, error: 'not stubbed' });
 
   private constructor(config: Config, before?: Desk) {
@@ -37,6 +39,7 @@ export class Desk {
       settings: this.settings,
       backends: new Map([['fake', new FakeBackend(this.machine)]]),
       tmux: { capture: async () => 'the screen', sendKeys: async (_: string, keys: string[]) => void this.keys.push(keys) } as unknown as Tmux,
+      build: this.build,
       readUsage: (options) => this.readUsage(options),
       log: (message) => { this.log.push(message); if (process.env.RELAY_TEST_LOG) console.error(message); },
     });

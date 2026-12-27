@@ -343,9 +343,15 @@ describe('what an agent does', { concurrency: 4 }, () => {
     await d.use(room, 'owner', 'keys', { keys: 'Down Enter' });
     assert.deepEqual(d.keys, [['Down', 'Enter']]);
     assert.match((await d.use(room, 'bob', 'context')).replies[0]!, /🧠 \*\*one\*\*/);
-    assert.match((await d.use(room, 'owner', 'status')).replies[0]!, /\*\*one\*\* · fake · 💤 idle · trusted[\s\S]*tmux attach -t relay-[a-f0-9-]{36}/);
-    assert.doesNotMatch((await d.use(room, 'bob', 'status')).replies[0]!, /tmux/);
-    assert.match((await d.use(d.general, 'bob', 'status')).replies[0]!, new RegExp(`<#${room.id}> \\*\\*one\\*\\*`));
+    const ownerThreadStatus = (await d.use(room, 'owner', 'status')).replies[0]!;
+    assert.match(ownerThreadStatus, /\*\*one\*\* · fake · 💤 idle · trusted[\s\S]*tmux attach -t relay-[a-f0-9-]{36}/);
+    assert.match(ownerThreadStatus, /-# relay `abc1234` · pid 4242 · started <t:\d+:R>/);
+    const bobThreadStatus = (await d.use(room, 'bob', 'status')).replies[0]!;
+    assert.doesNotMatch(bobThreadStatus, /tmux|relay `abc1234`/);
+    const bobListStatus = (await d.use(d.general, 'bob', 'status')).replies[0]!;
+    assert.match(bobListStatus, new RegExp(`<#${room.id}> \\*\\*one\\*\\*`));
+    assert.doesNotMatch(bobListStatus, /relay `abc1234`/);
+    assert.match((await d.use(d.general, 'owner', 'status')).replies[0]!, /-# relay `abc1234` · pid 4242 · started <t:\d+:R>/);
     assert.match((await d.use(room, 'bob', 'help')).replies[0]!, /快速上手/);
     d.machine.caps = { ...d.machine.caps, terminal: 'borrowed' };
     assert.match((await d.use(room, 'bob', 'screen')).replies[0]!, /no terminal while the relay runs it/);

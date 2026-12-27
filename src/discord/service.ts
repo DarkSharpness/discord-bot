@@ -11,6 +11,7 @@ import { Fleet } from '../core/fleet.ts';
 import type { Input } from '../core/input.ts';
 import type { AgentRecord, Display } from '../core/record.ts';
 import { pendingTodos } from '../core/todo.ts';
+import type { BuildInfo } from '../host/build.ts';
 import { lockHolder } from '../host/lock.ts';
 import type { Tmux } from '../host/tmux.ts';
 import { readUsage, type ReadUsageOptions, type UsageResult } from '../host/usage.ts';
@@ -48,6 +49,7 @@ export interface ServiceOptions {
   settings: ServerSettings;
   backends: ReadonlyMap<string, Backend>;
   tmux: Tmux;
+  build?: BuildInfo;
   readUsage?(options: ReadUsageOptions): Promise<UsageResult>;
   log(message: string): void;
 }
@@ -84,7 +86,7 @@ export class Service {
     const onClosed = (id: string) => pruneAgentPeers(settings, id);
     const threads = new Threads({ client, config, fleet, access, archive, folders, onAutoClose, onClosed, log });
     this.archive = archive;
-    this.c = { client, config, fleet, threads, archive, access, folders, settings, tmux, readUsage: options.readUsage ?? readUsage };
+    this.c = { client, config, fleet, threads, archive, access, folders, settings, tmux, build: options.build, readUsage: options.readUsage ?? readUsage };
     this.host = new DiscordToolHost({ client, config, fleet, threads, access, archive, folders, settings });
     this.calls = new ToolCalls(this.host, log);
   }

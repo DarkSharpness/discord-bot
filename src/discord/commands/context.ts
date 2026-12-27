@@ -2,6 +2,7 @@ import type { ChatInputCommandInteraction, Client } from 'discord.js';
 import type { Config } from '../../config.ts';
 import { UserError } from '../../core/errors.ts';
 import type { Fleet } from '../../core/fleet.ts';
+import type { BuildInfo } from '../../host/build.ts';
 import type { Tmux } from '../../host/tmux.ts';
 import type { ReadUsageOptions, UsageResult } from '../../host/usage.ts';
 import type { Access } from '../access.ts';
@@ -22,6 +23,7 @@ export interface Context {
   folders: Folders;
   settings: ServerSettings;
   tmux: Tmux;
+  build?: BuildInfo;
   readUsage(options: ReadUsageOptions): Promise<UsageResult>;
 }
 

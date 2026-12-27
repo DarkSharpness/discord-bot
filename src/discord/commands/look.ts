@@ -33,12 +33,19 @@ function listLine({ id, agent, requests: { first } }: AgentThread): string {
   return `<#${id}> ${label(agent)}${first ? ` to ${first}` : ''}${undecided ? ' · ❓ a message to decide about' : ''}${agent.waiting ? ` · ${agent.waiting} queued` : ''}`;
 }
 
+function relayFooter(c: Context, user: string): string | undefined {
+  if (!c.build || !c.access.isOwner(user)) return undefined;
+  return `-# relay \`${c.build.rev}\` · pid ${c.build.pid} · started <t:${Math.floor(c.build.startedAt / 1000)}:R>`;
+}
+
 /** The agents of a server that `user` may see; first those that need a person. */
-export async function listCard({ threads, access }: Context, guild: string | null, user: string, wanted = 0) {
+export async function listCard(c: Context, guild: string | null, user: string, wanted = 0) {
+  const { threads, access } = c;
+  const footer = relayFooter(c, user);
   const all = threads.inGuild(guild);
   const visible = await Promise.all(all.map((thread) => access.canView(thread, user)));
   const shown = all.filter((_, n) => visible[n]);
-  if (!shown.length) return { content: 'There are no agents in this server yet. Use /new.', components: [] };
+  if (!shown.length) return { content: ['There are no agents in this server yet. Use /new.', ...(footer ? [footer] : [])].join('\n'), components: [] };
   const count = (is: (agent: Agent) => boolean) => shown.filter(({ agent }) => is(agent)).length;
   const counts = [[count(needsPerson), 'need a person'], [count((a) => a.status === 'working'), 'working'], [count((a) => a.status === 'stopped'), 'stopped']] as const;
   const pages: string[][] = [[]];
@@ -49,7 +56,7 @@ export async function listCard({ threads, access }: Context, guild: string | nul
   const page = Math.min(Math.max(0, wanted || 0), pages.length - 1);
   const head = [`**${shown.length} agent${shown.length === 1 ? '' : 's'}**`, ...counts.filter(([n]) => n).map(([n, what]) => `${n} ${what}`), ...(pages.length > 1 ? [`page ${page + 1} of ${pages.length}`] : [])];
   return {
-    content: [head.join(' · '), ...pages[page]!].join('\n'),
+    content: [head.join(' · '), ...pages[page]!, ...(footer ? [footer] : [])].join('\n'),
     components: pages.length > 1 ? rows([button('status', page - 1, '◀').setDisabled(!page), button('status', page + 1, '▶').setDisabled(page === pages.length - 1)]) : [],
   };
 }
@@ -63,6 +70,7 @@ export const status: Command = async (c, i) => {
   // Session and tmux names are of use only on the machine itself.
   const local = c.access.isOwner(i.user.id)
     ? [run && agent.backend.caps.terminal === 'shared' && `\`tmux attach -t ${run.tmux}\``, session && `session \`${session}\``] : [];
+  const footer = relayFooter(c, i.user.id);
   return i.reply({
     content: [
       [label(agent), profile, listen && '👂 listening', mcps.length && `🔌 ${mcps.join(', ')}`].filter(Boolean).join(' · '),
@@ -70,6 +78,7 @@ export const status: Command = async (c, i) => {
       ...(run?.background ? [`⏱️ ${run.background} background commands or wake-ups`] : []),
       ...(waiting.length ? [`📨 ${waiting.length} waiting, from ${[...new Set(waiting.map(({ origin }) => (origin.type === 'person' ? `<@${origin.user}>` : origin.name)))].join(', ')}`] : []),
       ...(inputs.some((input) => input.state.type === 'unknown') ? ['❓ The queue waits: decide above what became of a message.'] : []),
+      ...(footer ? [footer] : []),
     ].join('\n').slice(0, 2000),
     ...PRIVATE,
   });

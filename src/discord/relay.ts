@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { Client, Events, GatewayIntentBits, Partials, type Guild, type Interaction, type Message } from 'discord.js';
 import { createBackends, INHERITED_IDENTITY } from '../backends/index.ts';
 import { HOT_SETTINGS, loadConfig, type Config } from '../config.ts';
+import { clearRunning, readBuild, writeRunning, type BuildInfo } from '../host/build.ts';
 import { Tmux } from '../host/tmux.ts';
 import { Access } from './access.ts';
 import { commandDefinitions } from './commands.ts';
@@ -28,6 +29,7 @@ export class Relay {
     allowedMentions: { parse: [] },
   });
   private readonly config: Config;
+  private readonly build: BuildInfo;
   private readonly access: Access;
   private readonly service: Service;
   private readonly kinds: string[];
@@ -36,11 +38,12 @@ export class Relay {
 
   private constructor(config: Config, settings: Awaited<ReturnType<typeof loadSettings>>) {
     this.config = config;
+    this.build = readBuild();
     this.access = new Access(this.client, config);
     const tmux = new Tmux({ drop: INHERITED_IDENTITY, size: config.terminal });
     const backends = createBackends(tmux, config.agents);
     this.kinds = [...backends.keys()];
-    this.service = new Service({ client: this.client, config, settings, tmux, backends, log });
+    this.service = new Service({ client: this.client, config, settings, tmux, backends, build: this.build, log });
   }
 
   static async open(config: Config): Promise<Relay> {
@@ -52,7 +55,8 @@ export class Relay {
     await service.load();
     client.once(Events.ClientReady, async ({ user, guilds }) => {
       await service.start();
-      log(`Logged in as ${user.tag}; ${service.threads.all.length} agents restored`);
+      await writeRunning(this.config.dataDir, this.build).catch((error: Error) => log(`Could not write running.json: ${error.message}`));
+      log(`Logged in as ${user.tag} (${this.build.rev}); ${service.threads.all.length} agents restored`);
       for (const guild of guilds.cache.values()) await this.registerCommands(guild);
     });
     client.on(Events.GuildCreate, (guild) => void this.registerCommands(guild));
@@ -68,6 +72,7 @@ export class Relay {
   async stop(): Promise<void> {
     unwatchFile(this.configFile);
     this.service.stop();
+    await clearRunning(this.config.dataDir, this.build.pid).catch(() => {});
     await this.client.destroy();
   }
 
