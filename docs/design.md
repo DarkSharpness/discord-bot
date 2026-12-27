@@ -105,11 +105,12 @@ struct Caps {
 A `RunRef` names one process: its directory (journals, settings, sockets), the agent's lock and the tmux
 session. It is stored before the process is started, so a relay that dies in between finds the process again.
 
-Model and mode change through `/restart`. Reasoning effort can be set at `/new` or `/restart`, and
-also changed via `/effort` (live for Codex and Agy; for Claude, restarted cleanly with `--effort` when
-idle because Claude's interactive `/effort` overwrites `~/.claude/settings.json` globally). All changes
-are persisted on the record for later restarts and forks; a model picked at the terminal lasts until
-the next restart.
+The mode is chosen at `/new`. Model and effort can be changed with `/config` at any time; the running turn is not
+affected, and no process is restarted. Codex takes them with `turn/start`, Agy as options of the session. Claude's own
+`/model` and `/effort` would also change the default of every new session on the machine, so the mod names them in each
+request instead (`turn.step`), and only where the session's own setting would have been used: a later choice at the
+terminal and a fallback of the engine stay as they are. [T] A process that was started by an older relay may not know
+how; then the change waits for its next start. All changes are kept on the record for later processes and forks.
 
 ### Events
 
@@ -238,7 +239,7 @@ its turn, and the reply counts.
 
 **Interrupt** ends the running turn and the command it waits for. The queue then goes on with its next input;
 if it is empty, the agent waits. An input that was read is marked `Interrupted` and not sent again. One
-that was `Sending` is looked up first. To cancel later messages too, recall them or use `/kill`.
+that was `Sending` is looked up first. To cancel later messages too, recall them or use `/stop`.
 
 What the CLIs do with a running command by themselves differs, so each backend adds what is missing: [T]
 
@@ -282,9 +283,9 @@ full, and the command that opens a stopped Agy agent in a terminal is shown to t
 
 ## 7. Agy's borrowed terminal
 
-1. `/kill` stops ACP. The thread shows a command to copy.
+1. `/stop` stops ACP. The thread shows a command to copy.
 2. The command opens the native `agy` on the same session.
-3. The person quits it and uses `/restart`. ACP loads the session again, and the relay sets model,
+3. The person quits it and uses `/resume`. ACP loads the session again, and the relay sets model,
    effort and mode again because loading resets them. [T]
 
 Discord messages wait meanwhile, by the ordinary rule for a stopped agent.
@@ -300,7 +301,7 @@ The lock belongs to a small **keeper** process that runs the CLI as its child: [
 - The keeper writes the CLI's exit code to the run's journal. If even the keeper was killed, the free lock
   tells the relay that the run is over.
 
-The command in step 2 runs `agy` under the same keeper. While it is open, `/restart` refuses and says so. The
+The command in step 2 runs `agy` under the same keeper. While it is open, `/resume` refuses and says so. The
 relay sees who holds the lock in `/proc/locks`; it never takes the lock to test it. That table is read in pieces
 and can miss a held lock while others on the machine come and go [T], so whether a run still lives is told by its
 keeper having the lock file open (`/proc/<pid>/fd`).
@@ -371,9 +372,8 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
 - `plan` is the read-only sandbox, and `trusted` runs without a sandbox. Neither asks for approval,
   and there is no plan to approve: the person replies in words. Approvals can still arise if a person changes
   the mode in the TUI, and are then answered on either side.
-- **Slash commands:** `/compact` and `/effort <level>` work from Discord (Discord `/effort` also persists the
-  choice and validates it against `model/list`, applying it via `turn/start.effort`); every other slash command
-  works only in the TUI, because the app-server has no general call for them. Legacy `model:effort` names are
+- **Slash commands:** only `/compact` works from Discord; every other slash command works only in the TUI, because the
+  app-server has no general call for them. Legacy `model:effort` names are
   split automatically when opening or asking a thread.
 - `app-server` is labelled experimental. We use only calls that its stable schema has, with one exception: ending
   the command of an interrupted turn. It has a connection of its own (`endCommands`), and if it fails, the thread is
@@ -468,7 +468,7 @@ happened. If the relay does not answer in time, the tool says that the outcome i
 | Relay dies while posting to Discord | parts that are in the thread already are skipped, the rest is posted; if unclear, post again. For display, a repeat is better than a gap |
 | CLI dies | `Exited`; running inputs become `Interrupted`; a `Sending` one is looked up once the lock is free |
 | The connection to Codex is lost | no refusal of the input that was being sent; the host ends the app-server, and it goes on as above |
-| The event stream cannot be read | the agent counts as out of reach and gets nothing new; `/restart` and `/kill` open the run again, end it, read what it still reported and settle its inputs. A subagent is stopped at once |
+| The event stream cannot be read | the agent counts as out of reach and gets nothing new; `/restart` and `/stop` open the run again, end it, read what it still reported and settle its inputs. A subagent is stopped at once |
 | CLI is slow to start | inputs stay queued; one notice after 60 s; nothing is sent again |
 | CLI updates itself | a notice when the version is not one we tested |
 | Dialog open at the terminal | the input stays `Sending`, with one notice (section 6); the receipt comes once it is closed |
@@ -492,7 +492,8 @@ on. `discord/service.ts` owns everything about the agents.
 | `lock`, `runs/<id>/` | `host/` and the backend |
 | `steps/`, `messages/` | `discord/`: what the buttons under folded tool calls, folded messages and pictures open |
 
-The files of an earlier run are deleted when the next one starts, the whole directory when the agent is closed.
+The files of an earlier run are deleted when the next one starts, the whole directory when the agent is closed. What
+`/resume` needs to open it again is kept in `archive.jsonl`: its thread, settings, todos and the id of its conversation.
 Received attachments go to `inbox/<thread id>/`. Conversations mention their paths, so they stay.
 
 ## 12. Tests

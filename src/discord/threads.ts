@@ -5,6 +5,8 @@ import { ChannelType, ThreadAutoArchiveDuration, type Client, type GuildTextBase
 import type { Config } from '../config.ts';
 import type { Agent } from '../core/agent.ts';
 import type { AgentId } from '../core/input.ts';
+import type { SessionId } from '../core/backend.ts';
+import type { Todo } from '../core/todo.ts';
 import type { Profile, Start } from '../core/backend.ts';
 import { Document } from '../core/document.ts';
 import { UserError } from '../core/errors.ts';
@@ -18,6 +20,7 @@ import { Links } from './links.ts';
 import type { Folders } from './folders.ts';
 import { Poster } from './poster.ts';
 import { NAME, uniqueName } from './routing.ts';
+import type { ArchivedSession } from './archive.ts';
 import { AgentThread, newThreadRecord, type Avatar, type ThreadRecord } from './thread.ts';
 
 export interface NewThread {
@@ -34,6 +37,9 @@ export interface NewThread {
   profile: Profile;
   mcps?: string[];
   start?: Start;
+  /** The conversation it goes on with, if it is no new agent. */
+  session?: SessionId;
+  todos?: Todo[];
   /** Who asked for it. */
   user?: string;
   manager?: string;
@@ -159,16 +165,16 @@ export class Threads {
   }
 
   private async create(o: NewThread, name: string): Promise<AgentThread> {
-    const { id = randomUUID(), backend, cwd, model, effort, profile, mcps, start, parent } = o;
+    const { id = randomUUID(), backend, cwd, model, effort, profile, mcps, start, parent, session, todos } = o;
     this.fleet.backend(backend);
     const channel = await this.newThread(o, name);
     // The record of the thread first: an agent without one could not be shown.
     const document = new Document(join(this.fleet.dirOf(id), FILE), newThreadRecord({
       channel: channel.id, guild: channel.guildId, manager: o.manager, listen: o.listen, avatar: o.avatar,
-      humanParticipated: !parent,
+      humanParticipated: !parent || !!session,
     }));
     await document.save();
-    const agent = await this.fleet.create(newRecord({ id, name, backend, cwd, model, effort, profile, parent, ...(mcps && { mcps }), ...(start && { start }) }));
+    const agent = await this.fleet.create(newRecord({ id, name, backend, cwd, model, effort, profile, parent, ...(mcps && { mcps }), ...(start && { start }), ...(session && { session }), ...(todos && { todos }) }));
     const thread = this.add(agent, document);
     const facts = [backend, model, effort, profile, mcps?.length && `mcps: ${mcps.join(', ')}`].filter(Boolean).join(' · ');
     const talk = o.listen ? '👂 Every message here goes to it (start with `//` to talk without it).' : 'Mention me in this thread to talk to it.';
@@ -228,6 +234,26 @@ export class Threads {
     return fork;
   }
 
+  /** Open a closed agent again, in its old thread and with its conversation. It is not started. */
+  async reopen(entry: ArchivedSession, user: string): Promise<AgentThread> {
+    const { id, name, guild, threadId, backend, cwd, model, effort, session, parent, manager, listen, avatar, todos } = entry;
+    this.fleet.backend(backend);
+    const channel = await this.client.channels.fetch(threadId).catch(() => null);
+    if (!channel?.isThread() || channel.guildId !== guild) throw new UserError(`The thread of ${name} does not exist any more.`);
+    if (!(await this.access.canView({ id: threadId, record: { guild } }, user))) throw new UserError(`You cannot see the thread of ${name}.`);
+    if (this.in(threadId)) throw new UserError(`Another agent lives in the thread of ${name} now.`);
+    await channel.setArchived(false).catch((error: Error) => { throw new UserError(`Discord did not open the thread of ${name} again: ${error.message}`); });
+    const taken = this.names(guild).some((other) => other.toLowerCase() === name.toLowerCase());
+    const thread = await this.open({
+      id, channel, name: taken ? uniqueName(name, this.names(guild)) : name, backend, cwd, model, effort, session, parent, manager, listen, avatar, todos,
+      profile: entry.profile ?? this.config.agents[backend]?.mode ?? 'trusted',
+      mcps: (entry.mcps ?? []).filter((mcp) => mcp in this.config.mcps),
+      about: `▶️ Opened again by <@${user}>.${session ? ' It goes on with the conversation above.' : ' It had no conversation yet.'}`,
+    });
+    this.archive.remove(id);
+    return thread;
+  }
+
   // ---- changing -------------------------------------------------------------------
 
   /** False if Discord did not accept the new title; it allows two changes in ten minutes. */
@@ -264,6 +290,10 @@ export class Threads {
         ...(record.session && { session: record.session }),
         ...(record.parent && { parent: record.parent }),
         closedAt: Date.now(),
+        profile: record.profile,
+        mcps: record.mcps,
+        ...(record.todos && { todos: record.todos }),
+        ...(({ manager, listen, avatar }) => ({ manager, listen, avatar }))(thread.record),
       }).catch((error: Error) => this.log(`${record.name}: could not record archive: ${error.message}`));
       await thread.close();
       await this.fleet.remove(id);

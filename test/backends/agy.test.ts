@@ -71,8 +71,8 @@ describe('Agy: its own features', { concurrency: 4 }, () => {
     const { instructions, ...first } = JSON.parse((await say('settings'))[0]!);
     assert.match(instructions, /tested/);
     assert.deepEqual(first, expected);
-    await assert.rejects(r.agent.setEffort('ultra'), /not offered/);
-    assert.equal(await r.agent.setEffort('xhigh'), 'live');
+    await assert.rejects(r.agent.configure({ effort: 'ultra' }), /not (offered|supported)/);
+    assert.equal(await r.agent.configure({ effort: 'xhigh' }), 'next-turn');
     assert.equal(JSON.parse((await say('settings'))[0]!).thought_level, 'xhigh');
     await r.agent.restart();
     assert.deepEqual(JSON.parse((await say('settings'))[0]!), { ...expected, thought_level: 'xhigh' });
@@ -81,7 +81,7 @@ describe('Agy: its own features', { concurrency: 4 }, () => {
   test('legacy family-effort model names split into base model and thought_level, with explicit effort winning', { model: 'gemini-4-neon-xhigh', profile: 'plan' }, async (r, say, h) => {
     const first = JSON.parse((await say('settings'))[0]!);
     assert.deepEqual({ model: first.model, thought_level: first.thought_level }, { model: 'gemini-4-neon', thought_level: 'xhigh' });
-    assert.equal(await r.agent.setEffort('low'), 'live');
+    assert.equal(await r.agent.configure({ effort: 'low' }), 'next-turn');
     await r.agent.restart();
     const after = JSON.parse((await say('settings'))[0]!);
     assert.deepEqual({ model: after.model, thought_level: after.thought_level }, { model: 'gemini-4-neon', thought_level: 'low' });

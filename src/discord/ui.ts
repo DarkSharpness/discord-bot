@@ -17,7 +17,8 @@ export type Action =
   | 'screen' | 'key'
   | 'look' // opens the screen from a notice
   | 'terminal' // the command that opens a stopped agent in a terminal
-  | 'restart' | 'fork' | 'help' | 'usage'
+  | 'resume' | 'restart' // the second one is the name it had in older messages
+  | 'fork' | 'help' | 'usage'
   | 'status'; // the pages of /status in a channel
 
 export const componentId = (action: Action, argument: string | number = ''): string => `agent:${action}:${argument}`;

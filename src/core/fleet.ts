@@ -91,19 +91,9 @@ export class Fleet {
     await agent.stop();
   }
 
-  /** Subagents never keep rights that their owner no longer has. */
-  async restart(agent: Agent, changes: Partial<Pick<AgentRecord, 'model' | 'effort' | 'profile'>> = {}): Promise<void> {
-    const { profile } = { ...agent.record, ...changes };
-    for (const subagent of this.subagentsOf(agent.record.id)) {
-      await subagent.update((record) => { record.profile = profile; });
-      await subagent.halt();
-    }
-    await agent.restart(changes);
-  }
-
-  /** Change effort live when supported, or via a clean fleet restart when the CLI has no session-scoped live setter. */
-  setEffort(agent: Agent, effort: string): Promise<'live' | 'restarted' | 'saved'> {
-    return agent.setEffort(effort, (level) => this.restart(agent, { effort: level }));
+  async restart(agent: Agent): Promise<void> {
+    for (const subagent of this.subagentsOf(agent.record.id)) await subagent.halt();
+    await agent.restart();
   }
 
   /** Forget a stopped agent. Its conversation stays with its CLI. */

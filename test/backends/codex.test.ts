@@ -175,23 +175,22 @@ describe('Codex: its own features', { concurrency: 4 }, () => {
     fork.agent.detach();
   });
 
-  test('live /effort and legacy model:effort splitting', async (r, send, h) => {
+  test('live changes and legacy model:effort splitting', async (r, send, h) => {
     await until(() => r.agent.status === 'idle', 'the start');
     assert.deepEqual(splitModel('gpt-6.3-astra:xhigh', undefined), { model: 'gpt-6.3-astra', effort: 'xhigh' });
     assert.deepEqual(splitModel('gpt-6.3-astra:xhigh', 'low'), { model: 'gpt-6.3-astra', effort: 'low' });
     assert.deepEqual(splitModel('gpt-6.3-astra', 'high'), { model: 'gpt-6.3-astra', effort: 'high' });
 
-    await assert.rejects(r.agent.setEffort('ultra'), /not supported by stand-in/);
-    assert.equal(await r.agent.setEffort('high'), 'live');
+    await assert.rejects(r.agent.configure({ effort: 'ultra' }), /not supported/);
+    assert.equal(await r.agent.configure({ effort: 'high' }), 'next-turn');
     assert.equal(r.agent.record.effort, 'high');
     await reaches(r, await send('settings'), 'done');
     assert.deepEqual(JSON.parse(r.texts().at(-1)!), { model: 'stand-in', effort: 'high' });
 
-    // Persists in Codex for subsequent turns without resending, and @bot /effort also works live.
-    await reaches(r, await send('/effort medium'), 'done');
-    assert.match(r.texts().at(-1)!, /medium/);
+    // Codex keeps it for later turns. The model can be changed without it.
+    assert.equal(await r.agent.configure({ model: 'other' }), 'next-turn');
     await reaches(r, await send('settings'), 'done');
-    assert.deepEqual(JSON.parse(r.texts().at(-1)!), { model: 'stand-in', effort: 'medium' });
+    assert.deepEqual(JSON.parse(r.texts().at(-1)!), { model: 'other', effort: 'high' });
 
     // Legacy "model:effort" on launch splits cleanly into model + effort.
     await using tmp = await temporary();

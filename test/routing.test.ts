@@ -65,12 +65,12 @@ test('who manages an agent is still subject to admission and gets no rights beyo
 });
 
 test('native commands that end or replace a session', () => {
-  for (const command of ['/rename test', '/restart', '/exit']) {
+  for (const command of ['/rename test', '/exit']) {
     assert.ok(promptDenial(command, false));
     assert.equal(promptDenial(command, true), undefined);
   }
   for (const manager of [false, true]) {
-    for (const command of ['  /Rewind', '/clear title', '/reset', '/new', '/resume']) assert.match(promptDenial(command, manager)!, /Discord/);
-    for (const text of ['/compact', 'Discuss /clear']) assert.equal(promptDenial(text, manager), undefined);
+    for (const command of ['  /Rewind', '/clear title', '/reset', '/new', '/resume', '/restart', '/model opus', '/effort high']) assert.match(promptDenial(command, manager)!, /Discord/);
+    for (const text of ['/compact', 'Discuss /clear', '/effort-check']) assert.equal(promptDenial(text, manager), undefined);
   }
 });

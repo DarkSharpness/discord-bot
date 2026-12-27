@@ -50,6 +50,8 @@ export class ClaudeBackend implements Backend {
     const mcp = await this.write(run, 'mcp.json', { mcpServers: Object.fromEntries(spec.mcp.map(({ name, command, args, env }) => [name, { type: 'stdio', command, args, env }])) });
     await this.write(run, 'run.json', { cwd });
     const allowed = spec.mcp.filter((m) => m.autoApprove).map((m) => `mcp__${m.name}`);
+    // Claude Code deletes old conversations.
+    const lost = spec.start.type === 'resume' && !(await isSaved(spec.start.session));
     const argv = [
       this.binary,
       '--plugin-dir', join(run.dir, 'mod'),
@@ -65,7 +67,7 @@ export class ClaudeBackend implements Backend {
       ...this.args,
     ];
     await startRun(this.tmux, run, { name: 'claude', cwd, env: { RELAY_RUN_DIR: run.dir }, command: kept(run, argv) });
-    return new ClaudeSession(this.tmux, run, cwd);
+    return new ClaudeSession(this.tmux, run, cwd, lost ? 'Claude has no saved conversation for this agent, so it starts with an empty one.' : undefined);
   }
 
   private async sessionArguments({ start, cwd, model }: LaunchSpec): Promise<string[]> {

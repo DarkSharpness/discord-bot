@@ -54,12 +54,13 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
 • \`/status\`：当前子区的状态；在频道里或加 \`all:True\` 看本服所有 agent，等人处理的排在前面。\`/subagents\`：近期 subagent 和步骤。\`/context\`：上下文占用和额度。
 • **待办**：你说“这个以后再做”，agent 就记下来，子区里出现一行 📌。\`/todo\` 看清单，可标完成、不做了，或让它现在做；\`add:…\` 自己加一条，\`all:True\` 看全服。
 • \`/interrupt\`：打断当前这一轮和它正在等的命令，然后继续处理排队的消息。
-• \`/kill\` 停进程保对话，\`/restart\` 恢复（可换 \`mode\` / \`model\` / \`effort\`），\`/effort\` 查看或切换推理强度，\`/close\` 停止并归档。以上和 \`/rename\`、\`/avatar\`、\`/listen\` 限会话管理者或 owner。
+• \`/stop\` 停进程保对话，\`/close\` 停止并归档，\`/resume\` 把停了或归档的恢复回来（在频道里用 \`agent:\` 选），\`/restart\` 立刻打断并重启。
+• \`/config model:… effort:…\`：换模型和推理强度，下一轮生效，不用重启；填 \`default\` 恢复默认，不带参数是查看。以上和 \`/rename\`、\`/avatar\`、\`/listen\` 限会话管理者或 owner。
 • \`/prefs\`：个人默认设置（新建 agent 的 \`/listen\` 与 \`/usage\` 时区）。
 • \`/screen\` 看 Claude、Codex 的终端，\`/keys\` 按键（仅 owner）。平时用不到，只有登录、额度这类 CLI 自己的菜单才需要。
 • **在本机终端里用**：
   - Claude、Codex：\`tmux attach -t <会话名>\`（会话名见 owner 的 /status），和 Discord 同时可用。
-  - agy：先 \`/kill\`，点 **Terminal command**（仅 owner）运行里面的命令，用完退出，再 \`/restart\`。`,
+  - agy：先 \`/stop\`，点 **Terminal command**（仅 owner）运行里面的命令，用完退出，再 \`/resume\`。`,
 
   owner: () => `**owner 设置**（只有 owner 能用）
 agent 默认只能联系自己的 subagent 和同服的 agent。Claude 和 agy 自带的发消息工具也有护栏，其他目标会被拦下。

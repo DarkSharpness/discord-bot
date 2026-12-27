@@ -109,6 +109,9 @@ const TODO: Record<Extract<Display, { type: 'todo' }>['what'], (id: number) => s
   dropped: (id) => `🗑️ Todo #${id} was dropped`,
 };
 
+/** It works in a closed thread as well. */
+export const resumeButton = (): Row[] => rows([button('resume', '', 'Resume')]);
+
 const TYPING_MS = 8000;
 const KEEP_POSTED = 300;
 const KEEP_POINTS = 200;
@@ -353,8 +356,7 @@ export class AgentThread {
       case 'request': {
         if (item.request.type === 'plan') await this.say(await this.render(item.request.plan, { embeds: false }), await this.o.identity(this.agent));
         await this.activity.close();
-        const person = this.agent.record.inputs.findLast((i) => i.origin.type === 'person')?.origin;
-        return requests.show(item.request, person?.type === 'person' ? person.user : undefined);
+        return requests.show(item.request, this.askedBy());
       }
       case 'request-closed': return requests.close(item.id, item.by);
       case 'subagent': return this.showSubagent(item);
@@ -393,7 +395,7 @@ export class AgentThread {
       case 'todo':
         return void (await this.notice(`-# ${TODO[item.what](item.id)}: ${item.text}${item.by ? ` (<@${item.by}>)` : ''}`,
           item.what === 'added' ? { components: rows([button('todo-drop', item.id, 'Drop')]) } : {}));
-      case 'detached': return void (await this.notice(`⚠️ The relay lost its connection to **${name}** (${discreet(item.reason)}). It may still be working. /restart connects again.`));
+      case 'detached': return void (await this.notice(`⚠️ The relay lost its connection to **${name}** (${discreet(item.reason)}). It may still be working. /restart ends it and starts it again.`));
       case 'exited':
         await this.closeCompacting();
         if (this.closing) return;
@@ -401,7 +403,7 @@ export class AgentThread {
           record.stoppedAt = Date.now();
           if (this.autoCloseDelayMs() === 0) {
             const left = pendingTodos(this.agent).map((t) => `- ${t.text}`);
-            await this.notice(cutLines([`⏹️ **${name}** stopped and archived.`, ...(left.length ? ['Still to do were:', ...left] : [])]));
+            await this.notice(cutLines([`⏹️ **${name}** stopped and archived. /resume brings it back.`, ...(left.length ? ['Still to do were:', ...left] : [])]), { components: resumeButton() });
             return this.reactToWaiting();
           }
         } else {
@@ -413,8 +415,20 @@ export class AgentThread {
     }
   }
 
+  /**
+   * Whom a question is for: everybody whose message the agent has read in this turn, or is just being given.
+   * Messages that still wait have nothing to do with it. Without any, the manager.
+   */
+  private askedBy(): string[] {
+    const { inputs, run } = this.agent.record;
+    const people = inputs.flatMap(({ origin, state }) =>
+      origin.type === 'person' && ((state.type === 'read' && state.turn === run?.turn) || (state.type === 'sending' && !state.held)) ? [origin.user] : []);
+    const { manager } = this.record;
+    return people.length ? [...new Set(people)] : manager ? [manager] : [];
+  }
+
   private get whereToLook(): string {
-    return this.agent.backend.caps.terminal === 'shared' ? '/screen shows its terminal.' : 'If this lasts, stop it with /kill and open it in a terminal.';
+    return this.agent.backend.caps.terminal === 'shared' ? '/screen shows its terminal.' : 'If this lasts, stop it with /stop and open it in a terminal.';
   }
 
   private get lookButton(): Row[] {
@@ -449,7 +463,7 @@ export class AgentThread {
     const how = code ? ` with code ${code}` : '';
     const waiting = this.agent.waiting ? ` Waiting messages: ${this.agent.waiting}.` : '';
     await this.notice(`⏹️ **${name}** stopped${how}. Its conversation is kept.${waiting}`, {
-      components: rows([button('restart', '', 'Resume'), ...(this.agent.opensInTerminal ? [button('terminal', '', 'Terminal command')] : [])]),
+      components: rows([button('resume', '', 'Resume'), ...(this.agent.opensInTerminal ? [button('terminal', '', 'Terminal command')] : [])]),
     });
   }
 

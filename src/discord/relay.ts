@@ -87,7 +87,10 @@ export class Relay {
     if (Date.now() - (this.hinted.get(m.channelId) ?? 0) < HINT_MS) return;
     this.hinted.set(m.channelId, Date.now());
     const command = `\`/new dir:${this.config.workspaceRoots[0] ?? '/path/to/project'}/…\``;
-    const content = m.channel.isThread()
+    const closed = this.service.closedIn(m.channelId);
+    const content = closed
+      ? `**${closed}** was closed. \`/resume\` brings it back with its conversation.`
+      : m.channel.isThread()
       ? `There is no agent in this thread. Run ${command} here to start one in it.`
       : `There is no agent in this channel. Run ${command} to start one; it opens a thread, and you talk to the agent by mentioning me there.`;
     await m.reply({ content: `${content}\n-# New here? \`/help\` explains everything.`, allowedMentions: { repliedUser: false } });

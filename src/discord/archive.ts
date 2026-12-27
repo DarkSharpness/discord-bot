@@ -1,10 +1,12 @@
-// Lightweight index of closed agent threads: just enough metadata to find
-// archived Discord threads and their native CLI session ids without keeping run files.
+// What is kept of closed agents: enough to find their threads and to open them again.
+// Their conversations stay with the CLIs.
 import { mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import type { SessionId } from '../core/backend.ts';
+import type { Profile, SessionId } from '../core/backend.ts';
 import type { AgentId } from '../core/input.ts';
+import type { Todo } from '../core/todo.ts';
 import { append, read } from '../host/journal.ts';
+import type { Avatar } from './thread.ts';
 
 export interface ArchivedSession {
   id: AgentId;
@@ -23,6 +25,13 @@ export interface ArchivedSession {
   session?: SessionId;
   parent?: AgentId;
   closedAt: number;
+  // Missing in entries of older versions:
+  profile?: Profile;
+  mcps?: string[];
+  manager?: string;
+  listen?: boolean;
+  avatar?: Avatar;
+  todos?: Todo[];
 }
 
 const FILE = 'archive.jsonl';
@@ -46,7 +55,10 @@ export class Archive {
     for (let offset = 0; ; ) {
       const { entries, end } = await read(this.file, offset);
       if (end <= offset) break;
-      for (const { record } of entries) if (valid(record)) this.byId.set(record.id, record);
+      for (const { record } of entries) {
+        if (valid(record)) this.byId.set(record.id, record);
+        else if (typeof record.reopened === 'string') this.byId.delete(record.reopened);
+      }
       offset = end;
     }
   }
@@ -55,6 +67,17 @@ export class Archive {
     await mkdir(dirname(this.file), { recursive: true, mode: 0o700 });
     append(this.file, entry);
     this.byId.set(entry.id, entry);
+  }
+
+  /** It is open again. */
+  remove(id: AgentId): void {
+    append(this.file, { reopened: id });
+    this.byId.delete(id);
+  }
+
+  /** The agent that lived in this thread last. */
+  inThread(channel: string | null): ArchivedSession | undefined {
+    return this.all().find((e) => e.threadId === channel);
   }
 
   get(id: AgentId): ArchivedSession | undefined {

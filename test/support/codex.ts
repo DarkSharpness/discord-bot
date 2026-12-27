@@ -62,6 +62,7 @@ class Thread {
 
   start(params: Json): Json {
     if (params.effort) this.effort = String(params.effort);
+    if (params.model) this.model = String(params.model);
     const turn: Json = { id: randomUUID(), status: 'inProgress', items: [], error: null };
     this.turns.push(turn);
     this.active = { turn, words: [], steered: [] };

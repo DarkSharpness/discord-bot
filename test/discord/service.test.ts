@@ -59,7 +59,7 @@ describe('a conversation', { concurrency: 4 }, () => {
 
   test('messages wait for a stopped agent, can be taken back, and go out in order', async (d) => {
     const { room, agent } = await d.agent('one');
-    await d.use(room, 'ann', 'kill');
+    await d.use(room, 'ann', 'stop');
     const stopped = await shows(room, /⏹️ \*\*one\*\* stopped/);
     const [a, b, c] = ['reply A', 'reply B', 'reply C'].map((text) => d.say(room, 'ann', `<@bot> ${text}`));
     await reacts(c!, '⏳', '↩️');
@@ -322,7 +322,7 @@ describe('what an agent does', { concurrency: 4 }, () => {
     await reacts(third, '👀');
     await reacts(second, '⏹️');
     await reacts(first, '⏳', '↩️', '⏩');
-    await d.use(room, 'ann', 'kill');
+    await d.use(room, 'ann', 'stop');
     await reacts(first, '⏳', '↩️');
   });
 
@@ -362,7 +362,7 @@ describe('what everybody can see', { concurrency: 4 }, () => {
     process.emit({ type: 'turn-end', turn: 'x', outcome: 'error', error: "ENOENT: no such file, open '~/.claude/x.json'" });
     await shows(room, /turn failed: ENOENT: no such file, open '…'/);
     await shows(room, /no rollout found for … in '…', see https:\/\/example\.com\/a\/b and \/compact/);
-    await d.use(room, 'ann', 'kill');
+    await d.use(room, 'ann', 'stop');
     const stopped = await shows(room, /⏹️ \*\*one\*\* stopped\. Its conversation is kept\.$/);
     assert.deepEqual(Object.keys(stopped.controls), ['Resume', 'Terminal command']);
     assert.match((await d.press(stopped, 'ann', 'Terminal command')).replies[0]!, /limited to the relay owner/);
@@ -395,9 +395,9 @@ describe('managing agents', { concurrency: 4 }, () => {
     const { room, agent } = await d.agent('one', { options: { prompt: 'reply HI' } });
     await shows(room, /did not start: no such model/);
     d.service['o'].backends.get('fake')!.launch = launch;
-    await d.use(room, 'ann', 'restart', { mode: 'plan' });
+    await d.use(room, 'ann', 'resume');
     await shows(room, /HI$/);
-    assert.equal(agent.record.profile, 'plan');
+    assert.ok(agent.record.run);
   });
 
   test('/rename, /avatar, /close', async (d, dir) => {
@@ -410,7 +410,7 @@ describe('managing agents', { concurrency: 4 }, () => {
     assert.match((await d.use(room, 'ann', 'avatar', { url: 'http://x' })).replies[0]!, /must start with/);
     await d.use(room, 'ann', 'close');
     assert.deepEqual([room.archived, d.service.threads.all.length, existsSync(join(dir, 'data/fleet', agent.record.id))], [true, 0, false]);
-    assert.match((await d.use(room, 'ann', 'kill')).replies[0]!, /no agent in this channel/);
+    assert.match((await d.use(room, 'ann', 'stop')).replies[0]!, /new was closed/);
     // Whatever was still being shown must not bring the directory back.
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(existsSync(join(dir, 'data/fleet', agent.record.id)), false);
@@ -437,32 +437,70 @@ describe('managing agents', { concurrency: 4 }, () => {
     assert.match(asked.replies.at(-1)!, /side question to \*\*one\*\*[\s\S]*> why\?/);
   });
 
-  test('/new effort, /effort live & stopped, /restart effort and /fork inheritance', async (d) => {
+  test('/config shows and changes model and effort, and forks take them over', async (d) => {
     const { room, agent } = await d.agent('one', { options: { effort: 'high' } });
     assert.match(room.text, /🚀 \*\*one\*\* \(fake · high · trusted\)/);
-    assert.equal(agent.record.effort, 'high');
     assert.equal(d.processOf(agent).effort, 'high');
     assert.match((await d.use(room, 'bob', 'status')).replies[0]!, /\*\*one\*\* · fake · high · 💤 idle/);
-    assert.match((await d.use(room, 'bob', 'effort')).replies[0]!, /effort: \*\*high\*\*/);
-    assert.match((await d.use(room, 'bob', 'effort', { level: 'low' })).replies[0]!, /Only the manager/);
-    assert.match((await d.use(room, 'ann', 'effort', { level: 'nonsense' })).replies.at(-1)!, /Unsupported effort/);
+    assert.match((await d.use(room, 'bob', 'config')).replies[0]!, /model \*\*default\*\* · effort \*\*high\*\*/);
+    assert.match((await d.use(room, 'bob', 'config', { effort: 'low' })).replies[0]!, /Only the manager/);
+    assert.match((await d.use(room, 'ann', 'config', { effort: 'nonsense' })).replies.at(-1)!, /not supported/);
     assert.equal(agent.record.effort, 'high');
 
-    // Live change without restarting.
-    assert.match((await d.use(room, 'ann', 'effort', { level: 'medium' })).replies.at(-1)!, /without restarting/);
-    assert.deepEqual([agent.record.effort, d.processOf(agent).effort], ['medium', 'medium']);
-    await shows(room, /🧠 \*\*one\*\* effort → \*\*medium\*\*/);
-
-    // /fork inherits effort.
+    const run = agent.record.run!.id;
+    d.say(room, 'ann', '<@bot> sleep 60000');
+    await until(() => agent.status === 'working', 'the turn');
+    assert.match((await d.use(room, 'ann', 'config', { effort: 'medium', model: 'fake' })).replies.at(-1)!, /from the next turn on\. The running turn goes on as it is/);
+    assert.deepEqual([d.processOf(agent).effort, d.processOf(agent).model, agent.record.run!.id], ['medium', 'fake', run]);
+    await shows(room, /⚙️ \*\*one\*\* model → \*\*fake\*\* · effort → \*\*medium\*\*, from the next turn on \(<@ann>\)/);
     await d.use(room, 'bob', 'fork');
     assert.equal(d.service.threads.all[1]!.agent.record.effort, 'medium');
 
-    // /effort on a stopped agent saves for next start; /restart effort overrides it.
-    await d.use(room, 'ann', 'kill');
-    assert.match((await d.use(room, 'ann', 'effort', { level: 'low' })).replies.at(-1)!, /takes effect on \/restart/);
-    assert.equal(agent.record.effort, 'low');
-    await d.use(room, 'ann', 'restart', { effort: 'high' });
-    assert.deepEqual([agent.record.effort, d.processOf(agent).effort], ['high', 'high']);
+    assert.match((await d.use(room, 'ann', 'config', { effort: 'default' })).replies.at(-1)!, /effort → \*\*default\*\*, after the next \/restart/);
+    assert.match((await d.use(room, 'ann', 'restart')).replies.at(-1)!, /Its running turn was ended/);
+    assert.equal(d.processOf(agent).effort, undefined);
+    await d.use(room, 'ann', 'stop');
+    assert.match((await d.use(room, 'ann', 'config', { effort: 'low' })).replies.at(-1)!, /once it is resumed/);
+    assert.match((await d.use(room, 'bob', 'resume')).replies.at(-1)!, /Only the manager/);
+    await d.use(room, 'ann', 'resume');
+    assert.equal(d.processOf(agent).effort, 'low');
+    assert.match((await d.use(room, 'ann', 'resume')).replies.at(-1)!, /running already\. \/restart/);
+    d.say(room, 'ann', '<@bot> /effort high');
+    await shows(room, /Use Discord \/config/);
+  });
+
+  test('/resume brings a closed agent back into its thread, also after a relay restart', async (d, dir) => {
+    const { room, agent, thread } = await d.agent('one', { options: { prompt: 'reply HELLO', effort: 'high', mcps: 'discord-reader' } });
+    await shows(room, /HELLO$/);
+    await d.use(room, 'ann', 'listen', { on: true });
+    await d.use(room, 'ann', 'todo', { add: 'later' });
+    const { session } = agent.record;
+    const asked = await d.use(room, 'ann', 'close');
+    assert.match(asked.replies[0]!, /\/resume brings it back/);
+    assert.equal(room.archived, true);
+    const next = await d.restarted(dir);
+    assert.match((await next.use(room, 'ann', 'interrupt')).replies[0]!, /one was closed\. \/resume/);
+    assert.equal(next.service.closedIn(room.id), 'one');
+
+    // Only those who may bring it back are offered it.
+    assert.deepEqual(await next.complete(next.general, 'bob', 'resume', 'agent'), []);
+    assert.deepEqual(await next.complete(next.general, 'ann', 'resume', 'agent'), [agent.record.id]);
+    assert.match((await next.use(room, 'bob', 'resume')).replies.at(-1)!, /Only the manager of one \(<@ann>\)/);
+    assert.match((await next.use(next.general, 'ann', 'resume', { agent: agent.record.id })).replies.at(-1)!, new RegExp(`Resumed \\*\\*one\\*\\* in <#${room.id}>`));
+    const again = next.service.threads.of(agent.record.id)!;
+    await until(() => again.agent.status === 'idle', 'the start');
+    const { record } = again.agent;
+    assert.deepEqual([room.archived, record.session, record.effort, record.mcps, record.todos?.[0]?.text, again.record.manager, again.record.listen], [false, session, 'high', ['discord-reader'], 'later', 'ann', true]);
+    assert.equal(next.processOf(again.agent).history.texts[0], 'reply HELLO');
+    assert.equal(next.service.closedIn(room.id), undefined);
+    assert.ok(thread);
+
+    // With the button, too; its name was taken meanwhile.
+    await next.use(room, 'ann', 'close');
+    await next.agent('one');
+    const card = new FakeMessage(room, 'bot', asked.payloads[0]);
+    await next.press(card, 'ann', 'Resume');
+    assert.equal(next.service.threads.of(agent.record.id)!.agent.record.name, 'one-2');
   });
 
   test('/file shows the workspace and nothing else', async (d, dir) => {
@@ -483,7 +521,7 @@ describe('managing agents', { concurrency: 4 }, () => {
     assert.deepEqual(await d.complete(d.general, 'bob', 'new', 'mcps', { mcps: 'disc' }), ['discord-reader']);
     assert.ok((await d.complete(d.general, 'bob', 'new', 'model', { model: 'my-model' })).includes('my-model'));
     assert.deepEqual(await d.complete(d.general, 'bob', 'new', 'effort'), ['low', 'medium', 'high']);
-    assert.deepEqual(await d.complete(room, 'bob', 'effort', 'level', { level: 'hi' }), ['high']);
+    assert.deepEqual(await d.complete(room, 'bob', 'config', 'effort', { effort: 'hi' }), ['high']);
     d.service['o'].backends.get('fake')!.models = async () => [
       { value: 'alpha', label: 'Alpha — alpha', efforts: ['low', 'high'] },
       { value: 'beta', label: 'Beta — beta', efforts: ['low', 'medium', 'high', 'xhigh'] },
@@ -548,9 +586,6 @@ describe('agents among each other', { concurrency: 4 }, () => {
     const { stop } = Object.fromEntries((card.payloads[0].components[0].toJSON().components as { label: string; custom_id: string }[]).map((b) => [b.label.split(' ')[0]!.toLowerCase(), b.custom_id]));
     await d.press(end, 'ann', stop!);
     await shows(room, /fake-1\*\* did not finish/);
-    // What the owner may no longer do, its subagents may not either.
-    await d.use(room, 'ann', 'restart', { mode: 'plan' });
-    assert.equal(d.service['c'].fleet.get('sub')!.record.profile, 'plan');
   });
 
   test('the reader reads public threads, active and archived, if it was enabled', async (d, dir) => {
@@ -607,7 +642,7 @@ describe('agents among each other', { concurrency: 4 }, () => {
     await tool(d, lead, 'spawn_agent', { name: 'w2', dir: d.work, task: 'reply HI2' }, 'w2');
     const w2 = d.service.threads.all.find((t) => t.agent.record.name === 'w2')!;
     await shows(d.client.channels.cache.get(w2.id) as FakeThread, /^\*\*w2\*\*\nHI2$/);
-    await d.service['c'].fleet.restart(w2.agent, { effort: 'high' });
+    await d.service['c'].fleet.restart(w2.agent);
     assert.ok(d.service.threads.of('w2') && w2.agent.record.run);
 
     // 3. Unexpected crash (non-zero exit) on unattended worker does not auto-close.
@@ -626,7 +661,7 @@ describe('agents among each other', { concurrency: 4 }, () => {
     await d.service.closeStopped(Date.now() + 60_000);
     assert.ok(d.service.threads.of('w3'));
 
-    // 5. Human participation (e.g. a person speaking or /kill) switches a spawned thread to the `human` delay.
+    // 5. Human participation (e.g. a person speaking or /stop) switches a spawned thread to the `human` delay.
     await tool(d, lead, 'spawn_agent', { name: 'w4', dir: d.work, task: 'reply HI4' }, 'w4');
     const w4 = d.service.threads.all.find((t) => t.agent.record.name === 'w4')!;
     const w4Room = d.client.channels.cache.get(w4.id) as FakeThread;
@@ -756,7 +791,7 @@ describe('long messages between agents', { concurrency: 4 }, () => {
 
   test('can still be opened, taken back and fail after a relay restart', async (d, dir) => {
     const [a, b] = [await d.agent('a'), await d.agent('b')];
-    await d.use(b.room, 'ann', 'kill');
+    await d.use(b.room, 'ann', 'stop');
     await tool(d, a.agent, 'send_message', { to: 'b', message: long, summary: 'first' }, '1');
     await tool(d, a.agent, 'send_message', { to: 'b', message: `${long}!`, summary: 'second' }, '2');
     const [first, second] = [await shows(b.room, /first/), await shows(b.room, /second/)];
@@ -821,7 +856,7 @@ describe('a person who is needed', { concurrency: 4 }, () => {
     process.answer = () => true; // the CLI takes its time to confirm
     await d.press(await shows(one.room, /Which color/), 'bob', 'red');
     await shows(two.room, /Which color/);
-    await d.use(two.room, 'ann', 'kill');
+    await d.use(two.room, 'ann', 'stop');
     await d.service.remind(Date.now() + 11 * MINUTE);
     assert.deepEqual([...reminders(one.room), ...reminders(two.room)], []);
   });
@@ -896,7 +931,7 @@ describe('found by using it', { concurrency: 4 }, () => {
     assert.deepEqual([answers, Object.keys(card.controls)], [[{ type: 'choice', choice: 'allow' }], ['Show all of it']]);
   });
 
-  test('/close leaves no button to resume, and ends a subagent whatever waits for it', async (d) => {
+  test('/close ends a subagent whatever waits for it', async (d) => {
     const { room, agent } = await d.agent('one');
     await tool(d, agent, 'spawn_subagent', { agent: 'fake', task: 'sleep 60000' });
     const [sub] = subagents(d, agent);
@@ -1000,15 +1035,25 @@ describe('found by using it', { concurrency: 4 }, () => {
     assert.match((await d.use(agents[0]!.room, 'ann', 'status', { all: true })).replies[0]!, /^\*\*40 agents/);
   });
 
-  test('/restart refuses an unknown effort before it stops anything, and takes "default"', async (d) => {
-    const { room, agent } = await d.agent('one', { options: { effort: 'high' } });
-    const run = agent.record.run!.id;
-    assert.match((await d.use(room, 'ann', 'restart', { effort: 'hihg' })).replies[0]!, /not supported/);
-    assert.deepEqual([agent.record.run!.id, agent.record.effort], [run, 'high']);
-    await d.use(room, 'ann', 'restart', { effort: 'default', model: 'default' });
-    assert.deepEqual([agent.record.effort, agent.record.model], [undefined, undefined]);
+  test('/new refuses an unknown effort before it opens a thread', async (d) => {
     assert.match((await d.use(d.general, 'ann', 'new', { dir: d.work, name: 'two', effort: 'hihg' })).replies[0]!, /not supported/);
-    assert.equal(d.service.threads.all.length, 1);
+    assert.equal(d.service.threads.all.length, 0);
+  });
+
+  test('a question mentions whose messages the agent has read, not who wrote last', async (d) => {
+    const { agent, room } = await d.agent('one', { user: 'owner' });
+    d.say(room, 'ann', '<@bot> sleep 200');
+    await until(() => agent.status === 'working', 'the turn');
+    d.say(room, 'bob', '<@bot> ask');
+    await shows(room, /^<@ann> <@bob> ❓/);
+    d.say(room, 'owner', '<@bot> reply LATER'); // waits
+    const process = d.processOf(agent);
+    process.emit({ type: 'request', request: { id: 'r', type: 'approval', title: 'Bash', choices: [{ id: 'ok', label: 'Allow' }] } });
+    await shows(room, /^<@ann> <@bob> 🔐/);
+    // Nobody wrote to this one but its parent.
+    await tool(d, agent, 'spawn_agent', { name: 'kid', dir: d.work, task: 'ask' });
+    const kid = d.service.threads.all.find((t) => t.agent.record.name === 'kid')!;
+    await shows(d.client.channels.cache.get(kid.id) as FakeThread, new RegExp(`^<@${kid.record.manager}> ❓`));
   });
 
   test('/usage answers at once, also while it reads the records', async (d) => {

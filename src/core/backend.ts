@@ -195,8 +195,9 @@ export interface Session {
   answer(request: RequestId, answer: Answer): Promise<boolean>;
   /** Works after the process is gone, too. */
   lookup(input: InputId): Promise<Lookup>;
-  /** Change reasoning effort for subsequent turns without restarting, if supported. */
-  setEffort?(effort: string): Promise<void>;
+  /** Use another model or effort from the next turn on. False if this process, started earlier, does not know how. */
+  setModel(model: string): Promise<boolean>;
+  setEffort(effort: string): Promise<boolean>;
   context(): Promise<ContextReport>;
   /** Resolves once the process is gone. */
   stop(): Promise<void>;

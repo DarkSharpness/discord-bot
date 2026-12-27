@@ -29,6 +29,7 @@ export class FakeProcess {
   readonly log: Event[] = [];
   alive = true;
   effort: string | undefined;
+  model: string | undefined;
   turn: Turn | undefined;
   private readonly steered: Input[] = [];
   private listeners = new Set<() => void>();
@@ -171,6 +172,8 @@ export class FakeMachine {
   /** Makes lookups fail as if there were no records. */
   forgetful = false;
   untestedVersion: string | undefined;
+  /** Whether model and effort can be changed while it runs. */
+  changeable = true;
 
   openedBy(session: SessionId): FakeProcess | undefined {
     return [...this.processes.values()].find((p) => p.alive && p.session === session);
@@ -208,9 +211,14 @@ class FakeSession implements Session {
     return turn ? { type: 'read', turn } : { type: 'absent' };
   }
 
-  async setEffort(effort: string): Promise<void> {
-    if (!['low', 'medium', 'high'].includes(effort)) throw new UserError(`Unsupported effort "${effort}". Supported: low, medium, high.`);
-    this.process.effort = effort;
+  async setModel(model: string): Promise<boolean> {
+    if (this.machine.changeable) this.process.model = model;
+    return this.machine.changeable;
+  }
+
+  async setEffort(effort: string): Promise<boolean> {
+    if (this.machine.changeable) this.process.effort = effort;
+    return this.machine.changeable;
   }
 
   async context(): Promise<ContextReport> {
@@ -253,7 +261,7 @@ export class FakeBackend implements Backend {
     return this.machine.caps;
   }
 
-  async launch({ run, start, effort }: LaunchSpec): Promise<Session> {
+  async launch({ run, start, model, effort }: LaunchSpec): Promise<Session> {
     const { machine } = this;
     const session = start.type === 'resume' ? start.session : randomUUID();
     if (machine.openedBy(session)) throw new UserError('Another process has this session open.');
@@ -261,7 +269,7 @@ export class FakeBackend implements Backend {
     const history = start.type === 'resume' && from ? from : { read: new Map(from?.read), texts: [...(from?.texts ?? [])] };
     machine.histories.set(session, history);
     const process = new FakeProcess(machine, session, history);
-    process.effort = effort;
+    Object.assign(process, { model, effort });
     machine.processes.set(run.id, process);
     setTimeout(() => process.alive && process.emit({ type: 'ready', session }), machine.startMs);
     return new FakeSession(machine, process);

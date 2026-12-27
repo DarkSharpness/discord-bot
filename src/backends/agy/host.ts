@@ -295,9 +295,20 @@ class AgyHost implements HostedCli {
     this.report({ type: 'request-closed', id, by });
   }
 
-  async setEffort(effort: string): Promise<void> {
-    await this.rpc.request('session/set_config_option', { sessionId: this.session, configId: 'thought_level', value: effort });
-    this.config.options.thought_level = effort;
+  async setModel(model: string): Promise<void> {
+    await this.setOption('model', model);
+    // Another model may begin with an effort of its own.
+    const { thought_level: effort } = this.config.options;
+    if (effort) await this.setOption('thought_level', effort).catch(() => {}); // it may not have this one
+  }
+
+  setEffort(effort: string): Promise<void> {
+    return this.setOption('thought_level', effort);
+  }
+
+  private async setOption(configId: 'model' | 'thought_level', value: string): Promise<void> {
+    await this.rpc.request('session/set_config_option', { sessionId: this.session, configId, value });
+    this.config.options[configId] = value;
   }
 
   async context(): Promise<ContextReport> {
@@ -373,7 +384,7 @@ if (import.meta.main) {
   const config = JSON.parse(readFileSync(join(dir, 'host.json'), 'utf8')) as HostConfig;
   const agy = keep(dir, lock, config.command, ['pipe', 'pipe', openSync(join(dir, 'agy.log'), 'a', 0o600)]);
   const report = reporter(dir);
-  console.log(`Agy runs here for ${config.name}. To use its own terminal, stop the agent first with /kill.`);
+  console.log(`Agy runs here for ${config.name}. To use its own terminal, stop the agent first with /stop.`);
   let host: AgyHost | undefined;
   const rpc = overStdio(agy, {
     // Queue behind any RPC response settled earlier in the same stdout chunk so turn-end precedes the next turn's updates.

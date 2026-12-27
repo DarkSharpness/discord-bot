@@ -28,8 +28,10 @@ export interface Context {
 export type Command = (c: Context, i: ChatInputCommandInteraction) => Promise<unknown>;
 
 /** The agent of the thread in which something was used. */
-export function here({ threads }: Pick<Context, 'threads'>, i: { channelId: string | null }): AgentThread {
+export function here({ threads, archive }: Pick<Context, 'threads' | 'archive'>, i: { channelId: string | null }): AgentThread {
   const thread = threads.in(i.channelId);
+  const closed = !thread && archive.inThread(i.channelId);
+  if (closed) throw new UserError(`${closed.name} was closed. /resume brings it back.`);
   if (!thread) throw new UserError('There is no agent in this channel. Use /new to start one.');
   return thread;
 }

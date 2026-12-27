@@ -16,10 +16,12 @@ const OWN_ORIGINS = new Set(['plugin', 'task-notification', 'engine']);
 
 export class ClaudeSession extends JournalSession {
   private readonly cwd: string;
+  readonly startupWarning?: string;
 
-  constructor(tmux: Tmux, run: RunRef, cwd: string) {
+  constructor(tmux: Tmux, run: RunRef, cwd: string, warning?: string) {
     super(tmux, run);
     this.cwd = cwd;
+    this.startupWarning = warning;
   }
 
   recall(input: InputId): Promise<boolean> {

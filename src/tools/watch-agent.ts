@@ -22,7 +22,7 @@ export const watchAgent: Tool = {
     const now = `${name} is ${text}.${lastWords(agent)}`;
     const unread = call.by.record.inputs.some(({ origin, state }) => origin.type === 'agent' && origin.id === agent.record.id && (state.type === 'queued' || state.type === 'sending'));
     if (unread) return `${now}\nNot watching it: it has sent you a message, which you will read ${call.by.record.owner ? 'when this turn ends' : 'at your next step'}.`;
-    if (what === 'stopped') return `${now}\nNot watching it: a person can /restart it.`;
+    if (what === 'stopped') return `${now}\nNot watching it: a person can /resume it.`;
     const since = Date.now();
     await call.by.update((record) => {
       record.watches = [

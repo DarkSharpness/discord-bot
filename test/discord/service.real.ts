@@ -63,10 +63,17 @@ describe('the relay with real CLIs', { concurrency: 3 }, () => {
         assert.ok(room.find(/🔧/), room.text);
         await until(() => agent.status === 'idle', 'the end of the turn', PATIENCE);
         assert.match(await use(room, 'context'), /🧠 \*\*tester\*\*/);
-        await use(room, 'kill');
+        await use(room, 'stop');
         const stopped = await shows(room, /⏹️ \*\*tester\*\* stopped/);
         assert.equal('Terminal command' in stopped.controls, name === 'agy');
         assert.ok(!agent.record.inputs.some((i) => i.state.type !== 'done'), JSON.stringify(agent.record.inputs));
+        // Closed and brought back, it still knows the conversation.
+        await use(room, 'close');
+        assert.equal(service.threads.all.length, 0);
+        assert.match(await use(room, 'resume'), /Resumed \*\*tester\*\*/);
+        const back = service.threads.all[0]!.agent;
+        await back.post({ id: 'again', origin: { type: 'person', user: 'owner' }, text: 'Which name did I tell you to call watch_agent with? Reply with only that name in capitals.', files: [] });
+        await shows(room, /NOBODY/);
       } catch (error) {
         const { agent } = service.threads.all[0] ?? {};
         console.error(name, log, JSON.stringify(agent?.record, null, 1), agent?.record.run && (await tmux.capture(agent.record.run.tmux).catch(String)));

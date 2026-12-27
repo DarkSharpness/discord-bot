@@ -6,7 +6,7 @@ import { showSteps } from '../activity.ts';
 import { showMessage, showSource } from '../folded.ts';
 import { isHelpTopic } from '../help.ts';
 import { parseComponentId, PRIVATE } from '../ui.ts';
-import { avatar, close, effort, interrupt, kill, listen, rename, restart } from './agent.ts';
+import { avatar, close, config, interrupt, listen, rename, restart, resume, resumeButton, stop } from './agent.ts';
 import { here, type Command, type Context } from './context.ts';
 import { ask, continueCopy, create, fork } from './create.ts';
 import { context, file, help, helpFor, keys, listCard, prefs, screen, screenButton, status, terminalCommand, subagentCard, subagents } from './look.ts';
@@ -16,7 +16,7 @@ import { usage, usageButton } from './usage.ts';
 
 export const COMMANDS: Record<string, Command> = {
   new: create, ask, fork,
-  interrupt, restart, effort, kill, close, rename, avatar, listen,
+  interrupt, stop, resume, restart, config, close, rename, avatar, listen,
   status, subagents, todo, screen, keys, context, usage, file, help, prefs,
   peers,
 };
@@ -33,9 +33,10 @@ export async function component(c: Context, i: ButtonInteraction | StringSelectM
   }
   if (action === 'usage' && i.isButton()) return usageButton(c, i, argument);
   if (action === 'status' && i.isButton()) return i.update(await listCard(c, i.guildId, i.user.id, Number(argument)));
+  if ((action === 'resume' || action === 'restart') && i.isButton()) return resumeButton(c, i);
   const thread = here(c, i);
   const { agent } = thread;
-  const active = new Set(['answer', 'pick', 'write', 'resolve', 'restart', 'terminal', 'key', 'todo', 'todo-drop', 'stop-subagent']);
+  const active = new Set(['answer', 'pick', 'write', 'resolve', 'terminal', 'key', 'todo', 'todo-drop', 'stop-subagent']);
   if (active.has(action)) await thread.noteHuman();
   if (action === 'answer' || action === 'pick' || action === 'write') return thread.requests.interact(i, action, argument);
   if (action === 'todo' && !i.isModalSubmit()) return todoButton(c, i, argument);
@@ -54,13 +55,6 @@ export async function component(c: Context, i: ButtonInteraction | StringSelectM
       const how = done ? `${RESOLVED[verdict as Verdict]} (<@${i.user.id}>)` : 'already decided';
       return i.update({ content: `${i.message.content}\n-# ${how}`, components: [], allowedMentions: { parse: [] } });
     }
-    case 'restart':
-      c.access.mustManage(thread, i.user.id, 'restart');
-      await i.deferUpdate();
-      // If it does not start, the button is needed again.
-      await agent.start();
-      await i.editReply({ components: [] });
-      return thread.notice(`-# ▶️ **${agent.record.name}** resumed by <@${i.user.id}>`);
     case 'fork': {
       await i.deferReply(PRIVATE);
       const made = await continueCopy(c, thread, argument, i.user.id);

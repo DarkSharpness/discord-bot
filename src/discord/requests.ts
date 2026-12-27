@@ -18,6 +18,8 @@ export interface OpenRequest {
   /** Since when it is shown. */
   at: number;
   /** Who was mentioned. */
+  people?: string[];
+  /** The same in records of older versions. */
   person?: string;
   /** People were reminded of it. */
   reminded?: true;
@@ -59,13 +61,13 @@ export class Requests {
     this.o = options;
   }
 
-  async show(request: Request, ping: string | undefined): Promise<void> {
+  async show(request: Request, people: string[]): Promise<void> {
     if (this.o.open[request.id]) return;
     const long = request.type === 'approval' && (request.detail?.length ?? 0) > DETAIL_CHARS;
     const full = long ? await keep(this.o.dir, block(request.detail!)) : undefined;
     const { content, components } = face(request, 0, full);
-    const text = `${ping ? `<@${ping}> ` : ''}${content}`.slice(0, 2000);
-    this.o.open[request.id] = { message: await this.o.post({ content: text, components, ping: ping ? [ping] : [] }), content: text, at: Date.now(), ...(ping && { person: ping }), ...(full && { full }) };
+    const text = `${mentions(people)}${content}`.slice(0, 2000);
+    this.o.open[request.id] = { message: await this.o.post({ content: text, components, ping: people }), content: text, at: Date.now(), ...(people.length && { people }), ...(full && { full }) };
   }
 
   /** What the agent waits for now, longest first, as links. */
@@ -87,9 +89,9 @@ export class Requests {
       // Stored first: rather none than two.
       open.reminded = true;
       await this.o.save();
-      const { person } = open;
+      const people = open.people ?? (open.person ? [open.person] : []);
       try {
-        await this.o.post({ content: `⏰ ${person ? `<@${person}> ` : ''}**${this.o.agent.record.name}** still waits for an answer to ${link}.`, ping: person ? [person] : [] });
+        await this.o.post({ content: `⏰ ${mentions(people)}**${this.o.agent.record.name}** still waits for an answer to ${link}.`, ping: people });
       } catch (error) {
         if (!isHopeless(error)) delete open.reminded; // next time
         throw error;
@@ -176,6 +178,8 @@ export class Requests {
 }
 
 const expired = async (i: Interaction): Promise<void> => void (await i.reply({ content: 'That is no longer open.', ...PRIVATE }));
+
+const mentions = (people: string[]): string => people.map((id) => `<@${id}> `).join('');
 
 const acceptsText = ({ freeText, options }: Question): boolean => freeText || !options.length;
 const block = (text: string): string => `\`\`\`\n${text.replaceAll('```', 'ˋˋˋ')}\n\`\`\``;

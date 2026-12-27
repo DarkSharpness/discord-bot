@@ -21,6 +21,7 @@ export type Command = { id: string } & (
   | { type: 'recall'; input: InputId }
   | { type: 'interrupt'; turn: TurnId; first?: InputId }
   | { type: 'answer'; request: string; answer: Answer }
+  | { type: 'model'; model: string }
   | { type: 'effort'; effort: string }
   | { type: 'context' }
 );
@@ -30,6 +31,7 @@ export const commandsFile = (dir: string) => join(dir, 'commands.jsonl');
 
 const CONTEXT_MS = 30_000;
 const RECALL_MS = 5000;
+const CHANGE_MS = 10_000;
 
 export abstract class JournalSession implements Session {
   protected readonly tmux: Tmux;
@@ -86,6 +88,21 @@ export abstract class JournalSession implements Session {
   /** For CLIs whose side can hold an input back. If no answer comes, an event may still tell that it worked. */
   protected async takeBack(input: InputId): Promise<boolean> {
     return (await this.ask({ type: 'recall', input }, RECALL_MS))?.type === 'input-recalled';
+  }
+
+  setModel(model: string): Promise<boolean> {
+    return this.change({ type: 'model', model });
+  }
+
+  setEffort(effort: string): Promise<boolean> {
+    return this.change({ type: 'effort', effort });
+  }
+
+  /** A process that was started before the relay knew this command does not answer it. */
+  private async change(command: NewCommand): Promise<boolean> {
+    const answer = await this.ask(command, CHANGE_MS);
+    if (answer?.type === 'failed') throw new UserError(String(answer.reason));
+    return answer?.type === command.type;
   }
 
   async context(): Promise<ContextReport> {

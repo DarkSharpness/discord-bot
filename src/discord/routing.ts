@@ -30,8 +30,13 @@ export function blockedCommand(text: string): string | null {
 }
 
 export function promptDenial(text: string, canManage: boolean): string | undefined {
-  if (blockedCommand(text)) return 'Use Discord /new in the parent channel for a fresh conversation, or Fork from here to branch.';
-  if (!canManage && /^\/(?:rename|restart|exit|quit)\b/i.test(text.trimStart())) {
+  const blocked = blockedCommand(text);
+  if (blocked === 'resume') return 'Use Discord /resume to go on with an agent that was stopped or closed. Each thread keeps its own conversation.';
+  if (blocked) return 'Use Discord /new in the parent channel for a fresh conversation, or Fork from here to branch.';
+  const own = text.trimStart().match(/^\/(model|effort|restart)(?![\w:-])/i)?.[1]?.toLowerCase();
+  // Some CLIs would also change the default of all new sessions on this machine.
+  if (own) return own === 'restart' ? 'Use Discord /restart.' : 'Use Discord /config to change the model or effort of this agent.';
+  if (!canManage && /^\/(?:rename|exit|quit)\b/i.test(text.trimStart())) {
     return 'Only the session manager or relay owner can send session management commands.';
   }
 }

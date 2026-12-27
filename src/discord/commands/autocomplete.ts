@@ -1,6 +1,7 @@
 import { ChannelType, type AutocompleteInteraction, type Guild } from 'discord.js';
 import { findModel } from '../../core/backend.ts';
 import { timeZoneChoices } from '../../format/timezone.ts';
+import { resumable } from './agent.ts';
 import type { Context } from './context.ts';
 import { directoriesIn, fileBase } from './look.ts';
 import { peerChoices } from './peers.ts';
@@ -15,6 +16,9 @@ export async function autocomplete(c: Context, i: AutocompleteInteraction): Prom
   await i.respond(choices.filter((choice) => choice.value.length <= 100).slice(0, 25).map((choice) => ({ name: choice.name.slice(0, 100) || '…', value: choice.value })));
 }
 
+/** /config can go back to what a new agent would get. */
+const reset = (i: AutocompleteInteraction): string[] => (i.commandName === 'config' ? ['default'] : []);
+
 const plain = (values: string[]): Choice[] => values.map((value) => ({ name: value.length > 100 ? `…${value.slice(-99)}` : value, value }));
 
 async function effortChoices(c: Context, i: AutocompleteInteraction, typed: string): Promise<Choice[]> {
@@ -24,7 +28,7 @@ async function effortChoices(c: Context, i: AutocompleteInteraction, typed: stri
   const wanted = i.options.getString('model') ?? thread?.agent.record.model ?? c.config.agents[backend]?.model;
   const match = findModel(models, wanted);
   const list = match?.efforts?.length ? match.efforts : [...new Set(models.flatMap((m) => m.efforts ?? []))];
-  const found = list.filter((e) => e.toLowerCase().includes(typed.toLowerCase())).map((e) => ({ name: e, value: e }));
+  const found = [...list, ...reset(i)].filter((e) => e.toLowerCase().includes(typed.toLowerCase())).map((e) => ({ name: e, value: e }));
   return typed && !found.length ? [{ name: typed, value: typed }] : found;
 }
 
@@ -52,13 +56,14 @@ const SOURCES: Record<string, (c: Context, i: AutocompleteInteraction, typed: st
   model: async (c, i, typed) => {
     const backend = i.options.getString('agent') ?? c.threads.in(i.channelId)?.agent.record.backend ?? c.config.defaultAgent;
     const models = await c.fleet.backend(backend).models().catch(() => []);
-    const found = models.filter((m) => `${m.value} ${m.label}`.toLowerCase().includes(typed.toLowerCase())).map((m) => ({ name: m.label, value: m.value }));
+    const found = [...models, ...reset(i).map((value) => ({ value, label: value }))].filter((m) => `${m.value} ${m.label}`.toLowerCase().includes(typed.toLowerCase())).map((m) => ({ name: m.label, value: m.value }));
     // The CLI may know more names than it lists.
-    return typed && !models.some((m) => m.value === typed) ? [...found.slice(0, 24), { name: typed, value: typed }] : found;
+    return typed && !found.some((m) => m.value === typed) ? [...found.slice(0, 24), { name: typed, value: typed }] : found;
   },
 
   effort: effortChoices,
-  level: effortChoices,
+
+  agent: (c, i, typed) => resumable(c, i.guildId!, i.user.id).filter((choice) => choice.name.toLowerCase().includes(typed.toLowerCase())),
 
   timezone: (c, i, typed) => {
     if (i.commandName === 'usage' && !c.access.isOwner(i.user.id)) return [];

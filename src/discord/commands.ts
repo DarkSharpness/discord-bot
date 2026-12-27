@@ -38,17 +38,17 @@ export function commandDefinitions(kinds: string[]) {
       .setDescription('Send tmux keys, e.g. "Escape", "C-c", "Down Enter"')
       .addStringOption((o) => o.setName('keys').setDescription('Space-separated tmux key names').setRequired(true)),
     new SlashCommandBuilder().setName('interrupt').setDescription('End the current turn'),
+    new SlashCommandBuilder().setName('stop').setDescription("Stop the agent's process (the conversation is kept, /resume goes on)"),
     new SlashCommandBuilder()
-      .setName('restart')
-      .setDescription('Resume a stopped agent, or restart it with a new mode/model/effort')
-      .addStringOption((o) => o.setName('mode').setDescription('New permission profile').addChoices(...PROFILES.map(value => ({ name: value, value }))))
-      .addStringOption((o) => o.setName('model').setDescription('New model (alias or full name)').setAutocomplete(true))
-      .addStringOption((o) => o.setName('effort').setDescription('New reasoning effort').setAutocomplete(true)),
+      .setName('resume')
+      .setDescription('Go on with a stopped agent, or bring a closed one back into its thread')
+      .addStringOption((o) => o.setName('agent').setDescription('Which one (default: the one of this thread)').setAutocomplete(true)),
+    new SlashCommandBuilder().setName('restart').setDescription("End the agent's process now, with its running turn, and start it again"),
     new SlashCommandBuilder()
-      .setName('effort')
-      .setDescription("View or change this agent's reasoning effort")
-      .addStringOption((o) => o.setName('level').setDescription('New reasoning effort (omit to view current)').setAutocomplete(true)),
-    new SlashCommandBuilder().setName('kill').setDescription("Stop the agent's process (the conversation is kept)"),
+      .setName('config')
+      .setDescription("View or change this agent's model and effort, from its next turn on")
+      .addStringOption((o) => o.setName('model').setDescription('New model (alias or full name; "default" to reset)').setAutocomplete(true))
+      .addStringOption((o) => o.setName('effort').setDescription('New reasoning effort ("default" to reset)').setAutocomplete(true)),
     new SlashCommandBuilder()
       .setName('rename')
       .setDescription('Rename the agent (and its thread)')
@@ -59,7 +59,7 @@ export function commandDefinitions(kinds: string[]) {
       .addAttachmentOption((o) => o.setName('image').setDescription('Upload an image (PNG, JPG, WEBP, GIF)'))
       .addStringOption((o) => o.setName('url').setDescription('Or paste a permanent https:// image URL'))
       .addBooleanOption((o) => o.setName('clear').setDescription('Reset to the default icon for this agent kind')),
-    new SlashCommandBuilder().setName('close').setDescription('Stop the agent and archive its thread'),
+    new SlashCommandBuilder().setName('close').setDescription('Stop the agent and archive its thread (/resume brings it back)'),
     new SlashCommandBuilder()
       .setName('listen')
       .setDescription('Whether every message in this thread goes to the agent, without @mentioning the bot')

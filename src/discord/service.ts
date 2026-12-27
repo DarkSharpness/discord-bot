@@ -29,7 +29,7 @@ import { pruneAgentPeers } from './commands/peers.ts';
 import { Folders } from './folders.ts';
 import { forAgent, stripBotMention } from './routing.ts';
 import type { ServerSettings } from './settings.ts';
-import type { AgentThread } from './thread.ts';
+import { resumeButton, type AgentThread } from './thread.ts';
 import { Threads } from './threads.ts';
 import { DiscordToolHost } from './tool-host.ts';
 import { cutLines, discreet, PRIVATE } from './ui.ts';
@@ -132,7 +132,7 @@ export class Service {
       try {
         if (delay > 0) {
           const left = pendingTodos(thread.agent).map((t) => `- ${t.text}`);
-          await thread.notice(cutLines([`-# 📦 **${thread.agent.record.name}** auto-closed after being stopped.`, ...(left.length ? ['Still to do were:', ...left] : [])])).catch(() => {});
+          await thread.notice(cutLines([`-# 📦 **${thread.agent.record.name}** auto-closed after being stopped. /resume brings it back.`, ...(left.length ? ['Still to do were:', ...left] : [])]), { components: resumeButton() }).catch(() => {});
         }
         await tellClosing(this.c.fleet, thread.agent);
         await this.c.threads.close(thread);
@@ -228,6 +228,11 @@ export class Service {
     const role = m.guild.members.me?.roles.botRole?.id;
     const { mentioned, text } = stripBotMention(m.content, me, role ? [role] : []);
     return { mentioned: mentioned || m.mentions.users.has(me), text };
+  }
+
+  /** The name of the agent that was closed in this thread. */
+  closedIn(channel: string): string | undefined {
+    return this.archive.inThread(channel)?.name;
   }
 
   /** A message in the thread of one of these agents. */

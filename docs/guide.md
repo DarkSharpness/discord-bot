@@ -23,8 +23,8 @@
 - 在它的子区里 **@bot + 内容**。回复 relay 发出的消息也算 @。不 @ 的消息它看不到，方便人和人讨论；想省掉 @，用 `/listen on:True`。
 - agent 停着或启动中也可以发，会按顺序排队，恢复后送达。
 - 附件会存到本地，路径交给它读。
-- 发给 CLI 本身的斜杠指令写在 @bot 之后，例如 `@bot /compact`。Codex 支持 `/compact` 和 `/effort <档位>`（更推荐直接用 Discord 的 `/effort` 指令，带补全且持久化）。
-- `/clear`、`/reset`、`/new`、`/resume`、`/rewind` 会被拦下，因为它们会换掉这个子区的对话。新会话请在频道里用 Discord 的 `/new`，分支用 `/fork`。
+- 发给 CLI 本身的斜杠指令写在 @bot 之后，例如 `@bot /compact`。Codex 只支持 `/compact`。换模型和推理强度用 Discord 的 `/config`：`/model`、`/effort` 会被拦下，因为它们在 Claude 里会连带改掉这台机器上所有新会话的默认值。
+- `/clear`、`/reset`、`/new`、`/rewind` 会被拦下，因为它们会换掉这个子区的对话。新会话请在频道里用 Discord 的 `/new`，分支用 `/fork`。
 
 ### 消息状态
 
@@ -58,7 +58,7 @@
 - 直接显示为按钮。提问还可以自己写答案，或者直接回复（Reply）那条消息。终端和 Discord 谁先答算谁的，两个人都点了也是先点的算。
 - 要批准的命令太长时只显示头尾，点 **Show all of it** 看全文。
 - 计划确认只有 Claude 有按钮，Codex 和 agy 用文字回复即可。
-- 约 10 分钟没人答会提醒一次。`/status` 把等人回答的 agent 排在前面。
+- 会 @ 这一轮里它读到的消息是谁发的，可能不止一个人；没有的话 @ 会话管理者。约 10 分钟没人答会提醒一次。`/status` 把等人回答的 agent 排在前面。
 - 登录、额度这类 CLI 自己的菜单不会变成按钮，提示下面的 **Show screen** 可以打开终端画面。
 
 ## 3. 临时提问和 fork
@@ -79,11 +79,11 @@
   - 要由人明确要求或允许，之后的轮次里也有效；别的 agent 的消息不算。这是写给 agent 的规则，relay 检查的是目录、频道权限和数量上限（`maxAgentsPerServer`）。
   - 不是由人发起的轮次里，它只能在工作区或自己的目录里开。
 - **跟进**：它可以用 `watch_agent` 盯住自己开的 agent。对方停了（包括子区随后自动归档）、等人回答超过 1 分钟、空闲满 5 分钟，或满 60 分钟还没停（时间可调），哪个先发生就通知它一次。通知只在它自己空闲时送达。对方先来信，这次就结束。
-- **停止**：它可以停掉自己开的 agent，或在活干完后停掉自己。有人参与过的子区保留，`/restart` 恢复；没人参与过的会自动归档（`autoCloseStoppedMinutes`）。
+- **停止**：它可以停掉自己开的 agent，或在活干完后停掉自己。有人参与过的子区保留，没人参与过的会自动归档（`autoCloseStoppedMinutes`）。两种都能用 `/resume` 恢复。
 - **subagent**：启动与结束各留一行，带步骤按钮。`/subagents` 看近期的，也能停掉私有的。
 - **指定模型的 subagent**：对它说"用 codex 开个 subagent 审一遍这个改动"，它会开一个**私有** subagent，可指定模型和 effort。答案只交给它，它可以接着追问或停掉。
   - 档位和它一样。每次回答最长 30 分钟，全局同时最多 4 个（`subagentMinutes`、`maxSubagents`）。
-  - fork 不继承私有 subagent。`/kill` 和 `/restart` 会一并停掉它们。
+  - fork 不继承私有 subagent。`/stop` 和 `/restart` 会一并停掉它们。
 
 ### 待办
 
@@ -112,10 +112,11 @@
 | `/todo [add] [all]` | 说好以后再做的事，见[待办](#待办) |
 | `/context` | 上下文用了多少，以及账号的用量额度。只有 Claude 有分类明细，agy 没有额度 |
 | `/interrupt` | 打断当前这一轮和它正在等的命令，接着处理排队的消息。特意放到后台的命令会继续跑（agy 会全部停掉） |
-| `/kill` | 停掉进程，对话保留 |
-| `/restart [mode] [model] [effort]` | 接着原来的对话重新启动，可换档位、模型或推理强度，`model`、`effort` 填 `default` 恢复默认 |
-| `/effort [level]` | 查看或切换当前 agent 的推理强度（Codex / agy 免重启生效，Claude 空闲时自动按会话重启应用；同步持久化） |
-| `/close` | 停掉它并归档子区 |
+| `/stop` | 停掉进程，对话保留 |
+| `/resume [agent]` | 接着原来的对话继续：停了的直接启动，关闭或自动归档的重新打开原来的子区。在频道里用 `agent:` 选 |
+| `/restart` | 立刻结束进程（包括当前这一轮），再接着原来的对话启动 |
+| `/config [model] [effort]` | 查看或更换模型和推理强度，下一轮生效，不用重启，也不影响正在跑的这一轮；填 `default` 恢复默认（没有配置默认值时，要到下次 `/restart` 才生效）。Claude 的终端里仍显示旧的模型名 |
+| `/close` | 停掉它并归档子区，`/resume` 可以恢复。还在排队的消息会丢弃 |
 | `/rename name` | 改名，子区标题跟着改（Discord 限制每 10 分钟 2 次） |
 | `/avatar` | 换头像 |
 | `/listen on:True/False` | 监听：这个子区里的每条消息都交给它，不用 @。`//` 开头的不会发给它；不带 @ 的 `/xxx` 也不会 |
@@ -123,12 +124,12 @@
 | `/screen` · `/keys` | 看 Claude、Codex 的终端；往终端按键（仅 owner）。平时用不到 |
 | `/help` | 简版说明 |
 
-`/kill`、`/restart`、`/close`、`/rename`、`/avatar`、`/listen` 只有会话管理者或 owner 能用。
+`/stop`、`/resume`、`/restart`、`/config`、`/close`、`/rename`、`/avatar`、`/listen` 只有会话管理者或 owner 能用。
 
 ### 在本机终端里用
 
 - **Claude、Codex**：`tmux attach -t <会话名>`，会话名见 owner 的 `/status`。终端和 Discord 可以同时用，终端里说的话也会显示在子区里。
-- **agy**：先 `/kill`，点提示下面的 **Terminal command**（仅 owner），运行里面的命令，用完退出，再 `/restart`。终端里说的话不会贴到 Discord，但它自己记得。
+- **agy**：先 `/stop`，点提示下面的 **Terminal command**（仅 owner），运行里面的命令，用完退出，再 `/resume`。终端里说的话不会贴到 Discord，但它自己记得。
 
 ## 7. 权限和 owner 设置
 

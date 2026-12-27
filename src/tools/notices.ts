@@ -98,7 +98,7 @@ export class Supervisor {
     // "Idle" ends with every turn, however short.
     const since = before?.what === what ? Math.max(before.since, what === 'quiet' ? agent.record.run!.activeAt : 0) : now;
     this.seen.set(watch.id, { what, since });
-    if (what === 'stopped') return 'has stopped. A person can /restart it';
+    if (what === 'stopped') return 'has stopped. A person can /resume it';
     if (what === 'asking' && now - since >= ASKING_MS) return `is ${text}`;
     if (what === 'quiet' && now - Math.max(since, watch.since) >= watch.idleMs) return `has been idle for ${Math.round(watch.idleMs / 60_000)} min, with nothing known to be running`;
     if (now >= watch.until) return `is still ${text}, ${Math.round((now - watch.since) / 60_000)} min after you started watching`;

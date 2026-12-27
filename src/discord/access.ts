@@ -31,7 +31,7 @@ export class Access {
     if (!this.isOwner(user)) throw new UserError(`${what} is limited to the relay owner.`);
   }
 
-  canManage({ record }: AgentThread, user: string): boolean {
+  canManage({ record }: { record: { guild: string; manager?: string } }, user: string): boolean {
     return ['owner', 'manager'].includes(accessLevel(this.config, record.guild, user, record.manager));
   }
 
@@ -96,7 +96,7 @@ export class Access {
     return a.parent === b.id || b.parent === a.id || canAgentSeeInGuild(this.scope(from.id), this.scope(to.id));
   }
 
-  async canView({ id, record }: AgentThread, user: string): Promise<boolean> {
+  async canView({ id, record }: { id: string; record: { guild: string } }, user: string): Promise<boolean> {
     if (this.isOwner(user)) return true;
     const channel = this.channel(id);
     if (!channel || channel.guildId !== record.guild) return false;

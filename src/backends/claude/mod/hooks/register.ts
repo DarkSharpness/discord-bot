@@ -5,12 +5,15 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 type Json = Record<string, any>
+type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 type Submit = { type: 'submit'; id: string; text: string; asUser: boolean; steer: boolean }
 type Command =
   | Submit
   | { type: 'recall'; id: string; input: string }
   | { type: 'interrupt'; id: string; turn: string; first?: string }
   | { type: 'context'; id: string }
+  | { type: 'model'; id: string; model: string }
+  | { type: 'effort'; id: string; effort: Effort }
 
 /** Longest string reported from a tool call's arguments. */
 const MAX_ARGUMENT = 2000
@@ -87,7 +90,47 @@ async function run($: EngineInterface, id: string, command: string, args: string
 }
 
 async function context($: EngineInterface, id: string): Promise<void> {
-  report($, { type: 'context', id, model: await $.session.model(), usage: await $.session.usage({ breakdown: 'summary' }) })
+  report($, { type: 'context', id, model: wanted.model?.to ?? await $.session.model(), usage: await $.session.usage({ breakdown: 'summary' }) })
+}
+
+// ---- another model or effort ----------------------------------------------------------
+
+/**
+ * What the relay chose, and what the session had then: a choice at the terminal, which comes later, or a
+ * fallback of the engine is left alone. The commands /model and /effort would do this as well, but they also
+ * change the person's default for all new sessions.
+ */
+interface Choice {
+  model?: { from: string; to: string }
+  effort?: { from?: string | number; to: Effort }
+}
+let wanted: Choice = {}
+/** The same for the running turn: a change waits for the next one. */
+let chosen: Choice = {}
+/** The effort that the session's own setting gives. */
+let sessionEffort: string | number | undefined
+
+const plain = (model: string) => model.replace(/\[.*\]$/, '')
+
+/** Subagents that take the session's model and effort get the chosen ones, too. */
+function asChosen<T extends { model: string; effort?: string | number; agentId?: string }>(e: T): T {
+  if (!e.agentId) {
+    sessionEffort = e.effort
+    if (chosen.effort && !('from' in chosen.effort)) chosen.effort.from = e.effort
+  }
+  const { model, effort } = chosen
+  return {
+    ...e,
+    ...(model && plain(e.model) === model.from && { model: model.to }),
+    ...(effort && e.effort === effort.from && { effort: effort.to }),
+  }
+}
+
+async function choose($: EngineInterface, c: Command & { type: 'model' | 'effort' }): Promise<void> {
+  if (c.type === 'model') wanted = { ...wanted, model: { from: plain(await $.session.model()), to: c.model } }
+  // Before the first request it is not known what the session's own effort is.
+  else wanted = { ...wanted, effort: { ...(sessionEffort !== undefined && { from: sessionEffort }), to: c.effort } }
+  report($, { type: c.type, id: c.id })
 }
 
 // ---- messages for the running turn ---------------------------------------------------
@@ -183,6 +226,7 @@ async function carryOut($: EngineInterface, c: Command): Promise<void> {
     case 'recall': return recall($, c)
     case 'interrupt': return interrupt($, c)
     case 'context': return context($, c.id)
+    case 'model': case 'effort': return choose($, c)
   }
 }
 
@@ -248,6 +292,7 @@ export const register: Register = on => {
   on('turn.start', ($, e, next) => {
     if (!e.agentId) {
       turn = e.turnId
+      chosen = wanted
       report($, { type: 'turn-start', turn })
     }
     return next(e)
@@ -274,7 +319,7 @@ export const register: Register = on => {
       // Left over if a tool call ended unseen: the agent reads them one step later.
       if (held.length) void release()
     }
-    const answer = yield* next(e)
+    const answer = yield* next(asChosen(e))
     if (answer.answer.trim()) report($, { type: 'said', agent: e.agentId, text: answer.answer })
     reportCalls($, (answer.toolUses as readonly Json[]).map(use => ({ type: 'called', agent: e.agentId, tool: use.name, input: clip(use.input) })))
     mine.calls = answer.toolUses.length

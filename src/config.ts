@@ -41,7 +41,7 @@ export interface Config {
   allowedUsers: string[];
   /** Every (human) member of these guilds is allowed as well. */
   allowedGuilds: string[];
-  /** The relay owner(s): /peers, agents in any directory, /keys, /kill and /close of any agent (default: allowedUsers). */
+  /** The relay owner(s): /peers, agents in any directory, /keys, /stop and /close of any agent (default: allowedUsers). */
   owners: string[];
   /** Guild ids to serve; empty means every guild the bot has joined. */
   guilds: string[];

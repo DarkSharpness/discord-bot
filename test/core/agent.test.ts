@@ -431,7 +431,7 @@ test('nobody answers for a subagent: its questions are declined', async ({ agent
 }, { record: { owner: 'parent' } });
 
 for (const [at, state] of [['input-read', 'sending'], ['tool', 'read']] as const) {
-  test(`a broken event stream while an input is ${state}: /kill ends the process and settles the input`, async ({ agent, backend, machine, post, state: stateOf }) => {
+  test(`a broken event stream while an input is ${state}: /stop ends the process and settles the input`, async ({ agent, backend, machine, post, state: stateOf }) => {
     failOnce(backend, at);
     await agent.start();
     const id = await post('sleep 60000 A');
@@ -503,30 +503,26 @@ test('a run that stays out of reach ends only once its process is gone', async (
   backend.reattach = reattach;
 }, { lockHolder: () => holder });
 
-test('setEffort restarts when idle if the session has no live setter, refuses while busy, and validates when stopped', async ({ agent, backend, machine, post }) => {
-  const launch = backend.launch.bind(backend);
-  backend.launch = async (spec) => {
-    const session = await launch(spec);
-    (session as { setEffort?: unknown }).setEffort = undefined;
-    return session;
-  };
-  await assert.rejects(agent.setEffort('nonsense'), /not supported/);
-  assert.equal(await agent.setEffort('low'), 'saved');
-  assert.equal(agent.record.effort, 'low');
-
+test('configure works while it runs, for its later processes, and with a process that does not know how', async ({ agent, machine, post }) => {
+  await assert.rejects(agent.configure({ effort: 'nonsense' }), /not supported/);
+  assert.equal(await agent.configure({ effort: 'low' }), 'next-process');
   await agent.start();
   await until(() => agent.status === 'idle', 'the start');
-  const firstRun = agent.record.run!.id;
-  assert.equal(await agent.setEffort('high'), 'restarted');
-  await until(() => agent.status === 'idle', 'the restart');
-  assert.notEqual(agent.record.run!.id, firstRun);
-  assert.equal(agent.record.effort, 'high');
-  assert.equal(machine.processes.get(agent.record.run!.id)!.effort, 'high');
-
+  const run = agent.record.run!.id;
+  const process = machine.processes.get(run)!;
+  assert.equal(process.effort, 'low');
   await post('sleep 60000 A');
   await until(() => agent.status === 'working', 'working');
-  await assert.rejects(agent.setEffort('medium'), /is working right now/);
-  assert.equal(agent.record.effort, 'high');
+  assert.equal(await agent.configure({ effort: 'high', model: 'fake' }), 'next-turn');
+  assert.deepEqual([process.effort, process.model, agent.record.run!.id, agent.status], ['high', 'fake', run, 'working']);
+
+  // What the CLI would choose by itself is not known to the relay.
+  assert.equal(await agent.configure({ effort: null }), 'next-process');
+  machine.changeable = false;
+  assert.equal(await agent.configure({ effort: 'medium' }), 'next-process');
+  assert.deepEqual([process.effort, agent.record.effort], ['high', 'medium']);
+  await agent.restart();
+  assert.equal(machine.processes.get(agent.record.run!.id)!.effort, 'medium');
 });
 
 test('a subagent that cannot be followed is stopped, and its owner is told', async ({ agent, backend, post, shown }) => {

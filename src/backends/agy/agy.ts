@@ -194,7 +194,7 @@ export class AgyBackend implements Backend {
       `cd ${quote(cwd)} || exit 1`,
       locked(lock, [process.execPath, KEEPER, dir, lock, ...agy]).map(quote).join(' '),
       'code=$?',
-      `[ $code = ${LOCK_TAKEN} ] && echo 'The session is open elsewhere. Stop the agent with /kill first.'`,
+      `[ $code = ${LOCK_TAKEN} ] && echo 'The session is open elsewhere. Stop the agent with /stop first.'`,
       'exit $code',
       '',
     ].join('\n'), { mode: 0o700 });

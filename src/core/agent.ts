@@ -196,11 +196,10 @@ export class Agent {
     return this.restarting;
   }
 
-  async restart(changes: Partial<Pick<AgentRecord, 'model' | 'effort' | 'profile'>> = {}): Promise<void> {
+  async restart(): Promise<void> {
     this.restarting = true;
     try {
       await this.stop();
-      Object.assign(this.record, changes);
       await this.start();
     } finally {
       this.restarting = false;
@@ -244,31 +243,30 @@ export class Agent {
     return this.session.context();
   }
 
-  /** Change reasoning effort. Applied live when supported; saved when stopped; restarts when idle if no live setter exists. */
-  async setEffort(effort: string, restart?: (effort: string) => Promise<void>): Promise<'live' | 'restarted' | 'saved'> {
-    const clean = effort.trim();
-    if (!clean) throw new UserError('Reasoning effort cannot be empty.');
-    const { run, requests } = this.record;
-    if (!run) {
-      await checkEffort(this.backend, this.record.model, clean);
-      this.record.effort = clean;
-      await this.changed();
-      return 'saved';
+  /**
+   * Use another model or effort; null: what the CLI uses by itself. Returns from when on: the next turn, or
+   * the next process, if there is none now or the present one cannot change it.
+   */
+  async configure(change: { model?: string | null; effort?: string | null }): Promise<'next-turn' | 'next-process'> {
+    const { record } = this;
+    const { model = record.model, effort = record.effort } = change;
+    if (effort) await checkEffort(this.backend, model ?? undefined, effort);
+    const { session } = this;
+    if (record.run && (!session || record.run.phase !== 'ready')) throw new UserError(`${record.name} is not ready. Try again in a moment, or use /restart if this lasts.`);
+    let live = !!session;
+    // The record is for later processes in any case.
+    if (change.model !== undefined) {
+      live &&= !!change.model && (await session!.setModel(change.model));
+      record.model = change.model ?? undefined;
     }
-    if (!this.session || run.phase !== 'ready') throw new UserError(`${this.record.name} is not ready yet. Try again in a moment, or use /restart.`);
-    if (this.session.setEffort) {
-      await this.session.setEffort(clean);
-      this.record.effort = clean;
-      await this.changed();
-      return 'live';
+    if (change.effort !== undefined) {
+      const set = !!session && !!change.effort && (await session.setEffort(change.effort));
+      live &&= set;
+      record.effort = change.effort ?? undefined;
     }
-    if (run.turn || requests.length) throw new UserError(`${this.record.name} is working right now. Wait for the turn to finish, or use /restart effort:${clean}.`);
-    await checkEffort(this.backend, this.record.model, clean);
-    if (restart) await restart(clean);
-    else await this.restart({ effort: clean });
-    return 'restarted';
+    await this.changed();
+    return live ? 'next-turn' : 'next-process';
   }
-
 
   async stopAt(when: 'turn-end' | 'idle'): Promise<void> {
     this.record.stopAt = when;
@@ -453,7 +451,7 @@ export class Agent {
     this.following = this.consume(session, run).catch((error: Error) => this.lose(run, error));
   }
 
-  /** Nothing more is sent to this run or heard from it. /restart and /kill open it again to end it. */
+  /** Nothing more is sent to this run or heard from it. /restart and /stop open it again to end it. */
   private async lose(run: Run, error: Error): Promise<void> {
     this.o.log(`${this.record.name}: event stream failed: ${error.stack}`);
     if (this.record.run !== run) return;

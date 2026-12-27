@@ -102,7 +102,7 @@ const KEYS: Record<string, string> = { Up: '↑', Down: '↓', Enter: 'Enter', E
 /** The tmux session in which this agent's own terminal runs. */
 function terminal({ agent }: AgentThread): string {
   const { name, run } = agent.record;
-  if (agent.backend.caps.terminal !== 'shared') throw new UserError(`${name} has no terminal while the relay runs it. /kill stops it; the button under that notice shows its owner how to open one.`);
+  if (agent.backend.caps.terminal !== 'shared') throw new UserError(`${name} has no terminal while the relay runs it. /stop stops it; the button under that notice shows its owner how to open one.`);
   if (!run) throw new UserError(`${name} is not running.`);
   return run.tmux;
 }
@@ -125,7 +125,7 @@ export async function terminalCommand(c: Context, i: ButtonInteraction): Promise
   c.access.ownerOnly(i.user.id, 'Opening an agent in a terminal');
   const { agent } = here(c, i);
   const command = await agent.terminalCommand();
-  if (!command) throw new UserError(`${agent.record.name} is not stopped any more. /kill stops it.`);
+  if (!command) throw new UserError(`${agent.record.name} is not stopped any more. /stop stops it.`);
   return i.reply({ content: `To work with **${agent.record.name}** in a terminal, run this. Quit there before you resume it here.\n\`\`\`sh\n${command}\n\`\`\``, ...PRIVATE });
 }
 

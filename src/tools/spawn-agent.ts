@@ -26,7 +26,7 @@ export const spawnAgent: Tool = {
     await agent.post({ id: `task-${id}`, origin: { type: 'agent', id: by.record.id, name: by.record.name }, text, files: [] });
     if (!agent.record.run) {
       await agent.start().catch((error: Error) => {
-        throw new UserError(`${agent.record.name} has a thread and your task, but its process did not start: ${error.message} A person can use /restart there. Do not spawn it again.`);
+        throw new UserError(`${agent.record.name} has a thread and your task, but its process did not start: ${error.message} A person can use /resume there. Do not spawn it again.`);
       });
     }
     return `Started ${agent.record.name} [id: ${agent.record.id}] in its own thread; your task is its first message. It answers with send_message. Use watch_agent to be told if it stops, waits for a person or goes idle.`;
