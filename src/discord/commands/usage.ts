@@ -23,8 +23,11 @@ interface Snapshot {
 }
 
 interface CacheBucket {
+  /** The last that could be read. Reading takes many seconds, so an old one is shown until a new one is there. */
   snapshots: Map<string, Snapshot>;
   inflight: Map<string, Promise<Snapshot>>;
+  /** Cards that wait for a new one, by message, with the view that was chosen last. */
+  updating: Map<string, UsageView>;
 }
 
 const caches = new WeakMap<Context, CacheBucket>();
@@ -32,7 +35,7 @@ const caches = new WeakMap<Context, CacheBucket>();
 function cacheOf(c: Context): CacheBucket {
   let bucket = caches.get(c);
   if (!bucket) {
-    bucket = { snapshots: new Map(), inflight: new Map() };
+    bucket = { snapshots: new Map(), inflight: new Map(), updating: new Map() };
     caches.set(c, bucket);
   }
   return bucket;
@@ -77,16 +80,21 @@ async function collectLiveLimits(fleet: Fleet): Promise<LiveLimit[]> {
   return Promise.all(fleet.backends.map((b) => limitsForBackend(fleet, b.name)));
 }
 
-async function loadSnapshot(c: Context, days: number, timezone: string, force: boolean): Promise<Snapshot> {
+interface Shown {
+  view: UsageView;
+  days: number;
+  timezone: string;
+}
+
+const keyOf = ({ days, timezone }: Shown) => `${days}\0${timezone}`;
+
+/** Read everything anew, once for all who wait for it. */
+function readSnapshot(c: Context, o: Shown): Promise<Snapshot> {
+  const { days, timezone } = o;
   const bucket = cacheOf(c);
-  const key = `${days}\0${timezone}`;
-  const now = Date.now();
-  if (!force) {
-    const cached = bucket.snapshots.get(key);
-    if (cached && now - cached.fetchedAt < CACHE_TTL_MS) return cached;
-    const running = bucket.inflight.get(key);
-    if (running) return running;
-  }
+  const key = keyOf(o);
+  const running = bucket.inflight.get(key);
+  if (running) return running;
   const task = (async (): Promise<Snapshot> => {
     const fetchedAt = Date.now();
     const today = dateInTimeZone(fetchedAt, timezone);
@@ -96,7 +104,7 @@ async function loadSnapshot(c: Context, days: number, timezone: string, force: b
       c.readUsage({ since, today, days, timezone, now: fetchedAt }),
     ]);
     const snap: Snapshot = { fetchedAt, limits, usage };
-    bucket.snapshots.set(key, snap);
+    if (usage.ok) bucket.snapshots.set(key, snap);
     return snap;
   })().finally(() => {
     if (bucket.inflight.get(key) === task) bucket.inflight.delete(key);
@@ -126,24 +134,31 @@ const VIEW_BUTTONS: { view: UsageView; label: string }[] = [
   { view: 'sessions', label: '🔥 Sessions' },
 ];
 
-async function usageCard(c: Context, o: { view: UsageView; days: number; timezone: string; force: boolean }) {
-  const snap = await loadSnapshot(c, o.days, o.timezone, o.force);
-  const content = renderUsage({
-    view: o.view,
-    days: o.days,
-    timezone: o.timezone,
-    fetchedAt: snap.fetchedAt,
-    limits: snap.limits,
-    usage: snap.usage,
-    resolveSession: buildSessionResolver(c),
-  });
+/** The card for a snapshot, or, without one, a line that says what it waits for. */
+function usageCard(c: Context, o: Shown, snap: Snapshot | undefined, updating: boolean) {
+  const content = snap ? renderUsage({ ...o, fetchedAt: snap.fetchedAt, limits: snap.limits, usage: snap.usage, resolveSession: buildSessionResolver(c) }) : '💳 **Usage**';
+  const wait = updating ? '\n-# ⏳ Reading the usage records of this machine. That can take half a minute; this message changes when it is done.' : '';
   const suffix = `${o.days}.${o.timezone}`;
   const nav = VIEW_BUTTONS.map(({ view, label }) => {
     const active = view === o.view;
-    return button('usage', `${view}.${suffix}`, label, active ? ButtonStyle.Primary : ButtonStyle.Secondary).setDisabled(active);
+    return button('usage', `${view}.${suffix}`, label, active ? ButtonStyle.Primary : ButtonStyle.Secondary).setDisabled(active || !snap);
   });
-  nav.push(button('usage', `refresh.${o.view}.${suffix}`, '🔄 Refresh', ButtonStyle.Secondary));
-  return { content, components: rows(nav) };
+  nav.push(button('usage', `refresh.${o.view}.${suffix}`, updating ? '⏳ Refreshing…' : '🔄 Refresh').setDisabled(updating));
+  return { content: `${content.slice(0, 2000 - wait.length)}${wait}`, components: rows(nav) };
+}
+
+type Card = ReturnType<typeof usageCard>;
+
+/** Read anew and show it in message `id`, in the view that was chosen last. */
+async function update(c: Context, o: Shown, id: string, show: (card: Card) => Promise<unknown>): Promise<unknown> {
+  const { updating } = cacheOf(c);
+  updating.set(id, o.view);
+  try {
+    const snap = await readSnapshot(c, o);
+    return await show(usageCard(c, { ...o, view: updating.get(id) ?? o.view }, snap, false));
+  } finally {
+    updating.delete(id);
+  }
 }
 
 function resolveTimeZone(raw: string | undefined, saved: string | undefined): string {
@@ -167,7 +182,11 @@ export const usage: Command = async (c, i) => {
   const timezone = resolveTimeZone(text(i, 'timezone'), c.settings.data.userPrefs[i.user.id]?.timezone);
   const isPrivate = i.options.getBoolean('private') ?? true;
   await i.deferReply(isPrivate ? PRIVATE : {});
-  return i.editReply(await usageCard(c, { view: 'overview', days, timezone, force: false }));
+  const o: Shown = { view: 'overview', days, timezone };
+  const last = cacheOf(c).snapshots.get(keyOf(o));
+  const fresh = !!last && Date.now() - last.fetchedAt < CACHE_TTL_MS;
+  const message = await i.editReply(usageCard(c, o, last, !fresh));
+  if (!fresh) return update(c, o, message.id, (card) => i.editReply(card));
 };
 
 function isUsageView(s: string | undefined): s is UsageView {
@@ -184,6 +203,15 @@ export async function usageButton(c: Context, i: ButtonInteraction, argument: st
   const daysNum = Number(daysRaw);
   const days = Number.isInteger(daysNum) && daysNum >= MIN_DAYS && daysNum <= MAX_DAYS ? daysNum : DEFAULT_DAYS;
   const timezone = canonicalTimeZone(tzRest.join('.')) ?? defaultTimeZone();
-  await i.deferUpdate();
-  return i.editReply(await usageCard(c, { view, days, timezone, force }));
+  const o: Shown = { view, days, timezone };
+  const { snapshots, updating } = cacheOf(c);
+  const last = snapshots.get(keyOf(o));
+  if (updating.has(i.message.id)) {
+    updating.set(i.message.id, view);
+    return i.update(usageCard(c, o, last, true));
+  }
+  // After a restart of the relay there is nothing to show yet.
+  if (last && !force) return i.update(usageCard(c, o, last, false));
+  await i.update(usageCard(c, o, last, true));
+  return update(c, o, i.message.id, (card) => i.editReply(card));
 }
