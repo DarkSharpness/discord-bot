@@ -107,6 +107,9 @@ it('translates the reports of the mod and the hooks into events', async () => {
     { type: 'called', tool: 'Read', input: { file_path: '/work/a.ts' } },
     { type: 'called', agent: 'sub', tool: 'Bash', input: { command: 'ls', description: 'List' } },
     { type: 'subagent', id: 'sub', label: 'Explore', state: 'ended' },
+    // Its report to the agent is not for people.
+    { type: 'prompt', text: '<agent-message from="sub">\nreport', origin: { kind: 'peer' } },
+    { type: 'prompt', text: '<agent-message from="stranger">\nhi', origin: { kind: 'peer' } },
     { type: 'state', status: 'waiting', waitingFor: 'permission prompt' },
     { type: 'state', status: 'waiting', waitingFor: 'dialog open' },
     { type: 'background', count: 2 },
@@ -125,6 +128,7 @@ it('translates the reports of the mod and the hooks into events', async () => {
     { type: 'text', text: 'Hi' },
     { type: 'tool', step: { summary: 'Read · a.ts', detail: 'a.ts' } },
     { type: 'subagent', id: 'sub', label: 'Explore', state: 'ended', steps: [{ summary: 'Bash · ls', detail: 'ls', description: 'List' }] },
+    { type: 'terminal-input', text: '<agent-message from="stranger">\nhi', from: 'another session' },
     { type: 'menu', what: null },
     { type: 'menu', what: 'dialog open' },
     { type: 'turn-end', turn: 't', outcome: 'answered', background: 2, point: 'p' },

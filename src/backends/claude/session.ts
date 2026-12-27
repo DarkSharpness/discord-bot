@@ -72,7 +72,8 @@ export class ClaudeSession extends JournalSession {
         // Questions are shown as requests.
         return r.agent || r.tool === 'AskUserQuestion' ? undefined : { type: 'tool', step: this.step(r) };
       case 'prompt':
-        return OWN_ORIGINS.has(r.origin?.kind) ? undefined : { type: 'terminal-input', text: r.text, ...(r.origin?.kind === 'peer' && { from: String(r.origin.name ?? 'another session') }) };
+        if (OWN_ORIGINS.has(r.origin?.kind) || (r.origin?.kind === 'peer' && (await this.isFromSubagent(r.text)))) return undefined;
+        return { type: 'terminal-input', text: r.text, ...(r.origin?.kind === 'peer' && { from: String(r.origin.name ?? 'another session') }) };
       case 'turn-complete': {
         const outcome = OUTCOMES[r.reason] ?? 'error';
         return { type: 'turn-end', turn: r.turn, outcome, ...(background !== undefined && { background }), ...(r.point && { point: r.point }), ...(outcome === 'error' && { error: r.answer || r.reason }) };
@@ -88,6 +89,12 @@ export class ClaudeSession extends JournalSession {
       default:
         return undefined;
     }
+  }
+
+  /** What its own subagent tells it, such as its report. The thread shows when the subagent starts and ends. */
+  private async isFromSubagent(text: string): Promise<boolean> {
+    const from = /^<agent-message from="([^"]+)"/.exec(text)?.[1];
+    return !!from && (await this.records()).records.some((r) => r.type === 'subagent' && r.id === from);
   }
 
   private step(r: Json): Step {
