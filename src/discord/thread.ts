@@ -127,6 +127,8 @@ export class AgentThread {
   /** After a restart or a failure, part of the next item may already be in the thread. */
   private unsure = true;
   private closed = false;
+  /** It is about to be closed, so its end needs no notice and no button to resume it. */
+  closing = false;
   private compacting: string | undefined;
   private typing: NodeJS.Timeout | undefined;
   private readonly reactions = new Map<string, string>();
@@ -143,7 +145,7 @@ export class AgentThread {
     this.messagesDir = join(options.dir, 'messages');
     const post = (post: Post) => this.post(post);
     const edit = (message: string, post: Post) => options.chat.edit(message, post);
-    this.requests = new Requests({ agent: this.agent, open: this.record.requests, post, edit, link: (message) => this.link(message), save: () => this.save() });
+    this.requests = new Requests({ agent: this.agent, open: this.record.requests, post, edit, dir: this.messagesDir, link: (message) => this.link(message), save: () => this.save() });
     this.activity = new Activity({
       dir: this.stepsDir,
       mode: () => options.config.showTools,
@@ -394,6 +396,7 @@ export class AgentThread {
       case 'detached': return void (await this.notice(`⚠️ The relay lost its connection to **${name}** (${discreet(item.reason)}). It may still be working. /restart connects again.`));
       case 'exited':
         await this.closeCompacting();
+        if (this.closing) return;
         if (this.canAutoClose(item.code)) {
           record.stoppedAt = Date.now();
           if (this.autoCloseDelayMs() === 0) {

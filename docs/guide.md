@@ -55,7 +55,9 @@
 
 ### 提问、权限和计划
 
-- 直接显示为按钮，也可以自己写答案。终端和 Discord 谁先答算谁的。计划确认只有 Claude 有按钮，Codex 和 agy 用文字回复即可。
+- 直接显示为按钮。提问还可以自己写答案，或者直接回复（Reply）那条消息。终端和 Discord 谁先答算谁的，两个人都点了也是先点的算。
+- 要批准的命令太长时只显示头尾，点 **Show all of it** 看全文。
+- 计划确认只有 Claude 有按钮，Codex 和 agy 用文字回复即可。
 - 约 10 分钟没人答会提醒一次。`/status` 把等人回答的 agent 排在前面。
 - 登录、额度这类 CLI 自己的菜单不会变成按钮，提示下面的 **Show screen** 可以打开终端画面。
 
@@ -63,12 +65,12 @@
 
 - `/ask 问题`：由当前对话的**副本**回答。它不会被打断，这次问答也不进入它的上下文。副本看得到目前为止的对话，但看不到它正在做的那一步。加 `private:true` 只有你看得到。
 - 答案下面的 **🔀 Continue in a thread**：以这次问答为起点开一个新子区。
-- `/fork [name] [prompt] [channel]`：带着当前对话的全部上下文分出一个新 agent，继承会话管理者、`model`、`effort`、`mode`、`mcps`、`listen` 和头像。新旧子区互相带链接。
+- `/fork [name] [prompt] [channel]`：带着当前对话的全部上下文分出一个新 agent，由发起 fork 的人管理，继承 `model`、`effort`、`mode`、`mcps`、`listen` 和头像。新旧子区互相带链接。
 - 右键（手机上长按）它某一轮的回复，选「应用」里的 **🔀 Fork from here**：从那一轮结束的地方分出新 agent，原子区不变。
 
 ## 4. 多 agent 协作
 
-同一个服务器里的 agent 可以互相联系，不同服务器之间隔离。私有频道和私有子区里的 agent 对外不可见。
+同一个服务器里的 agent 可以互相联系，不同服务器之间隔离。私有频道和私有子区里的 agent 对外不可见，但总能和自己开的 agent 互相联系。其他的由 owner 用 `/peers allow` 连接。
 
 - **发消息**：让它"用 send_message 告诉 reviewer …"。📤 是它发出去的，📨 是别人发来的，两边子区都看得到，名字是链接。
   - 超过 300 字符或 4 行的消息折叠成一行，点 **Show message** 看全文，只有自己看得到。agent 收到的总是全文。
@@ -76,8 +78,8 @@
 - **开平级 agent**：对它说"开一个叫 reviewer 的 agent，目录 …，让它 …"。新 agent 有自己的子区，你可以直接和它聊。
   - 要由人明确要求或允许，之后的轮次里也有效；别的 agent 的消息不算。这是写给 agent 的规则，relay 检查的是目录、频道权限和数量上限（`maxAgentsPerServer`）。
   - 不是由人发起的轮次里，它只能在工作区或自己的目录里开。
-- **跟进**：它可以用 `watch_agent` 盯住自己开的 agent。对方停了、等人回答超过 1 分钟、空闲满 5 分钟，或满 60 分钟还没停（时间可调），哪个先发生就通知它一次。通知只在它自己空闲时送达。对方先来信，这次就结束。
-- **停止**：它可以停掉自己开的 agent，或在活干完后停掉自己。子区保留，`/restart` 恢复。
+- **跟进**：它可以用 `watch_agent` 盯住自己开的 agent。对方停了（包括子区随后自动归档）、等人回答超过 1 分钟、空闲满 5 分钟，或满 60 分钟还没停（时间可调），哪个先发生就通知它一次。通知只在它自己空闲时送达。对方先来信，这次就结束。
+- **停止**：它可以停掉自己开的 agent，或在活干完后停掉自己。有人参与过的子区保留，`/restart` 恢复；没人参与过的会自动归档（`autoCloseStoppedMinutes`）。
 - **subagent**：启动与结束各留一行，带步骤按钮。`/subagents` 看近期的，也能停掉私有的。
 - **指定模型的 subagent**：对它说"用 codex 开个 subagent 审一遍这个改动"，它会开一个**私有** subagent，可指定模型和 effort。答案只交给它，它可以接着追问或停掉。
   - 档位和它一样。每次回答最长 30 分钟，全局同时最多 4 个（`subagentMinutes`、`maxSubagents`）。
@@ -105,13 +107,13 @@
 
 | 指令 | 作用 |
 | --- | --- |
-| `/status` | 子区里：这个 agent 的状态；频道里：这个服务器所有 agent 的状态 |
+| `/status` | 子区里：这个 agent 的状态；频道里：这个服务器里你看得到的所有 agent，需要人处理的在前，多了分页 |
 | `/subagents` | 近期的 subagent，可看步骤、停掉私有的 |
 | `/todo [add] [all]` | 说好以后再做的事，见[待办](#待办) |
 | `/context` | 上下文用了多少，以及账号的用量额度。只有 Claude 有分类明细，agy 没有额度 |
 | `/interrupt` | 打断当前这一轮和它正在等的命令，接着处理排队的消息。特意放到后台的命令会继续跑（agy 会全部停掉） |
 | `/kill` | 停掉进程，对话保留 |
-| `/restart [mode] [model] [effort]` | 接着原来的对话重新启动，可换档位、模型或推理强度 |
+| `/restart [mode] [model] [effort]` | 接着原来的对话重新启动，可换档位、模型或推理强度，`model`、`effort` 填 `default` 恢复默认 |
 | `/effort [level]` | 查看或切换当前 agent 的推理强度（Codex / agy 免重启生效，Claude 空闲时自动按会话重启应用；同步持久化） |
 | `/close` | 停掉它并归档子区 |
 | `/rename name` | 改名，子区标题跟着改（Discord 限制每 10 分钟 2 次） |
@@ -131,13 +133,13 @@
 ## 7. 权限和 owner 设置
 
 - **允许的人**：`allowedUsers`，以及 `allowedGuilds` 里服务器的所有成员。可以对话、打断、回答提问、在工作区里开 agent 和 fork。
-- **会话管理者**：默认是开 agent 的人，fork 继承原会话的管理者。可以做上面标明限管理者的操作。
+- **会话管理者**：开 agent 或发起 fork 的人。可以做上面标明限管理者的操作。
 - **owner**（`owners`，默认等于 `allowedUsers`）：全部权限，包括 `/peers`、`/keys`、任意目录、跨服 fork，以及管理任何 agent。
 - 工作区以外的路径只有 owner 看得到，其他人看到的是 *(outside the workspace)*。tmux 名和会话 ID 也只给 owner 看。
 - 从私有子区 fork 或新开的 agent 也在私有子区里，自动加入的只有发起人。
 
 agent 默认只能联系自己的 subagent 和同服的 agent；Claude 的 `SendMessage` 和 agy 的 `send_message` 也有护栏，其他目标会被拦下。`/peers`（仅 owner）可以放行更多：
 
-- `/peers list`：已放行的跨服 agent（`→` 单向、`↔` 双向）和本机会话。
-- `/peers allow session [bidirectional]`：选 `[server]`，本服 agent 就能用 relay 的工具联系那个跨服 agent，名字是 `<服务器名>/<agent名>`；选 `[local …]`，就能用自带的工具给本机那个 relay 之外的会话发消息。放行本机会话等于信任它，因为它不受护栏约束。
-- `/peers revoke session [bidirectional]`：撤销放行。
+- `/peers list`：已连接的 agent（`→` 单向、`↔` 双向）和本机会话。
+- `/peers allow session [bidirectional]`：在 agent 的子区里选 `[server]` 或 `[this server]`，这个 agent 就能用 relay 的工具联系另一个服务器的、或本服私有子区里的那个 agent，跨服名字是 `<服务器名>/<agent名>`。默认单向，对方会被告知不能回复；已经单向连着时再选一次就补上反方向；选 `[local …]`，就能用自带的工具给本机那个 relay 之外的会话发消息。放行本机会话等于信任它，因为它不受护栏约束。
+- `/peers revoke session [bidirectional]`：撤销放行。只拆一个方向时会说明另一个方向还在。

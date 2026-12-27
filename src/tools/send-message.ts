@@ -49,14 +49,15 @@ export const sendMessage: Tool = {
     // Before this message sets it to work.
     const now = workOf(agent).text;
     // The name under which the receiver can reply.
-    const from = (await host.reachable(agent)).find((r) => r.agent === by)?.name ?? sender;
-    const added = await agent.post({ id: call.id, origin: { type: 'agent', id, name: from }, text, summary, files: [] });
+    const back = (await host.reachable(agent)).find((r) => r.agent === by)?.name;
+    const from = back ?? host.nameFor(by, agent);
+    const added = await agent.post({ id: call.id, origin: { type: 'agent', id, name: from, ...(!back && { oneWay: true as const }) }, text, summary, files: [] });
     if (added) await by.announce({ type: 'sent', to: name, text, summary, receiver: agent.record.id, input: call.id });
     // It has reported: there is nothing left to watch for.
     if (agent.record.watches.some((w) => w.agent === by.record.id)) {
       await agent.update((record) => { record.watches = record.watches.filter((w) => w.agent !== by.record.id); });
     }
     if (agent.status === 'stopped') return `Stored for ${name}, which is stopped: it reads the message once a person starts it again.`;
-    return `Stored for ${name}, which was ${now}.`;
+    return `Stored for ${name}, which was ${now}.${back ? '' : ' It cannot write back to you.'}`;
   },
 };

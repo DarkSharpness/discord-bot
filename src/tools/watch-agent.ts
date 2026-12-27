@@ -7,7 +7,7 @@ export const watchAgent: Tool = {
     'Be told when an agent you started needs a look. Returns what it is doing now and its last reply, at once; then end your turn or carry on, do not poll. ' +
     'You get ONE message, at whichever comes first: it stopped; it waits for a person to answer a prompt; it has been idle for `idle_minutes` with nothing ' +
     'known to be running; or `max_minutes` passed. It comes once you are idle and nothing else waits for you, if it is still true then. ' +
-    'If the agent messages you first, or its thread is closed, the watch just ends. ' +
+    'If the agent messages you first, or a person closes its thread, the watch just ends. ' +
     'Idle does not mean finished: read the notice and decide. Call again to keep watching (a new call replaces the old watch).',
   properties: {
     name: { type: 'string', description: 'An agent you started' },

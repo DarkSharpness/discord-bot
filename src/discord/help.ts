@@ -22,12 +22,12 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
 4. **撤回**：消息旁边有 ↩️ 时点它（别的 agent 发来的 📨 也行），或删掉自己的消息。**插队**：点 ⏩ 打断当前这一轮，先处理这一条。
 5. agent 停着时也能发消息，会排队，恢复后依次送达。agent 之间的长消息（📤 📨）折叠成一行标题，点 **Show message** 看全文。
 6. **工具调用**折叠成一行，点 **Show N steps** 看步骤和完整参数。久没动静时会写明在想（💭）还是在等命令（⏱️）。
-7. **提问、权限、计划确认**直接显示为按钮，也可以自己写答案；终端和 Discord 谁先答算谁的。约 10 分钟没人答会提醒一次。
+7. **提问、权限、计划确认**直接显示为按钮，提问还可以自己写答案，或直接回复那条消息；终端和 Discord 谁先答算谁的。约 10 分钟没人答会提醒一次。
 8. 附件会存到本地交给它；它回复里的图片和长文会自动上传、分段；宽表格和公式画成图片，点 **Show text** 看原文。
 9. \`@bot /compact\` 压缩上下文。/clear、/reset、/new、/resume、/rewind 已禁用，新会话请在频道里用 Discord 的 /new。`,
 
   collab: () => `**多 agent 协作**
-每个子区一个 agent，子区就是它的完整上下文。只有同一个服务器里的 agent 能互通（跨服需 owner 用 \`/peers allow\` 授权），私有频道和私有子区里的 agent 对外不可见。
+每个子区一个 agent，子区就是它的完整上下文。只有同一个服务器里的 agent 能互通，私有频道和私有子区里的 agent 对外不可见，但和它自己开的 agent 总能互通。其余的（跨服、私有子区）由 owner 用 \`/peers allow\` 连接。
 • 让它联系别人：直接说“用 send_message 告诉 reviewer …”。它用 \`list_agents\` 看可达对象。
   - 📤 = 它发出去的消息，📨 = 别人发来的，两边子区都能看到。
   - 对方在忙就在下一步读到，不会被打断；对方停着就等它恢复。短时间内发得太多会被拒绝，并告诉发送方何时可以再试。
@@ -39,7 +39,7 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
   side: () => `**临时提问 / fork**
 • \`/ask 问题\`：由当前对话的副本回答，**不打断**它，也**不进它的上下文**，干活时也能问。加 \`private:true\` 仅自己可见。
 • 答案下面的 **🔀 Continue in a thread**：以这次问答为起点开一个新子区继续聊。
-• \`/fork [name] [prompt] [channel]\`：带着当前对话的全部上下文分出一个新 agent，继承会话管理者、\`model\`、\`effort\`、\`mode\`、\`mcps\`、\`listen\`。
+• \`/fork [name] [prompt] [channel]\`：带着当前对话的全部上下文分出一个新 agent，由你管理，继承 \`model\`、\`effort\`、\`mode\`、\`mcps\`、\`listen\`。
   - 不选 \`channel\` 就在当前频道下开新子区；可选本服你能发言的频道，私有会话限原频道。仅 owner 可以 fork 到其他服务器。
 • 右键（手机长按）agent 某一轮的回复 → 应用 → **🔀 Fork from here**：从那一轮结束处分出新子区，原子区不变。`,
 
@@ -64,11 +64,11 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
   owner: () => `**owner 设置**（只有 owner 能用）
 agent 默认只能联系自己的 subagent 和同服的 agent。Claude 和 agy 自带的发消息工具也有护栏，其他目标会被拦下。
 • \`/usage [days] [timezone] [private]\`：查看实时账号配额和近期各 CLI 的 token / 估算费用（概览、逐日、按模型、Top 会话）。
-• \`/peers list\`：查看当前子区或本服已放行的跨服 agent 点对点连接和本机会话。
+• \`/peers list\`：查看当前子区或本服已放行的 agent 点对点连接和本机会话。
 • \`/peers allow session [bidirectional]\`：
-  - 选 \`[server]\`（在 agent 子区里执行）：让**当前子区的 agent** 与另一个服务器的某个 agent 点对点互通（名字是 \`服务器名/agent名\`，按不可变 ID 跟踪）。默认单向，\`bidirectional:true\` 为双向。
+  - 选 \`[server]\` 或 \`[this server]\`（在 agent 子区里执行）：让**当前子区的 agent** 联系另一个服务器的、或本服私有子区里的某个 agent（跨服名字是 \`服务器名/agent名\`）。默认单向，对方不能回复，\`bidirectional:true\` 为双向。
   - 选 \`[local …]\`：让本服 agent 用自带的工具给本机某个 relay 之外的会话发消息，单向。
-• \`/peers revoke session [bidirectional]\`：撤销放行（点对点只拆对应连线，不影响同服其他 agent）。
+• \`/peers revoke session [bidirectional]\`：撤销放行，别人连过来的也能在这里拆。
 • \`/fork channel:...\` 可选其他服务器的频道，\`/new\` 可用任意目录，\`/keys\` 可往终端按键。`,
 };
 

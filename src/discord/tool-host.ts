@@ -47,21 +47,25 @@ export class DiscordToolHost implements ToolHost {
     return thread;
   }
 
-  /** Agents of the same server as far as channels allow, and those of other servers that the owner allowed. */
+  /** Agents of the same server as far as channels allow, and those the owner linked it to. */
   reachableNow(from: Agent): { agent: Agent; name: string }[] {
     const { threads, access, settings } = this.o;
     const mine = this.threadOf(from);
     if (!access.scope(mine.id).parentId) return [];
-    const elsewhere = new Set(
+    const linked = new Set(
       (settings.data.serverPeers[mine.record.guild] ?? [])
         .filter((p) => !p.fromAgentId || p.fromAgentId === from.record.id)
         .map((p) => p.agentId),
     );
     return threads.all.filter((t) => t !== mine).flatMap((t) => {
-      const { agent, record: { guild } } = t;
-      if (access.sees(mine, t)) return [{ agent, name: agent.record.name }];
-      return guild !== mine.record.guild && elsewhere.has(agent.record.id) ? [{ agent, name: `${access.guildLabel(guild)}/${agent.record.name}` }] : [];
+      const { agent } = t;
+      return access.sees(mine, t) || linked.has(agent.record.id) ? [{ agent, name: this.nameFor(agent, from) }] : [];
     });
+  }
+
+  nameFor(agent: Agent, reader: Agent): string {
+    const [{ guild }, theirs] = [this.threadOf(agent).record, this.threadOf(reader).record];
+    return guild === theirs.guild ? agent.record.name : `${this.o.access.guildLabel(guild)}/${agent.record.name}`;
   }
 
   async reachable(from: Agent): Promise<{ agent: Agent; name: string }[]> {

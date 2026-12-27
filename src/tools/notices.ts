@@ -35,6 +35,22 @@ async function answer(fleet: Fleet, subagent: Agent, { id, text, outcome, error 
   });
 }
 
+/** The thread of `agent` closes by itself: whoever watches it hears of it now, or never. */
+export async function tellClosing(fleet: Fleet, agent: Agent): Promise<void> {
+  const { id, name } = agent.record;
+  for (const watcher of fleet.all) {
+    for (const watch of watcher.record.watches.filter((w) => w.agent === id)) {
+      await watcher.post({
+        id: `watch-${watch.id}`,
+        origin: { type: 'watch', id, name: `watch on ${name}` },
+        text: `${name} has stopped and its thread was archived, because no person took part in it. It has not messaged you since you started watching. This watch is over.${lastWords(agent)}`,
+        files: [],
+      });
+      await watcher.update((record) => { record.watches = record.watches.filter((w) => w !== watch); });
+    }
+  }
+}
+
 /** A person often answers a prompt right away; only then is it worth a turn of the watcher. */
 const ASKING_MS = 60_000;
 const TICK_MS = 5_000;

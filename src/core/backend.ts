@@ -1,5 +1,6 @@
 // The interface between the relay and one agent CLI. Everything vendor-specific
 // stays behind it: outside backends/, no code asks which CLI it talks to.
+import { UserError } from './errors.ts';
 import type { Input, InputId } from './input.ts';
 
 export type SessionId = string;
@@ -222,6 +223,16 @@ export function findModel(models: readonly Model[], wanted: string | undefined):
     if (colon) return colon;
   }
   return models.find((m) => m.efforts?.some((e) => `${m.value}-${e}` === clean));
+}
+
+/** Refuse an effort that the CLI does not know for this model. */
+export async function checkEffort(backend: Backend, model: string | undefined, effort: string): Promise<void> {
+  const models = await backend.models().catch(() => []);
+  const match = findModel(models, model);
+  const supported = match?.efforts?.length ? match.efforts : [...new Set(models.flatMap((m) => m.efforts ?? []))];
+  if (supported.length && !supported.includes(effort)) {
+    throw new UserError(`Reasoning effort "${effort}" is not supported${match ? ` by ${match.value}` : ''}. Supported: ${supported.join(', ')}.`);
+  }
 }
 
 export interface ContextReport {

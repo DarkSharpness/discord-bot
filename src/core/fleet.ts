@@ -87,7 +87,7 @@ export class Fleet {
 
   /** Stop an agent together with its subagents, which work only for it. */
   async stop(agent: Agent): Promise<void> {
-    for (const subagent of this.subagentsOf(agent.record.id)) await subagent.stop();
+    for (const subagent of this.subagentsOf(agent.record.id)) await subagent.halt();
     await agent.stop();
   }
 
@@ -96,7 +96,7 @@ export class Fleet {
     const { profile } = { ...agent.record, ...changes };
     for (const subagent of this.subagentsOf(agent.record.id)) {
       await subagent.update((record) => { record.profile = profile; });
-      await subagent.stop();
+      await subagent.halt();
     }
     await agent.restart(changes);
   }
@@ -112,7 +112,7 @@ export class Fleet {
     if (!agent) return;
     if (agent.record.run) throw new UserError(`${agent.record.name} is still running.`);
     for (const subagent of this.subagentsOf(id)) {
-      await subagent.stop();
+      await subagent.halt();
       await this.remove(subagent.record.id);
     }
     agent.detach();

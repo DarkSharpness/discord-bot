@@ -1,6 +1,6 @@
 // Commands that change the agent of a thread.
 import { UserError } from '../../core/errors.ts';
-import type { Profile } from '../../core/backend.ts';
+import { checkEffort, type Profile } from '../../core/backend.ts';
 import { pendingTodos } from '../../core/todo.ts';
 import { modelFor } from '../tool-host.ts';
 import { cutLines, PRIVATE } from '../ui.ts';
@@ -16,6 +16,9 @@ export const interrupt: Command = async (c, i) => {
   return i.editReply(`Interrupted ${agent.record.name}.${waiting ? ` It goes on with ${waiting === 1 ? 'the message that waits' : `the ${waiting} messages that wait`}.` : ''}`);
 };
 
+/** As an option of /restart: what a new agent of this kind would get. */
+const isDefault = (typed: string) => typed.toLowerCase() === 'default';
+
 export const restart: Command = async (c, i) => {
   const thread = here(c, i);
   const { agent } = thread;
@@ -23,9 +26,12 @@ export const restart: Command = async (c, i) => {
   await thread.noteHuman();
   await i.deferReply(PRIVATE);
   const profile = (text(i, 'mode') as Profile | undefined) ?? agent.record.profile;
-  const typed = text(i, 'model');
-  const model = typed ? await modelFor(c.fleet, c.config, agent.record.backend, typed) : agent.record.model;
-  const effort = text(i, 'effort') ?? agent.record.effort;
+  const { backend } = agent.record;
+  const [typed, level] = [text(i, 'model'), text(i, 'effort')];
+  const model = !typed ? agent.record.model : isDefault(typed) ? c.config.agents[backend]?.model : await modelFor(c.fleet, c.config, backend, typed);
+  const effort = !level ? agent.record.effort : isDefault(level) ? c.config.agents[backend]?.effort : level;
+  // Before the process is stopped for it.
+  if (level && effort) await checkEffort(agent.backend, model, effort);
   await c.fleet.restart(agent, { profile, model, effort });
   const facts = [profile, model, effort].filter(Boolean).join(' · ');
   await thread.notice(`-# 🔄 **${agent.record.name}** restarted (${facts})`);

@@ -90,7 +90,10 @@ export class Access {
 
   /** Whether an agent may know of another one in the same server. */
   sees(from: AgentThread, to: AgentThread): boolean {
-    return from.record.guild === to.record.guild && canAgentSeeInGuild(this.scope(from.id), this.scope(to.id));
+    if (from.record.guild !== to.record.guild) return false;
+    // Each private thread is a world of its own, but an agent must reach those it started there.
+    const [a, b] = [from.agent.record, to.agent.record];
+    return a.parent === b.id || b.parent === a.id || canAgentSeeInGuild(this.scope(from.id), this.scope(to.id));
   }
 
   async canView({ id, record }: AgentThread, user: string): Promise<boolean> {

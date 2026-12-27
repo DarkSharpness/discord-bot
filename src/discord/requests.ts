@@ -7,6 +7,7 @@ import {
 import type { Agent } from '../core/agent.ts';
 import type { Answer, Choice, Question, Request, RequestId } from '../core/backend.ts';
 import { isHopeless } from './chat.ts';
+import { keep } from './folded.ts';
 import type { Post } from './poster.ts';
 import { button, componentId, PRIVATE, rows } from './ui.ts';
 
@@ -20,13 +21,20 @@ export interface OpenRequest {
   person?: string;
   /** People were reminded of it. */
   reminded?: true;
+  /** Answers to the first of several questions. */
+  given?: Given[];
+  /** Its whole text, if the message shows only part of it, for the button that opens it. */
+  full?: string;
 }
 
+type Given = { options: string[]; text?: string };
+
 const REMIND_MS = 10 * 60_000;
+/** What is shown of the thing a person has to allow. The rest is behind a button. */
+const [DETAIL_CHARS, DETAIL_END] = [1400, 400];
 
 const WHAT: Record<Request['type'], string> = { question: 'a question', approval: 'a permission prompt', plan: 'a plan' };
 
-type Given = { options: string[]; text?: string };
 type Interaction = ButtonInteraction | StringSelectMenuInteraction | ModalSubmitInteraction;
 
 export interface RequestsOptions {
@@ -36,14 +44,14 @@ export interface RequestsOptions {
   post(post: Post): Promise<string>;
   edit(message: string, post: Post): Promise<void>;
   link(message: string): string;
+  /** Where the texts behind buttons are kept. */
+  dir: string;
   /** Store `open`. */
   save(): Promise<void>;
 }
 
 export class Requests {
   private readonly o: RequestsOptions;
-  /** Answers to the first questions of a request. Lost with the relay; they are asked again then. */
-  private readonly given = new Map<RequestId, Given[]>();
   /** Who answered what, until the CLI confirms it. */
   private readonly notes = new Map<RequestId, string>();
 
@@ -53,9 +61,11 @@ export class Requests {
 
   async show(request: Request, ping: string | undefined): Promise<void> {
     if (this.o.open[request.id]) return;
-    const { content, components } = face(request, 0);
+    const long = request.type === 'approval' && (request.detail?.length ?? 0) > DETAIL_CHARS;
+    const full = long ? await keep(this.o.dir, block(request.detail!)) : undefined;
+    const { content, components } = face(request, 0, full);
     const text = `${ping ? `<@${ping}> ` : ''}${content}`.slice(0, 2000);
-    this.o.open[request.id] = { message: await this.o.post({ content: text, components, ping: ping ? [ping] : [] }), content: text, at: Date.now(), ...(ping && { person: ping }) };
+    this.o.open[request.id] = { message: await this.o.post({ content: text, components, ping: ping ? [ping] : [] }), content: text, at: Date.now(), ...(ping && { person: ping }), ...(full && { full }) };
   }
 
   /** What the agent waits for now, longest first, as links. */
@@ -90,68 +100,108 @@ export class Requests {
   async close(id: RequestId, by: 'terminal' | 'relay' | 'gone'): Promise<void> {
     const open = this.o.open[id];
     const note = this.notes.get(id);
-    this.given.delete(id);
     this.notes.delete(id);
     if (!open) return;
     delete this.o.open[id];
     const how = { terminal: '🖥️ Answered at the terminal', relay: `✅ ${note ?? 'Answered'}`, gone: '⌛ No longer open' }[by];
-    await this.o.edit(open.message, { content: `${open.content.slice(0, 1700)}\n-# ${how}`, components: [] });
+    await this.o.edit(open.message, { content: `${open.content.slice(0, 1700)}\n-# ${how}`, components: open.full ? rows([wholeButton(open.full)]) : [] });
   }
 
   /** A button, a menu or the text form under a request. */
   async interact(i: Interaction, action: 'answer' | 'pick' | 'write', argument: string): Promise<void> {
     const { agent } = this.o;
-    const id = Object.entries(this.o.open).find(([, open]) => open.message === i.message?.id)?.[0];
+    const id = this.at(i.message?.id);
     const request = agent.record.requests.find((r) => r.id === id);
     if (!id || !request) return expired(i);
-    if (request.type !== 'question') {
-      const choice = request.choices[Number(argument)];
-      if (choice) await this.send(i, id, { type: 'choice', choice: choice.id }, choice.label);
-      return;
-    }
+    // The CLI takes the first answer; a later one must not look as if it counted.
+    const note = this.notes.get(id);
+    if (note) return void (await i.reply({ content: `Already answered: ${note}`, ...PRIVATE, allowedMentions: { parse: [] } }));
 
-    const given = this.given.get(id) ?? [];
-    const question = request.questions[given.length];
-    const [step, option] = argument.split('.').map(Number);
-    if (!question || step !== given.length) return expired(i);
-    if (action === 'write' && i.isButton()) return i.showModal(form(question, step));
-    given.push(
-      i.isModalSubmit() ? { options: [], text: i.fields.getTextInputValue('text') }
-        : { options: (i.isStringSelectMenu() ? i.values.map(Number) : [option!]).map((n) => question.options[n]!.id) });
-    this.given.set(id, given);
-    const next = request.questions[given.length];
-    if (next) {
-      const { content, components } = face(request, given.length);
-      await i.deferUpdate();
-      return this.o.edit(this.o.open[id]!.message, { content, components });
+    let settled: Promise<boolean>;
+    if (request.type === 'question') {
+      const { given = [] } = this.o.open[id]!;
+      const question = request.questions[given.length];
+      const [step, option] = argument.split('.').map(Number);
+      if (!question || step !== given.length) return expired(i);
+      if (action === 'write' && i.isButton()) return i.showModal(form(question, step));
+      settled = this.take(id, request, i.isModalSubmit() ? { options: [], text: i.fields.getTextInputValue('text') }
+        : { options: (i.isStringSelectMenu() ? i.values.map(Number) : [option!]).map((n) => question.options[n]!.id) }, i.user.id);
+    } else {
+      const choice = request.choices[Number(argument)];
+      if (!choice) return expired(i);
+      settled = this.send(id, { type: 'choice', choice: choice.id }, choice.label, i.user.id);
     }
-    const labels = request.questions.map((q, n) => given[n]!.text ?? given[n]!.options.map((o) => q.options.find((c) => c.id === o)?.label ?? o).join(', '));
-    await this.send(i, id, { type: 'answers', answers: Object.fromEntries(request.questions.map((q, n) => [q.id, given[n]!])) }, labels.join(' · '));
+    const [taken] = await Promise.all([settled, i.deferUpdate()]);
+    if (!taken) await i.followUp({ content: 'That was already answered.', ...PRIVATE });
   }
 
-  private async send(i: Interaction, id: RequestId, answer: Answer, label: string): Promise<void> {
-    await i.deferUpdate();
-    this.notes.set(id, `${label.slice(0, 200)} (<@${i.user.id}>)`);
-    if (!(await this.o.agent.answer(id, answer))) await i.followUp({ content: 'That was already answered.', ...PRIVATE });
+  /** A message that replies to a request. 'buttons': it can only be answered with those. */
+  async reply(message: string, text: string, user: string): Promise<'taken' | 'buttons' | undefined> {
+    const id = this.at(message);
+    const request = this.o.agent.record.requests.find((r) => r.id === id);
+    if (!id || !request || this.notes.has(id)) return undefined;
+    if (request.type !== 'question') return 'buttons';
+    const question = request.questions[this.o.open[id]!.given?.length ?? 0];
+    if (!question || !acceptsText(question)) return 'buttons';
+    return (await this.take(id, request, { options: [], text }, user)) ? 'taken' : undefined;
+  }
+
+  /** The request that is shown in this message. */
+  private at(message: string | undefined): RequestId | undefined {
+    return Object.entries(this.o.open).find(([, open]) => open.message === message)?.[0];
+  }
+
+  /** The answer to the question that is open now. Then the next one is asked, or all answers are sent. */
+  private async take(id: RequestId, request: Request & { type: 'question' }, answer: Given, user: string): Promise<boolean> {
+    const open = this.o.open[id]!;
+    const given = (open.given = [...(open.given ?? []), answer]);
+    if (request.questions[given.length]) {
+      await this.o.save();
+      await this.o.edit(open.message, face(request, given.length));
+      return true;
+    }
+    const labels = request.questions.map((q, n) => given[n]!.text ?? given[n]!.options.map((o) => q.options.find((c) => c.id === o)?.label ?? o).join(', '));
+    const sent = await this.send(id, { type: 'answers', answers: Object.fromEntries(request.questions.map((q, n) => [q.id, given[n]!])) }, labels.join(' · '), user);
+    if (!sent) open.given = given.slice(0, -1);
+    return sent;
+  }
+
+  /** False if somebody was faster. */
+  private async send(id: RequestId, answer: Answer, label: string, user: string): Promise<boolean> {
+    this.notes.set(id, `${label.slice(0, 200)} (<@${user}>)`);
+    const sent = await this.o.agent.answer(id, answer);
+    if (!sent) this.notes.delete(id);
+    return sent;
   }
 }
 
 const expired = async (i: Interaction): Promise<void> => void (await i.reply({ content: 'That is no longer open.', ...PRIVATE }));
 
+const acceptsText = ({ freeText, options }: Question): boolean => freeText || !options.length;
+const block = (text: string): string => `\`\`\`\n${text.replaceAll('```', 'ˋˋˋ')}\n\`\`\``;
+const wholeButton = (id: string) => button('message', id, 'Show all of it');
+
+/** The end of a command matters as much as its beginning. */
+function shortened(text: string): string {
+  if (text.length <= DETAIL_CHARS) return text;
+  const start = DETAIL_CHARS - DETAIL_END;
+  return `${text.slice(0, start)}\n[… ${(text.length - DETAIL_CHARS).toLocaleString('en-US')} characters not shown …]\n${text.slice(-DETAIL_END)}`;
+}
+
 /** The message for a request; for questions, the one at `step`. */
-function face(request: Request, step: number): Required<Pick<Post, 'content' | 'components'>> {
+function face(request: Request, step: number, full?: string): Required<Pick<Post, 'content' | 'components'>> {
   switch (request.type) {
     case 'plan': return { content: '📋 **Go on with this plan?**', components: choices(request.choices) };
     case 'approval': return {
-      content: `🔐 **${request.title}**${request.detail ? `\n\`\`\`\n${request.detail.replaceAll('```', 'ˋˋˋ').slice(0, 1500)}\n\`\`\`` : ''}`,
-      components: choices(request.choices),
+      content: `🔐 **${request.title}**${request.detail ? `\n${block(shortened(request.detail))}` : ''}`,
+      components: [...choices(request.choices), ...(full ? rows([wholeButton(full)]) : [])],
     };
     case 'question': {
       const question = request.questions[step]!;
-      const { text, options, multiple, freeText } = question;
+      const { text, options, multiple } = question;
       const count = request.questions.length > 1 ? ` (${step + 1}/${request.questions.length})` : '';
       const described = options.filter((o) => o.description).map((o) => `- **${o.label}**: ${o.description}`);
-      const own = freeText || !options.length ? [button('write', step, '✏️ Own answer')] : [];
+      const own = acceptsText(question) ? [button('write', step, '✏️ Own answer')] : [];
       const menu = new StringSelectMenuBuilder().setCustomId(componentId('pick', step)).setPlaceholder('Choose any number').setMinValues(1).setMaxValues(Math.max(1, Math.min(25, options.length)))
         .addOptions(options.slice(0, 25).map((o, n) => ({ label: o.label.slice(0, 100) || '…', value: String(n) })));
       return {

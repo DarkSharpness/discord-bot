@@ -90,21 +90,21 @@ export function commandDefinitions(kinds: string[]) {
       .addStringOption((o) => o.setName('channel').setDescription('Target channel for the fork thread (default: this channel)').setAutocomplete(true)),
     new SlashCommandBuilder()
       .setName('peers')
-      .setDescription('Owner only: manage cross-server relay peers (MCP) and local sessions (native)')
-      .addSubcommand((s) => s.setName('list').setDescription('List cross-server relay agents and local sessions allowed for this server'))
+      .setDescription('Owner only: link agents across servers or private threads, and allow local sessions')
+      .addSubcommand((s) => s.setName('list').setDescription('List the links between agents and the local sessions allowed for this server'))
       .addSubcommand((s) =>
         s
           .setName('allow')
-          .setDescription("Link this thread's agent to a cross-server agent (P2P), or allow a local session")
-          .addStringOption((o) => o.setName('session').setDescription('Cross-server agent or local session id').setRequired(true).setAutocomplete(true))
-          .addBooleanOption((o) => o.setName('bidirectional').setDescription('For cross-server agents: allow both agents to message each other')),
+          .setDescription("Link this thread's agent to one of another server or a private thread, or allow a local session")
+          .addStringOption((o) => o.setName('session').setDescription('Agent or local session id').setRequired(true).setAutocomplete(true))
+          .addBooleanOption((o) => o.setName('bidirectional').setDescription('Between agents: allow both to message each other')),
       )
       .addSubcommand((s) =>
         s
           .setName('revoke')
-          .setDescription('Revoke a cross-server agent link or local session access')
-          .addStringOption((o) => o.setName('session').setDescription('Cross-server agent or local session id').setRequired(true).setAutocomplete(true))
-          .addBooleanOption((o) => o.setName('bidirectional').setDescription('For cross-server agents: also revoke the reverse direction')),
+          .setDescription('Revoke a link between agents or the access to a local session')
+          .addStringOption((o) => o.setName('session').setDescription('Agent or local session id').setRequired(true).setAutocomplete(true))
+          .addBooleanOption((o) => o.setName('bidirectional').setDescription('Between agents: also revoke the reverse direction')),
       ),
     new SlashCommandBuilder()
       .setName('file')

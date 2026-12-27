@@ -46,6 +46,7 @@ export class World {
       fleet: this.fleet,
       limits: () => this.limits,
       reachable: async (from) => this.fleet.all.filter((a) => a !== from && !a.record.owner).map((agent) => ({ agent, name: agent.record.name })),
+      nameFor: (agent) => agent.record.name,
       createPeer: (by, { id, name, backend, dir: cwd, model }) => this.fleet.create(newRecord({ id, name, backend, cwd, model, profile: by.record.profile, parent: by.record.id })),
       readable: () => this.fleet.all.map((agent) => ({
         id: agent.record.id, name: agent.record.name, backend: agent.record.backend, cwd: agent.record.cwd,

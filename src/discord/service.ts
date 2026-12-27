@@ -17,7 +17,7 @@ import { readUsage, type ReadUsageOptions, type UsageResult } from '../host/usag
 import { ToolCalls } from '../tools/calls.ts';
 import { TOOL_SETS } from '../tools/index.ts';
 import { agentInstructions, SUBAGENT_INSTRUCTIONS } from '../tools/instructions.ts';
-import { notify, Supervisor } from '../tools/notices.ts';
+import { notify, Supervisor, tellClosing } from '../tools/notices.ts';
 import { Access } from './access.ts';
 import { Archive } from './archive.ts';
 import { FORK_HERE } from './commands.ts';
@@ -134,6 +134,7 @@ export class Service {
           const left = pendingTodos(thread.agent).map((t) => `- ${t.text}`);
           await thread.notice(cutLines([`-# 📦 **${thread.agent.record.name}** auto-closed after being stopped.`, ...(left.length ? ['Still to do were:', ...left] : [])])).catch(() => {});
         }
+        await tellClosing(this.c.fleet, thread.agent);
         await this.c.threads.close(thread);
       } catch (error) {
         this.o.log(`${thread.agent.record.name}: auto-close failed: ${(error as Error).message}`);
@@ -244,6 +245,10 @@ export class Service {
       const { files, missing } = await this.download(m, thread);
       if (missing.length) await answer(`⚠️ Not passed on, because it is too large or could not be downloaded: ${missing.join(', ')}`);
       if (!text && !files.length) return;
+      if (m.reference?.messageId && text && !files.length) {
+        const taken = await thread.requests.reply(m.reference.messageId, text, m.author.id);
+        if (taken) return void (taken === 'buttons' && (await answer('This one is answered with its buttons. Your message was not passed on.')));
+      }
       await thread.agent.post({ id: m.id, ref: m.id, origin: { type: 'person', user: m.author.id }, text: text || 'See the attached files.', files });
     });
   }

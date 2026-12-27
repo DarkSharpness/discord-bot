@@ -23,19 +23,40 @@ const STATUS: Record<Status, string> = {
 
 const label = ({ record, status }: Agent) => [`**${record.name}**`, record.backend, record.model, record.effort, STATUS[status]].filter(Boolean).join(' · ');
 
-/** The agents of a server that `user` may see, one line each; first those that wait for a person. */
-export async function listAgents({ threads, access }: Context, guild: string | null, user: string): Promise<string[]> {
+const LIST_CHARS = 1700;
+
+/** Blocked until a person does something in its thread. */
+const needsPerson = ({ status, record }: Agent) => status === 'waiting' || status === 'detached' || record.inputs.some((i) => i.state.type === 'unknown');
+
+function listLine({ id, agent, requests: { first } }: AgentThread): string {
+  const undecided = agent.record.inputs.some((i) => i.state.type === 'unknown');
+  return `<#${id}> ${label(agent)}${first ? ` to ${first}` : ''}${undecided ? ' · ❓ a message to decide about' : ''}${agent.waiting ? ` · ${agent.waiting} queued` : ''}`;
+}
+
+/** The agents of a server that `user` may see; first those that need a person. */
+export async function listCard({ threads, access }: Context, guild: string | null, user: string, wanted = 0) {
   const all = threads.inGuild(guild);
   const visible = await Promise.all(all.map((thread) => access.canView(thread, user)));
-  const waits = (thread: AgentThread) => thread.agent.status === 'waiting';
   const shown = all.filter((_, n) => visible[n]);
-  return [...shown.filter(waits), ...shown.filter((thread) => !waits(thread))].map(({ id, agent, requests: { first } }) =>
-    `<#${id}> ${label(agent)}${first ? ` to ${first}` : ''}${agent.waiting ? ` · ${agent.waiting} queued` : ''}`);
+  if (!shown.length) return { content: 'There are no agents in this server yet. Use /new.', components: [] };
+  const count = (is: (agent: Agent) => boolean) => shown.filter(({ agent }) => is(agent)).length;
+  const counts = [[count(needsPerson), 'need a person'], [count((a) => a.status === 'working'), 'working'], [count((a) => a.status === 'stopped'), 'stopped']] as const;
+  const pages: string[][] = [[]];
+  for (const line of [...shown.filter((t) => needsPerson(t.agent)), ...shown.filter((t) => !needsPerson(t.agent))].map(listLine)) {
+    if (pages.at(-1)!.join('\n').length + line.length > LIST_CHARS) pages.push([]);
+    pages.at(-1)!.push(line);
+  }
+  const page = Math.min(Math.max(0, wanted || 0), pages.length - 1);
+  const head = [`**${shown.length} agent${shown.length === 1 ? '' : 's'}**`, ...counts.filter(([n]) => n).map(([n, what]) => `${n} ${what}`), ...(pages.length > 1 ? [`page ${page + 1} of ${pages.length}`] : [])];
+  return {
+    content: [head.join(' · '), ...pages[page]!].join('\n'),
+    components: pages.length > 1 ? rows([button('status', page - 1, '◀').setDisabled(!page), button('status', page + 1, '▶').setDisabled(page === pages.length - 1)]) : [],
+  };
 }
 
 export const status: Command = async (c, i) => {
   const thread = c.threads.in(i.channelId);
-  if (!thread) return i.reply({ content: (await listAgents(c, i.guildId, i.user.id)).join('\n').slice(0, 2000) || 'There are no agents in this server yet. Use /new.', ...PRIVATE });
+  if (!thread) return i.reply({ ...(await listCard(c, i.guildId, i.user.id)), ...PRIVATE });
   const { agent, record: { listen } } = thread;
   const { profile, mcps, cwd, session, run, inputs } = agent.record;
   const waiting = inputs.filter(isWaiting);

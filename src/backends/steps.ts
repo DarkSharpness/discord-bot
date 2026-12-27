@@ -19,7 +19,7 @@ export function summarizeTool(name: string, input: unknown, cwd: string): string
 }
 
 /** A tool call's main argument in full (command, path, pattern, …), for the expanded activity view. */
-export function toolDetail(input: unknown, cwd: string): string | undefined {
+export function toolDetail(input: unknown, cwd: string, max = 1500): string | undefined {
   const args = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
   const str = (key: string) => (typeof args[key] === 'string' ? (args[key] as string) : undefined);
   const cmd = str('command') ?? str('cmd') ?? (Array.isArray(args.command) ? args.command.join(' ') : undefined);
@@ -35,12 +35,12 @@ export function toolDetail(input: unknown, cwd: string): string | undefined {
     str('message') ??
     str('task') ??
     (typeof input === 'string' ? input : undefined);
-  return detail?.trim() ? detail.trim().slice(0, 1500) : undefined;
+  return detail?.trim() ? detail.trim().slice(0, max) : undefined;
 }
 
-/** A tool call as the relay shows it. */
-export function stepOf(name: string, input: unknown, cwd: string): { summary: string; detail?: string; description?: string } {
-  const detail = toolDetail(input, cwd);
+/** A tool call as the relay shows it. `max`: a person who has to allow it must be able to see all of it. */
+export function stepOf(name: string, input: unknown, cwd: string, max?: number): { summary: string; detail?: string; description?: string } {
+  const detail = toolDetail(input, cwd, max);
   const description = (input as { description?: unknown } | null)?.description;
   return {
     summary: summarizeTool(name, input, cwd),

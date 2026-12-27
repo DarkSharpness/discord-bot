@@ -440,7 +440,8 @@ happened. If the relay does not answer in time, the tool says that the outcome i
 - `send_message` to a stopped agent succeeds and says that the message waits for a restart.
 - A watch notice gives way to everything else. It is posted only while the watcher is idle and nothing waits for it.
   Until then the watch stays, so what it would say is worked out anew: if the watched agent works again, the watch
-  goes on; if it has written to the watcher or its thread was closed, the watch ends without a word. `watch_agent`
+  goes on; if it has written to the watcher or a person closed its thread, the watch ends without a word. If its thread
+  closes by itself, the watcher is told at once: there is nothing left to look at later. `watch_agent`
   starts nothing if a message from that agent is still unread.
 - An agent may stop or watch only what it spawned. Its permission profile (`plan` or `trusted`) is the
   upper limit for what it starts. `spawn_agent` stays tied to an explicit request by a person.

@@ -45,6 +45,8 @@ export interface NewThread {
 }
 
 const FILE = 'thread.json';
+/** How long closing waits for what the agent still had to show. */
+const SHOWN_MS = 5000;
 
 export class Threads {
   private readonly client: Client;
@@ -198,7 +200,7 @@ export class Threads {
   /** A new agent that continues a copy of the conversation of `source`. */
   async fork(source: AgentThread, start: Extract<Start, { type: 'fork' }>, { user, name, to }: { user: string; name?: string; to?: string }): Promise<AgentThread> {
     const { record: agent } = source.agent;
-    const { guild, listen, avatar, manager } = source.record;
+    const { guild, listen, avatar } = source.record;
     const owner = this.access.isOwner(user);
     if (!owner && !(await this.folders.inWorkspace(agent.cwd))) throw new UserError('Only the relay owner can fork outside the workspace.');
 
@@ -215,7 +217,7 @@ export class Threads {
 
     const here = channel.guildId === guild;
     const fork = await this.open({
-      channel, user, manager, listen, start,
+      channel, user, manager: user, listen, start,
       privately: !!scope.privateThreadId,
       name: this.freeName(channel.guildId, name, `${agent.name}-fork`),
       backend: agent.backend, cwd: agent.cwd, model: agent.model, effort: agent.effort, profile: agent.profile, mcps: [...agent.mcps],
@@ -244,7 +246,10 @@ export class Threads {
     this.closing.add(id);
     try {
       const scope = this.access.scope(thread.id);
+      thread.closing = true;
       await this.fleet.stop(thread.agent);
+      // A message that comes after the archiving would open the thread again.
+      await Promise.race([thread.agent.shown(), new Promise((resolve) => setTimeout(resolve, SHOWN_MS).unref())]);
       await this.archive.add({
         id,
         name: record.name,
@@ -267,6 +272,7 @@ export class Threads {
       const channel = await this.client.channels.fetch(thread.id).catch(() => null);
       if (channel?.isThread()) await channel.setArchived(true).catch(() => {});
     } finally {
+      thread.closing = false;
       this.closing.delete(id);
     }
   }

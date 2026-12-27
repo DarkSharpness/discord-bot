@@ -28,7 +28,7 @@ function requestFrom({ tool_name: tool, tool_input: input, cwd }: Json, id: stri
     case 'ExitPlanMode':
       return { id, type: 'plan', plan: String(input?.plan ?? ''), choices: PLAN_CHOICES };
     default: {
-      const { summary, detail } = stepOf(tool, input, cwd ?? '');
+      const { summary, detail } = stepOf(tool, input, cwd ?? '', Infinity);
       return { id, type: 'approval', title: summary, ...(detail && { detail }), choices: [ALLOW, DENY] };
     }
   }

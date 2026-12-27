@@ -9,7 +9,7 @@ import { parseComponentId, PRIVATE } from '../ui.ts';
 import { avatar, close, effort, interrupt, kill, listen, rename, restart } from './agent.ts';
 import { here, type Command, type Context } from './context.ts';
 import { ask, continueCopy, create, fork } from './create.ts';
-import { context, file, help, helpFor, keys, prefs, screen, screenButton, status, terminalCommand, subagentCard, subagents } from './look.ts';
+import { context, file, help, helpFor, keys, listCard, prefs, screen, screenButton, status, terminalCommand, subagentCard, subagents } from './look.ts';
 import { peers } from './peers.ts';
 import { dropNoted, todo, todoButton } from './todo.ts';
 import { usage, usageButton } from './usage.ts';
@@ -32,6 +32,7 @@ export async function component(c: Context, i: ButtonInteraction | StringSelectM
     return i.update(await helpFor(c, i, topic));
   }
   if (action === 'usage' && i.isButton()) return usageButton(c, i, argument);
+  if (action === 'status' && i.isButton()) return i.update(await listCard(c, i.guildId, i.user.id, Number(argument)));
   const thread = here(c, i);
   const { agent } = thread;
   const active = new Set(['answer', 'pick', 'write', 'resolve', 'restart', 'terminal', 'key', 'todo', 'todo-drop', 'stop-subagent']);
@@ -55,8 +56,10 @@ export async function component(c: Context, i: ButtonInteraction | StringSelectM
     }
     case 'restart':
       c.access.mustManage(thread, i.user.id, 'restart');
-      await i.update({ components: [] });
+      await i.deferUpdate();
+      // If it does not start, the button is needed again.
       await agent.start();
+      await i.editReply({ components: [] });
       return thread.notice(`-# ▶️ **${agent.record.name}** resumed by <@${i.user.id}>`);
     case 'fork': {
       await i.deferReply(PRIVATE);
@@ -70,7 +73,7 @@ export async function component(c: Context, i: ButtonInteraction | StringSelectM
       const subagent = c.fleet.subagentsOf(agent.record.id).find((s) => s.record.id === argument);
       if (!subagent) throw new UserError('That subagent no longer exists.');
       await i.deferUpdate();
-      await subagent.stop();
+      await subagent.halt();
       return i.editReply(subagentCard(c, thread));
     }
   }

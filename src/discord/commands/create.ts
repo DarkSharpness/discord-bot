@@ -1,7 +1,7 @@
 // Commands that start agents or continue a copy of one.
 import type { ChatInputCommandInteraction, GuildTextBasedChannel, MessageContextMenuCommandInteraction } from 'discord.js';
 import { UserError } from '../../core/errors.ts';
-import type { Profile } from '../../core/backend.ts';
+import { checkEffort, type Profile } from '../../core/backend.ts';
 import { renderReply } from '../../format/render.ts';
 import { promptDenial } from '../routing.ts';
 import type { AgentThread } from '../thread.ts';
@@ -42,11 +42,14 @@ export const create: Command = async (c, i) => {
   if (denial) throw new UserError(denial);
   const name = c.threads.freeName(i.guildId, text(i, 'name'), backend);
   await i.deferReply();
+  const model = await modelFor(c.fleet, c.config, backend, text(i, 'model'));
+  const effort = text(i, 'effort');
+  if (effort) await checkEffort(c.fleet.backend(backend), model, effort);
   const thread = await c.threads.open({
     channel: i.channel as GuildTextBasedChannel, name, backend, profile, mcps, user, manager: user,
     cwd: await c.folders.forAgent(text(i, 'dir')!, user),
-    model: await modelFor(c.fleet, c.config, backend, text(i, 'model')),
-    effort: text(i, 'effort') ?? c.config.agents[backend]?.effort,
+    model,
+    effort: effort ?? c.config.agents[backend]?.effort,
     listen: c.settings.data.userPrefs[user]?.listen,
   });
   await begin(thread, prompt, user);

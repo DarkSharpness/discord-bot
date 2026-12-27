@@ -1,5 +1,6 @@
-// /peers: what agents of this server may reach outside it. Cross-server relay
-// agents are linked point-to-point (agent ↔ agent) by immutable agent id;
+// /peers: whom agents may reach beyond what their channels allow. Agents of
+// another server, or in a private thread or channel of the same one, are
+// linked point-to-point (agent ↔ agent) by immutable agent id;
 // sessions outside the relay (native tools) remain server-wide.
 import type { ChatInputCommandInteraction } from 'discord.js';
 import type { LocalSession } from '../../core/backend.ts';
@@ -23,7 +24,9 @@ const lists = ({ settings: { data } }: Context, guild: string) => ({
   remote: (data.serverPeers[guild] ??= []),
 });
 
-const remoteName = ({ access }: Context, { agent, record }: AgentThread) => `${access.guildLabel(record.guild)}/${agent.record.name}`;
+/** The name of an agent, as agents of `guild` know it. */
+const nameIn = ({ access }: Context, guild: string, { agent, record }: AgentThread) => `${record.guild === guild ? '' : `${access.guildLabel(record.guild)}/`}${agent.record.name}`;
+const placeOf = (guild: string, { record }: AgentThread) => (record.guild === guild ? '[this server]' : '[server]');
 const localName = (c: Context, id: string | undefined) => (id ? c.threads.of(id)?.agent.record.name ?? `\`${id.slice(0, 8)}\` (gone)` : '[all]');
 
 /** Whether `remote` grants `fromId` access to `toId` (exact P2P match, or legacy server-wide when `exact` is false). */
@@ -43,32 +46,42 @@ export async function pruneAgentPeers(settings: ServerSettings, agentId: AgentId
   if (changed) await settings.save();
 }
 
+/** Whether `from` can write to `to`, by a link or because its channel allows it. */
+const reaches = (c: Context, from: AgentThread, to: AgentThread): boolean =>
+  c.access.sees(from, to) || allows(c.settings.data.serverPeers[from.record.guild] ?? [], from.agent.record.id, to.agent.record.id, true);
+
 /** Values of the `session` option: `agent:<id>`, `p2p:<from>:<to>`, or `local:<backend>:<session>`. */
 export function peerChoices(c: Context, guild: string, subcommand: string, channelId?: string | null): { name: string; value: string }[] {
   const { local, remote } = lists(c, guild);
   const here = channelId ? c.threads.in(channelId) : undefined;
   if (subcommand === 'revoke') {
-    const relevant = here ? remote.filter((p) => !p.fromAgentId || p.fromAgentId === here.agent.record.id) : remote;
+    const mine = (id: string | undefined) => !!id && id === here?.agent.record.id;
+    const relevant = here ? remote.filter((p) => !p.fromAgentId || mine(p.fromAgentId)) : remote;
+    // Those that lead here can be cut here as well.
+    const incoming = Object.values(c.settings.data.serverPeers).flat().filter((p) => p.fromAgentId && mine(p.agentId));
     return [
       ...relevant.map((p) => {
         const thread = c.threads.of(p.agentId);
-        const target = thread ? remoteName(c, thread) : p.agentId;
+        const target = thread ? nameIn(c, guild, thread) : p.agentId;
         if (p.fromAgentId) {
           const prefix = here ? '' : `${localName(c, p.fromAgentId)} → `;
-          return { name: `[server] ${prefix}${target}`, value: `p2p:${p.fromAgentId}:${p.agentId}` };
+          return { name: `${thread ? placeOf(guild, thread) : '[server]'} ${prefix}${target}`, value: `p2p:${p.fromAgentId}:${p.agentId}` };
         }
         return { name: `[server · all] ${target}`, value: `agent:${p.agentId}` };
+      }),
+      ...incoming.map((p) => {
+        const from = c.threads.of(p.fromAgentId!);
+        return { name: `${from ? placeOf(guild, from) : '[server]'} from ${from ? nameIn(c, guild, from) : p.fromAgentId} to here`, value: `p2p:${p.fromAgentId}:${p.agentId}` };
       }),
       ...local.map(({ kind, name, sessionId }) => ({ name: `[local ${kind}] ${name} · ${sessionId.slice(0, 8)}`, value: `local:${kind}:${sessionId}` })),
     ];
   }
   const serverChoices = here
-    ? c.threads.all.filter((t) => t.record.guild !== guild).flatMap((t) => {
-        const forward = allows(remote, here.agent.record.id, t.agent.record.id, true);
-        const reverse = allows(c.settings.data.serverPeers[t.record.guild] ?? [], t.agent.record.id, here.agent.record.id, true);
-        if (forward && reverse) return [];
+    ? c.threads.all.filter((t) => t !== here).flatMap((t) => {
+        const forward = reaches(c, here, t);
+        if (forward && reaches(c, t, here)) return [];
         const suffix = forward ? ' (add reverse)' : '';
-        return [{ name: `[server] ${remoteName(c, t)}${suffix}`, value: `agent:${t.agent.record.id}` }];
+        return [{ name: `${placeOf(guild, t)} ${nameIn(c, guild, t)}${suffix}`, value: `agent:${t.agent.record.id}` }];
       })
     : [];
   return [
@@ -92,10 +105,12 @@ function list(c: Context, i: ChatInputCommandInteraction, guild: string): string
   const visible = here ? remote.filter((p) => !p.fromAgentId || p.fromAgentId === here.agent.record.id) : remote;
   const shownReverse = new Set<string>();
 
-  const outgoing = visible.map((p) => {
+  const outgoing = visible.flatMap((p) => {
+    // Both directions of a link within the server are in this list.
+    if (p.fromAgentId && shownReverse.has(`${p.fromAgentId}:${p.agentId}`)) return [];
     const thread = c.threads.of(p.agentId);
     const theirs = c.settings.data.serverPeers[p.guildId] ?? [];
-    const targetLabel = thread ? `**${remoteName(c, thread)}**` : `\`${p.agentId}\` (gone)`;
+    const targetLabel = thread ? `**${nameIn(c, guild, thread)}**` : `\`${p.agentId}\` (gone)`;
     if (p.fromAgentId) {
       const mutual = allows(theirs, p.agentId, p.fromAgentId);
       if (mutual) shownReverse.add(`${p.agentId}:${p.fromAgentId}`);
@@ -109,14 +124,14 @@ function list(c: Context, i: ChatInputCommandInteraction, guild: string): string
   // Also show incoming-only links from other servers to this thread (or to this server).
   const incoming: string[] = [];
   for (const [otherGuild, list] of Object.entries(c.settings.data.serverPeers)) {
-    if (otherGuild === guild) continue;
+    if (otherGuild === guild && !here) continue; // listed above
     for (const p of list) {
       if (p.guildId !== guild) continue;
       if (here && p.agentId !== here.agent.record.id) continue;
       if (p.fromAgentId && shownReverse.has(`${p.fromAgentId}:${p.agentId}`)) continue;
       const fromThread = p.fromAgentId ? c.threads.of(p.fromAgentId) : undefined;
       const fromLabel = fromThread
-        ? `**${remoteName(c, fromThread)}**`
+        ? `**${nameIn(c, guild, fromThread)}**`
         : p.fromAgentId ? `\`${p.fromAgentId}\` (gone)` : `**${c.access.guildLabel(otherGuild)}** [all]`;
       incoming.push(`• **${localName(c, p.agentId)}** ← ${fromLabel}`);
     }
@@ -125,9 +140,9 @@ function list(c: Context, i: ChatInputCommandInteraction, guild: string): string
   const agents = [...outgoing, ...incoming];
   const sessions = local.map(({ kind, name, sessionId }) => `• [${kind}] **${name}** · \`${sessionId}\``);
   return [
-    ...(agents.length ? [`**Cross-server agent links${here ? ` (${here.agent.record.name})` : ''} (relay tools):**`, ...agents] : []),
+    ...(agents.length ? [`**Agent links${here ? ` (${here.agent.record.name})` : ''} (relay tools):**`, ...agents] : []),
     ...(sessions.length ? ['**Sessions outside the relay (native tools):**', ...sessions] : []),
-  ].join('\n') || `Nothing is allowed${here ? ` for **${here.agent.record.name}**` : ' for this server'}. Run \`/peers allow\` inside an agent thread to link it to an agent of another server.`;
+  ].join('\n') || `Nothing is allowed${here ? ` for **${here.agent.record.name}**` : ' for this server'}. Run \`/peers allow\` inside an agent thread to link it to an agent of another server or of a private thread.`;
 }
 
 type Target =
@@ -148,6 +163,7 @@ function parse(i: ChatInputCommandInteraction): Target {
 
 function allow(c: Context, i: ChatInputCommandInteraction, guild: string): string {
   const { local, remote } = lists(c, guild);
+  if (!i.options.getString('session', true).startsWith('local:') && !c.threads.in(i.channelId)) throw new UserError('Run `/peers allow` inside an agent thread to link it to another agent (point-to-point).');
   const target = parse(i);
   const addedAt = Date.now();
   if (target.kind === 'local') {
@@ -158,22 +174,23 @@ function allow(c: Context, i: ChatInputCommandInteraction, guild: string): strin
     }
     return `Agents of this server may now message the ${found.backend} session **${found.name}** with their native tools.`;
   }
-  const source = c.threads.in(i.channelId);
-  if (!source) throw new UserError('Run `/peers allow` inside an agent thread to link it to an agent of another server (point-to-point).');
+  const source = c.threads.in(i.channelId)!;
   const thread = c.threads.of(target.agent);
-  if (!thread || thread.record.guild === guild) throw new UserError('That is not an agent of another server.');
+  if (!thread || thread === source) throw new UserError('That is not another agent.');
   const fromId = source.agent.record.id;
-  if (!allows(remote, fromId, target.agent, true)) {
+  // "(add reverse)": this direction is there, so the other one is meant.
+  const reverse = !!i.options.getBoolean('bidirectional') || reaches(c, source, thread);
+  if (!reaches(c, source, thread)) {
     remote.push({ fromAgentId: fromId, agentId: target.agent, guildId: thread.record.guild, addedAt });
   }
-  if (!i.options.getBoolean('bidirectional')) {
-    return `**${source.agent.record.name}** may now message **${remoteName(c, thread)}** (one way).`;
-  }
-  const theirs = lists(c, thread.record.guild).remote;
-  if (!allows(theirs, target.agent, fromId, true)) {
+  const [mine, other] = [source.agent.record.name, nameIn(c, guild, thread)];
+  if (reverse && !reaches(c, thread, source)) {
+    const theirs = lists(c, thread.record.guild).remote;
     theirs.push({ fromAgentId: target.agent, agentId: fromId, guildId: guild, addedAt });
   }
-  return `**${source.agent.record.name}** ↔ **${remoteName(c, thread)}** may now message each other.`;
+  return reaches(c, thread, source)
+    ? `**${mine}** ↔ **${other}** may now message each other.`
+    : `**${mine}** may now message **${other}**, which cannot answer. Add \`bidirectional:True\` if it should.`;
 }
 
 function revoke(c: Context, i: ChatInputCommandInteraction, guild: string): string {
@@ -189,19 +206,24 @@ function revoke(c: Context, i: ChatInputCommandInteraction, guild: string): stri
   const bidirectional = !!i.options.getBoolean('bidirectional');
 
   if (fromId) {
-    const exact = remote.find((p) => p.fromAgentId === fromId && p.agentId === target.agent);
-    const legacy = !exact ? remote.find((p) => !p.fromAgentId && p.agentId === target.agent) : undefined;
-    const matched = exact ?? legacy;
-    if (exact) {
-      data.serverPeers[guild] = remote.filter((p) => !(p.fromAgentId === fromId && p.agentId === target.agent));
-    } else if (legacy) {
-      data.serverPeers[guild] = remote.filter((p) => !(!p.fromAgentId && p.agentId === target.agent));
-    }
-    const otherGuild = matched?.guildId ?? c.threads.of(target.agent)?.record.guild;
-    if (!otherGuild || !bidirectional) return 'Revoked.';
-    const theirs = lists(c, otherGuild).remote;
-    data.serverPeers[otherGuild] = theirs.filter((p) => !((p.fromAgentId === target.agent || !p.fromAgentId) && p.agentId === fromId));
-    return 'Revoked in both directions.';
+    const cut = (from: string, to: string, legacy: boolean): boolean => {
+      let found = false;
+      for (const [g, list] of Object.entries(data.serverPeers)) {
+        const kept = list.filter((p) => !(p.agentId === to && (p.fromAgentId === from || (legacy && !p.fromAgentId && c.threads.of(from)?.record.guild === g))));
+        found ||= kept.length < list.length;
+        data.serverPeers[g] = kept;
+      }
+      return found;
+    };
+    // An entry for the whole server goes only if there is none for this agent alone.
+    const found = cut(fromId, target.agent, false) || cut(fromId, target.agent, true);
+    const back = bidirectional && (cut(target.agent, fromId, false) || cut(target.agent, fromId, true));
+    if (!found && !back) throw new UserError('There is no such link.');
+    if (back) return 'Revoked in both directions.';
+    const [from, to] = [c.threads.of(fromId), c.threads.of(target.agent)];
+    if (!from || !to || !reaches(c, to, from)) return 'Revoked.';
+    const [a, b] = [nameIn(c, guild, from), nameIn(c, guild, to)];
+    return `Revoked: **${a}** can no longer message **${b}**. **${b}** can still message **${a}**.`;
   }
 
   // Plain channel revoking a legacy server-wide entry (`agent:<id>`).

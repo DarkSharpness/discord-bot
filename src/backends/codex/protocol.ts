@@ -5,14 +5,14 @@ import type { Json } from '../journal-session.ts';
 import { stepOf } from '../steps.ts';
 
 /** The tool call an item stands for, if it is one. */
-export function stepFrom(item: Json, cwd: string): Step | undefined {
+export function stepFrom(item: Json, cwd: string, max?: number): Step | undefined {
   switch (item.type) {
-    case 'commandExecution': return stepOf('Shell', { command: commandLine(item) }, cwd);
-    case 'fileChange': return stepOf('Edit', (item.changes as Json[]).map(({ path }) => stepOf('', { path }, cwd).detail).join(', '), cwd);
-    case 'mcpToolCall': return stepOf(`${item.server}.${item.tool}`, item.arguments, cwd);
-    case 'dynamicToolCall': return stepOf(item.tool, item.arguments, cwd);
-    case 'webSearch': return stepOf('WebSearch', { query: item.query }, cwd);
-    case 'imageView': return stepOf('ViewImage', { path: item.path }, cwd);
+    case 'commandExecution': return stepOf('Shell', { command: commandLine(item) }, cwd, max);
+    case 'fileChange': return stepOf('Edit', (item.changes as Json[]).map(({ path }) => stepOf('', { path }, cwd).detail).join(', '), cwd, max);
+    case 'mcpToolCall': return stepOf(`${item.server}.${item.tool}`, item.arguments, cwd, max);
+    case 'dynamicToolCall': return stepOf(item.tool, item.arguments, cwd, max);
+    case 'webSearch': return stepOf('WebSearch', { query: item.query }, cwd, max);
+    case 'imageView': return stepOf('ViewImage', { path: item.path }, cwd, max);
     default: return undefined;
   }
 }
@@ -39,8 +39,8 @@ export function requestFrom(id: string, method: string, params: Json, item: Json
     return { id, type: 'approval', title: step.summary, ...(detail && { detail }), choices: APPROVE };
   };
   switch (method) {
-    case 'item/commandExecution/requestApproval': return approval(stepOf('Shell', { command: commandLine(params) }, cwd));
-    case 'item/fileChange/requestApproval': return approval((item && stepFrom(item, cwd)) ?? { summary: 'Edit' });
+    case 'item/commandExecution/requestApproval': return approval(stepOf('Shell', { command: commandLine(params) }, cwd, Infinity));
+    case 'item/fileChange/requestApproval': return approval((item && stepFrom(item, cwd, Infinity)) ?? { summary: 'Edit' });
     case 'item/permissions/requestApproval': return approval({ summary: 'More permissions', detail: JSON.stringify(params.permissions) });
     case 'item/tool/requestUserInput':
       return { id, type: 'question', questions: (params.questions as Json[]).map((q) => ({

@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { findModel, type Answer, type Backend, type ContextReport, type Event, type LaunchSpec, type Outcome, type RunRef, type Session, type TurnId } from './backend.ts';
+import { checkEffort, type Answer, type Backend, type ContextReport, type Event, type LaunchSpec, type Outcome, type RunRef, type Session, type TurnId } from './backend.ts';
 import { LaunchUncertain, UserError } from './errors.ts';
 import { isWaiting, nextInput, prune, stateAfterTurn, stateAfterVerdict, type Input, type InputId, type InputState, type Verdict } from './input.ts';
 import { queuedInputs, statusOf, type AgentRecord, type Display, type Run, type Status } from './record.ts';
@@ -44,6 +44,8 @@ export class Agent {
   private launching: Promise<void> | undefined;
   private stopping: Promise<void> | undefined;
   private restarting = false;
+  /** It ends, and what waits for it goes with it. */
+  private halting = false;
   /** This relay process cannot follow the current run. The run itself may be fine. */
   private lost = false;
   private readonly closed = new AbortController();
@@ -53,6 +55,7 @@ export class Agent {
   /** Resolves when the input that is being sent was submitted. */
   private sending: Promise<void> = Promise.resolve();
   private showing = false;
+  private drained: Promise<void> = Promise.resolve();
   private stall: { target: StallTarget; timer: NodeJS.Timeout } | undefined;
 
   constructor(options: AgentOptions) {
@@ -68,7 +71,7 @@ export class Agent {
   /** Pick up where an earlier relay process stopped. */
   async restore(): Promise<void> {
     const { run } = this.record;
-    void this.drainOutbox();
+    this.showAll();
     if (!run) return;
     let session: Session;
     try {
@@ -156,6 +159,27 @@ export class Agent {
     if (this.record.run === run) await this.ended(session, { type: 'exited', code: null });
   }
 
+  /**
+   * Stop a subagent for good: without this, the next message in its queue would start it again.
+   * Returns how many messages it had not read.
+   */
+  async halt(): Promise<number> {
+    this.halting = true;
+    try {
+      const before = this.record.inputs.filter((i) => i.state.type === 'recalled').length;
+      await this.stop();
+      this.dropQueue();
+      return this.record.inputs.filter((i) => i.state.type === 'recalled').length - before;
+    } finally {
+      this.halting = false;
+      await this.changed();
+    }
+  }
+
+  private dropQueue(): void {
+    for (const input of queuedInputs(this.record)) this.setState(input, { type: 'recalled' });
+  }
+
   /** The session of a run that was lost; undefined if it cannot be opened, but its process is gone. */
   private async reopen(run: Run): Promise<Session | undefined> {
     const ref = this.runRef(run);
@@ -226,7 +250,7 @@ export class Agent {
     if (!clean) throw new UserError('Reasoning effort cannot be empty.');
     const { run, requests } = this.record;
     if (!run) {
-      await this.checkEffort(clean);
+      await checkEffort(this.backend, this.record.model, clean);
       this.record.effort = clean;
       await this.changed();
       return 'saved';
@@ -239,21 +263,12 @@ export class Agent {
       return 'live';
     }
     if (run.turn || requests.length) throw new UserError(`${this.record.name} is working right now. Wait for the turn to finish, or use /restart effort:${clean}.`);
-    await this.checkEffort(clean);
+    await checkEffort(this.backend, this.record.model, clean);
     if (restart) await restart(clean);
     else await this.restart({ effort: clean });
     return 'restarted';
   }
 
-  /** Validate against the backend's known efforts for this model when no live setter validates it. */
-  private async checkEffort(effort: string): Promise<void> {
-    const models = await this.backend.models().catch(() => []);
-    const match = findModel(models, this.record.model);
-    const supported = match?.efforts?.length ? match.efforts : [...new Set(models.flatMap((m) => m.efforts ?? []))];
-    if (supported.length && !supported.includes(effort)) {
-      throw new UserError(`Reasoning effort "${effort}" is not supported${match ? ` by ${match.value}` : ''}. Supported: ${supported.join(', ')}.`);
-    }
-  }
 
   async stopAt(when: 'turn-end' | 'idle'): Promise<void> {
     this.record.stopAt = when;
@@ -329,7 +344,7 @@ export class Agent {
   /** A subagent has no process while it has nothing to do. */
   private wake(): void {
     const { record } = this;
-    if (!record.owner || record.run || this.launching || !queuedInputs(record).length) return;
+    if (!record.owner || record.run || this.launching || this.halting || !queuedInputs(record).length) return;
     this.start().catch((error: Error) => {
       for (const input of queuedInputs(record)) this.setState(input, { type: 'failed', reason: error.message });
       return this.changed();
@@ -544,6 +559,7 @@ export class Agent {
     this.lost = false;
     // Before anything is stored: after a crash here the whole step is repeated.
     await this.lookUpAll(session);
+    if (this.halting) this.dropQueue();
     this.settleRead({ type: 'interrupted' });
     this.answerOwner('interrupted');
     for (const { id } of record.requests) this.display({ type: 'request-closed', id, by: 'gone' });
@@ -559,11 +575,19 @@ export class Agent {
 
   private display(item: Display): void {
     this.record.outbox.push(item);
-    void this.drainOutbox();
+    this.showAll();
+  }
+
+  private showAll(): void {
+    if (!this.showing) this.drained = this.drainOutbox();
+  }
+
+  /** Resolves once everything so far was shown. While Discord cannot be reached, that takes as long as it lasts. */
+  shown(): Promise<void> {
+    return this.drained;
   }
 
   private async drainOutbox(): Promise<void> {
-    if (this.showing) return;
     this.showing = true;
     const { outbox } = this.record;
     let failed: Display | undefined;

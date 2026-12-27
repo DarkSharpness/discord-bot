@@ -422,7 +422,7 @@ describe('managing agents', { concurrency: 4 }, () => {
     await until(() => d.service.threads.all[0]!.record.points.length, 'the end of the turn');
     assert.match((await d.use(room, 'bob', 'fork', { prompt: 'reply FORKED' })).replies.at(-1)!, /Forked/);
     const fork = d.service.threads.all[1]!;
-    assert.deepEqual([fork.agent.record.name, fork.record.manager, fork.agent.record.start], ['one-fork', 'ann', { type: 'fork', session: agent.record.session }]);
+    assert.deepEqual([fork.agent.record.name, fork.record.manager, fork.agent.record.start], ['one-fork', 'bob', { type: 'fork', session: agent.record.session }]);
     await shows(d.client.channels.cache.get(fork.id) as FakeThread, /FORKED$/);
 
     const { interaction } = await import('../support/discord.ts');
@@ -832,9 +832,203 @@ describe('a person who is needed', { concurrency: 4 }, () => {
     const question = await shows(two.room, /Which color/);
     const lines = (await d.use(d.general, 'bob', 'status')).replies[0]!.split('\n');
     assert.deepEqual(lines, [
+      '**2 agents** · 1 need a person',
       `<#${two.room.id}> **two** · fake · ✋ waiting for an answer to [a question](${question.url})`,
       `<#${one.room.id}> **one** · fake · 💤 idle`,
     ]);
+  });
+});
+
+describe('found by using it', { concurrency: 4 }, () => {
+  const questions = { id: 'r1', type: 'question' as const, questions: ['One?', 'Two?'].map((text, n) => ({
+    id: `q${n}`, text, options: ['x', 'y'].map((id) => ({ id, label: id.toUpperCase() })), multiple: false, freeText: true })) };
+
+  const subagents = (d: Desk, { record }: Agent) => (d.service as unknown as { c: { fleet: { subagentsOf(id: string): Agent[] } } }).c.fleet.subagentsOf(record.id);
+
+  test('several questions go on after a relay restart', async (d, dir) => {
+    const { room, agent } = await d.agent('one');
+    const process = d.processOf(agent);
+    const answers: unknown[] = [];
+    process.answer = (id, answer, by) => { answers.push(answer); process.emit({ type: 'request-closed', id, by }); return true; };
+    process.emit({ type: 'request', request: questions });
+    const card = await shows(room, /One\?\*\* \(1\/2\)/);
+    await d.press(card, 'ann', 'X');
+    const again = await d.restarted(dir);
+    await again.press(card, 'ann', 'Y');
+    await until(() => /✅ X · Y/.test(card.content), 'the note');
+    assert.deepEqual(answers, [{ type: 'answers', answers: { q0: { options: ['x'] }, q1: { options: ['y'] } } }]);
+  });
+
+  test('a reply to a question answers it; one to a permission prompt says how', async (d) => {
+    const { room, agent } = await d.agent('one');
+    const process = d.processOf(agent);
+    const answers: unknown[] = [];
+    process.answer = (id, answer, by) => { answers.push(answer); process.emit({ type: 'request-closed', id, by }); return true; };
+    process.emit({ type: 'request', request: questions });
+    const card = await shows(room, /One\?/);
+    d.say(room, 'ann', 'neither', card);
+    await until(() => /Two\?/.test(card.content), 'the second question');
+    d.say(room, 'ann', 'both', card);
+    await until(() => /✅ neither · both \(<@ann>\)/.test(card.content), 'the note');
+    assert.deepEqual(answers, [{ type: 'answers', answers: { q0: { options: [], text: 'neither' }, q1: { options: [], text: 'both' } } }]);
+    process.emit({ type: 'request', request: { id: 'r2', type: 'approval', title: 'Bash', detail: 'rm x', choices: [{ id: 'ok', label: 'Allow' }] } });
+    d.say(room, 'ann', 'yes', await shows(room, /rm x/));
+    await shows(room, /answered with its buttons/);
+    assert.deepEqual(agent.record.inputs, []);
+  });
+
+  test('the first answer counts, and a long command can be read in full', async (d) => {
+    const { room, agent } = await d.agent('one');
+    const process = d.processOf(agent);
+    const answers: unknown[] = [];
+    process.answer = (_, answer) => { answers.push(answer); return true; };
+    const detail = `${'echo step; '.repeat(200)}rm -rf /srv/data`;
+    process.emit({ type: 'request', request: { id: 'r', type: 'approval', title: 'Bash', detail, choices: [{ id: 'allow', label: 'Allow' }, { id: 'deny', label: 'Deny' }] } });
+    const card = await shows(room, /🔐/);
+    assert.match(card.content, /characters not shown …\][^]*rm -rf \/srv\/data\n```$/);
+    assert.ok(card.content.length <= 2000);
+    const pages = (await d.press(card, 'bob', 'Show all of it')).payloads[0];
+    assert.equal(pages.flags, PRIVATE.flags);
+    await d.press(card, 'ann', 'Allow');
+    assert.match((await d.press(card, 'bob', 'Deny')).replies[0]!, /Already answered: Allow \(<@ann>\)/);
+    process.emit({ type: 'request-closed', id: 'r', by: 'relay' });
+    await until(() => /✅ Allow \(<@ann>\)/.test(card.content), 'the note');
+    assert.deepEqual([answers, Object.keys(card.controls)], [[{ type: 'choice', choice: 'allow' }], ['Show all of it']]);
+  });
+
+  test('/close leaves no button to resume, and ends a subagent whatever waits for it', async (d) => {
+    const { room, agent } = await d.agent('one');
+    await tool(d, agent, 'spawn_subagent', { agent: 'fake', task: 'sleep 60000' });
+    const [sub] = subagents(d, agent);
+    await until(() => sub!.status === 'working', 'the subagent');
+    await tool(d, agent, 'send_message', { to: sub!.record.name, message: 'sleep 60000' });
+    await d.use(room, 'ann', 'close');
+    await until(() => room.archived, 'the archiving');
+    assert.equal(d.service.threads.of(agent.record.id), undefined);
+    assert.deepEqual([sub!.status, sub!.record.inputs.at(-1)!.state.type], ['stopped', 'recalled']);
+    assert.ok(!room.find(/\*\*one\*\* stopped/));
+  });
+
+  test('a stopped subagent does not go on with the next message', async (d) => {
+    const { room, agent } = await d.agent('one');
+    await tool(d, agent, 'spawn_subagent', { agent: 'fake', task: 'sleep 60000' });
+    const [sub] = subagents(d, agent);
+    await until(() => sub!.status === 'working', 'the subagent');
+    await tool(d, agent, 'send_message', { to: sub!.record.name, message: 'sleep 60000' });
+    const card = new FakeMessage(room, 'bot', (await d.use(room, 'bob', 'subagents')).payloads[0]);
+    await d.press(card, 'bob', `Stop ${sub!.record.name}`);
+    assert.equal(sub!.status, 'stopped');
+    assert.deepEqual(sub!.record.inputs.map((i) => i.state.type), ['interrupted', 'recalled']);
+    // It can be used again, and the tool says what was not read.
+    await tool(d, agent, 'send_message', { to: sub!.record.name, message: 'sleep 60000' }, 'm2');
+    await until(() => sub!.status === 'working', 'the subagent again');
+    await tool(d, agent, 'send_message', { to: sub!.record.name, message: 'reply X' }, 'm3');
+    assert.match(await tool(d, agent, 'stop_agent', { name: sub!.record.name }), /had not read your last message/);
+  });
+
+  test('whoever watches an agent hears of its end, although its thread closes by itself', async (d) => {
+    const { agent } = await d.agent('lead', { user: 'owner' });
+    for (const name of ['w1', 'w2']) {
+      await tool(d, agent, 'spawn_agent', { name, dir: d.work, task: `reply DONE-${name}` }, name);
+      await until(() => d.service.threads.of(name)?.agent.record.said === `DONE-${name}`, 'its answer');
+      await tool(d, agent, 'watch_agent', { name }, `watch-${name}`);
+    }
+    await tool(d, d.service.threads.of('w1')!.agent, 'stop_agent');
+    await until(() => agent.record.inputs.some((i) => /w1 has stopped and its thread was archived[^]*DONE-w1/.test(i.text)), 'the notice');
+    // It stopped this one itself.
+    await tool(d, agent, 'stop_agent', { name: 'w2' });
+    await until(() => !d.service.threads.of('w2'), 'the closing');
+    assert.ok(!agent.record.inputs.some((i) => /w2 has stopped/.test(i.text)));
+    assert.deepEqual(agent.record.watches, []);
+  });
+
+  test('an agent in a private thread reaches those it starts, and the owner can link it to others', async (d) => {
+    const { agent, thread, room } = await d.agent('boss', { user: 'owner' });
+    Object.assign(room, { type: 12 }); // a private thread
+    await tool(d, agent, 'spawn_agent', { name: 'kid', dir: d.work, task: 'reply HELLO' }, 'kid');
+    const kid = d.service.threads.of('kid')!;
+    await until(() => kid.agent.record.said === 'HELLO', 'its answer');
+    await tool(d, kid.agent, 'send_message', { to: 'boss', message: 'reply OK' });
+
+    const out = await d.agent('out', { user: 'owner' });
+    await assert.rejects(tool(d, out.agent, 'send_message', { to: 'boss', message: 'x' }, 'm1'), /no agent/);
+    const choice = `agent:${agent.record.id}`;
+    assert.deepEqual(await d.complete(out.room, 'owner', 'peers', 'session', {}, 'allow'), [choice, `agent:${kid.agent.record.id}`]);
+    assert.match((await d.use(out.room, 'owner', 'peers', { session: choice }, 'allow')).replies[0]!, /\*\*out\*\* ↔ \*\*boss\*\*/); // the way out is open anyway
+    await tool(d, out.agent, 'send_message', { to: 'boss', message: 'reply IN' }, 'm2');
+    assert.match((await d.use(out.room, 'owner', 'peers', {}, 'list')).replies[0]!, /\*\*out\*\* → \*\*boss\*\*|\*\*out\*\* ↔ \*\*boss\*\*/);
+    await d.use(out.room, 'owner', 'peers', { session: `p2p:${out.agent.record.id}:${agent.record.id}` }, 'revoke');
+    await assert.rejects(tool(d, out.agent, 'send_message', { to: 'boss', message: 'x' }, 'm3'), /no agent/);
+    assert.ok(thread);
+  });
+
+  test('a one-way message says so, names its sender in full, and can be cut from both ends', async (d) => {
+    const other = new FakeChannel(new FakeGuild(d.client, 'Away'), 'general');
+    const [a, b] = [await d.agent('builder'), await d.agent('reviewer', { channel: other })];
+    await d.use(a.room, 'owner', 'peers', { session: `agent:${b.agent.record.id}` }, 'allow');
+    assert.match(await tool(d, a.agent, 'send_message', { to: 'Away/reviewer', message: 'look' }), /cannot write back/);
+    const input = b.agent.record.inputs.at(-1)!;
+    assert.match(promptText(input), /from="Home\/builder"[^]*You cannot reply/);
+    assert.doesNotMatch(promptText(input), /To reply/);
+    // "(add reverse)" adds the reverse, whatever the option says.
+    assert.match((await d.use(a.room, 'owner', 'peers', { session: `agent:${b.agent.record.id}` }, 'allow')).replies[0]!, /↔/);
+    const [link] = (await d.complete(a.room, 'owner', 'peers', 'session', {}, 'revoke')).filter((v) => v.startsWith(`p2p:${b.agent.record.id}`));
+    assert.match((await d.use(a.room, 'owner', 'peers', { session: link! }, 'revoke')).replies[0]!, /\*\*builder\*\* can still message \*\*Away\/reviewer\*\*/);
+    assert.match((await d.use(a.room, 'owner', 'peers', { session: link! }, 'revoke')).replies[0]!, /no such link/);
+  });
+
+  test('/status has pages, and an undecided message counts as one that needs a person', async (d) => {
+    const agents = [];
+    for (let n = 0; n < 40; n++) agents.push(await d.agent(`worker-with-a-long-name-${n}`));
+    const { agent } = agents.at(-1)!;
+    await agent.update((record) => { record.inputs.push({ id: 'x', origin: { type: 'person', user: 'ann' }, text: 'x', files: [], at: 0, state: { type: 'unknown' } }); });
+    const asked = await d.use(d.general, 'ann', 'status');
+    const [head, first] = asked.replies[0]!.split('\n');
+    assert.match(head!, /^\*\*40 agents\*\* · 1 need a person · page 1 of \d$/);
+    assert.match(first!, /worker-with-a-long-name-39.*❓/);
+    const card = new FakeMessage(d.general as unknown as FakeThread, 'bot', asked.payloads[0]);
+    const seen = new Set<string>();
+    for (;;) {
+      assert.ok(card.content.length <= 2000);
+      for (const [, name] of card.content.matchAll(/\*\*(worker[\w-]+)\*\*/g)) seen.add(name!);
+      if (card.components[0].components[1].disabled) break;
+      await d.press(card, 'ann', '▶');
+    }
+    assert.equal(seen.size, 40);
+  });
+
+  test('/restart refuses an unknown effort before it stops anything, and takes "default"', async (d) => {
+    const { room, agent } = await d.agent('one', { options: { effort: 'high' } });
+    const run = agent.record.run!.id;
+    assert.match((await d.use(room, 'ann', 'restart', { effort: 'hihg' })).replies[0]!, /not supported/);
+    assert.deepEqual([agent.record.run!.id, agent.record.effort], [run, 'high']);
+    await d.use(room, 'ann', 'restart', { effort: 'default', model: 'default' });
+    assert.deepEqual([agent.record.effort, agent.record.model], [undefined, undefined]);
+    assert.match((await d.use(d.general, 'ann', 'new', { dir: d.work, name: 'two', effort: 'hihg' })).replies[0]!, /not supported/);
+    assert.equal(d.service.threads.all.length, 1);
+  });
+
+  test('/usage answers at once, also while it reads the records', async (d) => {
+    const release: (() => void)[] = [];
+    d.readUsage = async ({ since, today, days, timezone, now }) => {
+      await new Promise<void>((resolve) => release.push(resolve));
+      return { ok: true, data: { today, since, days, timezone, fetchedAt: now!, daily: [], sessions: [], unpricedModels: [] } };
+    };
+    const command = d.use(d.general, 'owner', 'usage');
+    await until(() => release.length === 1, 'the reading');
+    release.shift()!();
+    const asked = await command;
+    assert.match(asked.replies[0]!, /⏳ Reading/);
+    const card = new FakeMessage(d.general as unknown as FakeThread, 'bot', asked.payloads.at(-1));
+    const refresh = d.press(card, 'owner', '🔄 Refresh');
+    await until(() => release.length === 1, 'the reading');
+    assert.ok(card.controls['⏳ Refreshing…']);
+    await d.press(card, 'owner', '📅 Daily');
+    assert.match(card.content, /Daily breakdown[^]*⏳ Reading/);
+    release.shift()!();
+    await refresh;
+    assert.match(card.content, /Daily breakdown/);
+    assert.doesNotMatch(card.content, /⏳/);
   });
 });
 

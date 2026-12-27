@@ -11,15 +11,16 @@ export const stopAgent: Tool = {
     const name = plainName(optional(args, 'name') ?? '');
     if (!name || name === by.record.name || name === by.record.id) {
       await by.stopAt('turn-end');
-      return 'You will be stopped when this turn ends. Your thread and conversation stay.';
+      return 'You will be stopped when this turn ends. A thread in which no person took part may be archived then.';
     }
     const own = subagent(call, name);
     if (own) {
-      for (const input of own.record.inputs) await own.recall(input.id);
-      await own.stop();
-      return `${own.record.name} has stopped. send_message continues it.`;
+      const unread = await own.halt();
+      return `${own.record.name} has stopped.${unread ? ` It had not read ${unread === 1 ? 'your last message' : `${unread} of your messages`}, which ${unread === 1 ? 'was' : 'were'} taken back.` : ''} send_message continues it.`;
     }
     const { agent } = await child(call, name);
+    // Whoever stops it need not be told.
+    await by.update((record) => { record.watches = record.watches.filter((w) => w.agent !== agent.record.id); });
     await host.fleet.stop(agent);
     return `${agent.record.name} has stopped. Its waiting messages (${agent.waiting}) stay in its queue.`;
   },

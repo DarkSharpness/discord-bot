@@ -24,7 +24,7 @@ function titleOf(text: string): string {
 }
 
 /** Keep a text in `dir` for the button that opens it. Returns its id. */
-async function keep(dir: string, text: string): Promise<string> {
+export async function keep(dir: string, text: string): Promise<string> {
   // Named by its content: posting it again after a failure makes no second file.
   const id = createHash('sha256').update(text).digest('hex').slice(0, 16);
   await mkdir(dir, { recursive: true, mode: 0o700 });

@@ -28,12 +28,12 @@ export function mcpToolOf(name: string | undefined, args: Json | undefined, serv
   return undefined;
 }
 
-export function stepFrom({ name, args = {} }: Json, cwd: string, servers: readonly string[] = []): Step {
+export function stepFrom({ name, args = {} }: Json, cwd: string, servers: readonly string[] = [], max?: number): Step {
   const mcp = mcpToolOf(name, args, servers);
-  if (mcp) return stepOf(`${mcp.server}.${mcp.tool}`, mcp.args, cwd);
+  if (mcp) return stepOf(`${mcp.server}.${mcp.tool}`, mcp.args, cwd, max);
   const known: Json = { ...args };
   for (const [theirs, ours] of ARGUMENTS) if (typeof args[theirs] === 'string') known[ours] ??= args[theirs];
-  return stepOf(name, { ...known, description: args.toolSummary }, cwd);
+  return stepOf(name, { ...known, description: args.toolSummary }, cwd, max);
 }
 
 /** A plan or another document that the agent wrote for the user to read. */
@@ -46,7 +46,7 @@ const OTHER = '_other';
 /** A request the relay can show and answer. */
 export function requestFrom(id: string, method: string, params: Json, cwd: string, servers: readonly string[] = []): Request | undefined {
   if (method === 'session/request_permission') {
-    const { summary, detail } = stepFrom(params.toolCall, cwd, servers);
+    const { summary, detail } = stepFrom(params.toolCall, cwd, servers, Infinity);
     return { id, type: 'approval', title: summary, ...(detail && { detail }), choices: (params.options as Json[]).map((o) => ({ id: o.optionId, label: o.name })) };
   }
   if (method !== 'elicitation/create' || params.mode !== 'form') return undefined;

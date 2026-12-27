@@ -33,6 +33,8 @@ export interface ToolHost {
   limits(): Limits;
   /** Agents that `from` may see and write to, with the names it knows them by. */
   reachable(from: Agent): Promise<{ agent: Agent; name: string }[]>;
+  /** What another agent calls `agent`, also if it cannot write to it. */
+  nameFor(agent: Agent, reader: Agent): string;
   /** Create a peer with a thread of its own, on behalf of the person `by` works for. It is not started. */
   createPeer(by: Agent, request: NewAgent): Promise<Agent>;
   /** Public agent sessions (active, and optionally closed/archived) in `by`'s server. */
