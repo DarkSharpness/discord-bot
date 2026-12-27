@@ -95,16 +95,16 @@ export function commandDefinitions(kinds: string[]) {
       .addSubcommand((s) =>
         s
           .setName('allow')
-          .setDescription('Allow this server to message a cross-server relay agent (MCP) or local session (native)')
+          .setDescription("Link this thread's agent to a cross-server agent (P2P), or allow a local session")
           .addStringOption((o) => o.setName('session').setDescription('Cross-server agent or local session id').setRequired(true).setAutocomplete(true))
-          .addBooleanOption((o) => o.setName('bidirectional').setDescription('For cross-server relay agents: also allow the other server to reply back')),
+          .addBooleanOption((o) => o.setName('bidirectional').setDescription('For cross-server agents: allow both agents to message each other')),
       )
       .addSubcommand((s) =>
         s
           .setName('revoke')
-          .setDescription('Revoke access to a cross-server relay agent or local session')
+          .setDescription('Revoke a cross-server agent link or local session access')
           .addStringOption((o) => o.setName('session').setDescription('Cross-server agent or local session id').setRequired(true).setAutocomplete(true))
-          .addBooleanOption((o) => o.setName('bidirectional').setDescription('For cross-server relay agents: also revoke the reverse direction')),
+          .addBooleanOption((o) => o.setName('bidirectional').setDescription('For cross-server agents: also revoke the reverse direction')),
       ),
     new SlashCommandBuilder()
       .setName('file')

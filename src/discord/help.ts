@@ -64,11 +64,11 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
   owner: () => `**owner 设置**（只有 owner 能用）
 agent 默认只能联系自己的 subagent 和同服的 agent。Claude 和 agy 自带的发消息工具也有护栏，其他目标会被拦下。
 • \`/usage [days] [timezone] [private]\`：查看实时账号配额和近期各 CLI 的 token / 估算费用（概览、逐日、按模型、Top 会话）。
-• \`/peers list\`：本服已放行的跨服 agent 和本机会话。
+• \`/peers list\`：查看当前子区或本服已放行的跨服 agent 点对点连接和本机会话。
 • \`/peers allow session [bidirectional]\`：
-  - 选 \`[server]\`：让本服 agent 用 relay 的工具联系其他服务器的 agent（名字是 \`服务器名/agent名\`）。默认单向，\`bidirectional:true\` 为双向。
+  - 选 \`[server]\`（在 agent 子区里执行）：让**当前子区的 agent** 与另一个服务器的某个 agent 点对点互通（名字是 \`服务器名/agent名\`，按不可变 ID 跟踪）。默认单向，\`bidirectional:true\` 为双向。
   - 选 \`[local …]\`：让本服 agent 用自带的工具给本机某个 relay 之外的会话发消息，单向。
-• \`/peers revoke session [bidirectional]\`：撤销放行。
+• \`/peers revoke session [bidirectional]\`：撤销放行（点对点只拆对应连线，不影响同服其他 agent）。
 • \`/fork channel:...\` 可选其他服务器的频道，\`/new\` 可用任意目录，\`/keys\` 可往终端按键。`,
 };
 

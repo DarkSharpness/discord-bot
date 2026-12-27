@@ -52,7 +52,11 @@ export class DiscordToolHost implements ToolHost {
     const { threads, access, settings } = this.o;
     const mine = this.threadOf(from);
     if (!access.scope(mine.id).parentId) return [];
-    const elsewhere = new Set((settings.data.serverPeers[mine.record.guild] ?? []).map((p) => p.agentId));
+    const elsewhere = new Set(
+      (settings.data.serverPeers[mine.record.guild] ?? [])
+        .filter((p) => !p.fromAgentId || p.fromAgentId === from.record.id)
+        .map((p) => p.agentId),
+    );
     return threads.all.filter((t) => t !== mine).flatMap((t) => {
       const { agent, record: { guild } } = t;
       if (access.sees(mine, t)) return [{ agent, name: agent.record.name }];

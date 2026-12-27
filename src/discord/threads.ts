@@ -54,6 +54,7 @@ export class Threads {
   private readonly archive: Archive;
   private readonly folders: Folders;
   private readonly onAutoClose: ((thread: AgentThread) => void) | undefined;
+  private readonly onClosed: ((id: AgentId) => Promise<void>) | undefined;
   private readonly log: (message: string) => void;
   private readonly poster: Poster;
   private readonly links = new Links();
@@ -63,7 +64,7 @@ export class Threads {
   private readonly opening = new Set<string>();
   private readonly closing = new Set<AgentId>();
 
-  constructor(o: { client: Client; config: Config; fleet: Fleet; access: Access; archive: Archive; folders: Folders; onAutoClose?(thread: AgentThread): void; log(message: string): void }) {
+  constructor(o: { client: Client; config: Config; fleet: Fleet; access: Access; archive: Archive; folders: Folders; onAutoClose?(thread: AgentThread): void; onClosed?(id: AgentId): Promise<void>; log(message: string): void }) {
     this.client = o.client;
     this.config = o.config;
     this.fleet = o.fleet;
@@ -71,6 +72,7 @@ export class Threads {
     this.archive = o.archive;
     this.folders = o.folders;
     this.onAutoClose = o.onAutoClose;
+    this.onClosed = o.onClosed;
     this.log = o.log;
     this.poster = new Poster(o.client, o.config.agentIdentities);
   }
@@ -261,6 +263,7 @@ export class Threads {
       await thread.close();
       await this.fleet.remove(id);
       this.byAgent.delete(id);
+      await this.onClosed?.(id).catch((error: Error) => this.log(`${record.name}: could not clean up peer links: ${error.message}`));
       const channel = await this.client.channels.fetch(thread.id).catch(() => null);
       if (channel?.isThread()) await channel.setArchived(true).catch(() => {});
     } finally {

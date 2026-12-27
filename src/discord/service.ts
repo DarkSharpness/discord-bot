@@ -25,6 +25,7 @@ import { autocomplete } from './commands/autocomplete.ts';
 import type { Context } from './commands/context.ts';
 import { forkHere } from './commands/create.ts';
 import { COMMANDS, component } from './commands/index.ts';
+import { pruneAgentPeers } from './commands/peers.ts';
 import { Folders } from './folders.ts';
 import { forAgent, stripBotMention } from './routing.ts';
 import type { ServerSettings } from './settings.ts';
@@ -80,7 +81,8 @@ export class Service {
     const folders = new Folders(config, (user) => access.isOwner(user));
     const onAutoClose = (thread: AgentThread) => setImmediate(() =>
       void thread.agent.saved().then(() => this.closeStopped(Date.now())).catch((error: Error) => log(`${thread.agent.record.name}: auto-close failed: ${error.message}`)));
-    const threads = new Threads({ client, config, fleet, access, archive, folders, onAutoClose, log });
+    const onClosed = (id: string) => pruneAgentPeers(settings, id);
+    const threads = new Threads({ client, config, fleet, access, archive, folders, onAutoClose, onClosed, log });
     this.archive = archive;
     this.c = { client, config, fleet, threads, archive, access, folders, settings, tmux, readUsage: options.readUsage ?? readUsage };
     this.host = new DiscordToolHost({ client, config, fleet, threads, access, archive, folders, settings });

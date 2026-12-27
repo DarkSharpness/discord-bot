@@ -67,7 +67,7 @@ const SOURCES: Record<string, (c: Context, i: AutocompleteInteraction, typed: st
 
   session: (c, i, typed) => {
     if (!c.access.isOwner(i.user.id)) return [];
-    return peerChoices(c, i.guildId!, i.options.getSubcommand()).filter((choice) => choice.name.toLowerCase().includes(typed.toLowerCase()));
+    return peerChoices(c, i.guildId!, i.options.getSubcommand(), i.channelId).filter((choice) => choice.name.toLowerCase().includes(typed.toLowerCase()));
   },
 
   channel: (c, i, typed) => {

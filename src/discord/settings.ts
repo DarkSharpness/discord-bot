@@ -11,8 +11,10 @@ export interface LocalPeer {
   addedAt: number;
 }
 
-/** An agent of another server that agents of one server may message with the relay's tools, one way. */
+/** An agent of another server that a local agent (or legacy: whole server) may message with the relay's tools, one way. */
 export interface RemotePeer {
+  /** Local agent id allowed to send (point-to-point). Omitted only in legacy server-wide records. */
+  fromAgentId?: string;
   agentId: string;
   guildId: string;
   addedAt: number;

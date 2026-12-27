@@ -657,18 +657,51 @@ describe('agents among each other', { concurrency: 4 }, () => {
     assert.equal(d.service.threads.of('w4'), undefined);
   });
 
-  test('/peers opens the way to another server', async (d) => {
+  test('/peers links cross-server agents point-to-point by id without leaking to siblings', async (d) => {
     const other = new FakeChannel(new FakeGuild(d.client, 'Away'), 'general');
-    const [a, b] = [await d.agent('a'), await d.agent('b', { channel: other })];
+    const [a, a2, b, b2] = [
+      await d.agent('a'),
+      await d.agent('a2'),
+      await d.agent('b', { channel: other }),
+      await d.agent('b2', { channel: other }),
+    ];
     assert.match((await d.use(d.general, 'ann', 'peers', {}, 'list')).replies[0]!, /limited to the relay owner/);
-    const [session] = await d.complete(a.room, 'owner', 'peers', 'session', {}, 'allow');
-    assert.equal(session, `agent:${b.agent.record.id}`);
-    await d.use(a.room, 'owner', 'peers', { session: session!, bidirectional: true }, 'allow');
-    assert.match((await d.use(a.room, 'owner', 'peers', {}, 'list')).replies[0]!, /↔ \*\*Away\/b\*\*/);
-    await tool(d, a.agent, 'send_message', { to: 'Away/b', message: 'hi' });
-    assert.equal(b.agent.record.inputs[0]!.origin.type === 'agent' && b.agent.record.inputs[0]!.origin.name, 'Home/a');
-    await d.use(a.room, 'owner', 'peers', { session: session!, bidirectional: true }, 'revoke');
-    await assert.rejects(tool(d, b.agent, 'send_message', { to: 'Home/a', message: 'hi' }, 'back'), /no agent/);
+    // Outside an agent thread, cross-server [server] targets are not offered and cannot be linked.
+    assert.deepEqual(await d.complete(d.general, 'owner', 'peers', 'session', {}, 'allow'), []);
+    assert.match((await d.use(d.general, 'owner', 'peers', { session: `agent:${b.agent.record.id}` }, 'allow')).replies[0]!, /inside an agent thread/);
+
+    // One-way a -> Away/b: a2 still cannot see Away/b, and Away/b remains in a's allow choices as "(add reverse)".
+    const aChoices = await d.complete(a.room, 'owner', 'peers', 'session', {}, 'allow');
+    assert.ok(aChoices.includes(`agent:${b.agent.record.id}`));
+    await d.use(a.room, 'owner', 'peers', { session: `agent:${b.agent.record.id}` }, 'allow');
+    await tool(d, a.agent, 'send_message', { to: 'Away/b', message: 'one-way' });
+    await assert.rejects(tool(d, a2.agent, 'send_message', { to: 'Away/b', message: 'nope' }, 'a2-try'), /no agent/);
+    await assert.rejects(tool(d, b.agent, 'send_message', { to: 'Home/a', message: 'nope' }, 'b-try'), /no agent/);
+    assert.ok((await d.complete(a.room, 'owner', 'peers', 'session', {}, 'allow')).includes(`agent:${b.agent.record.id}`));
+
+    // Upgrade a <-> Away/b to bidirectional; b2 in Away still cannot reach Home/a.
+    await d.use(a.room, 'owner', 'peers', { session: `agent:${b.agent.record.id}`, bidirectional: true }, 'allow');
+    assert.ok(!(await d.complete(a.room, 'owner', 'peers', 'session', {}, 'allow')).includes(`agent:${b.agent.record.id}`));
+    assert.match((await d.use(a.room, 'owner', 'peers', {}, 'list')).replies[0]!, /\*\*a\*\* ↔ \*\*Away\/b\*\*/);
+    await tool(d, b.agent, 'send_message', { to: 'Home/a', message: 'reply' }, 'b-back');
+    const lastOrigin = a.agent.record.inputs.at(-1)!.origin;
+    assert.equal(lastOrigin.type === 'agent' && lastOrigin.name, 'Away/b');
+    await assert.rejects(tool(d, b2.agent, 'send_message', { to: 'Home/a', message: 'nope' }, 'b2-try'), /no agent/);
+
+    // Independent sibling a2 can also link to Away/b; revoking a <-> Away/b leaves a2 <-> Away/b intact.
+    assert.ok((await d.complete(a2.room, 'owner', 'peers', 'session', {}, 'allow')).includes(`agent:${b.agent.record.id}`));
+    await d.use(a2.room, 'owner', 'peers', { session: `agent:${b.agent.record.id}`, bidirectional: true }, 'allow');
+    await d.use(a.room, 'owner', 'peers', { session: `agent:${b.agent.record.id}`, bidirectional: true }, 'revoke');
+    await assert.rejects(tool(d, a.agent, 'send_message', { to: 'Away/b', message: 'gone' }, 'a-after'), /no agent/);
+    await assert.rejects(tool(d, b.agent, 'send_message', { to: 'Home/a', message: 'gone' }, 'b-after'), /no agent/);
+    await tool(d, a2.agent, 'send_message', { to: 'Away/b', message: 'still works' }, 'a2-ok');
+    await tool(d, b.agent, 'send_message', { to: 'Home/a2', message: 'still works' }, 'b-to-a2');
+
+    // Closing a2 prunes its peer links, and a new agent with the same name "a2" does not inherit them.
+    await d.use(a2.room, 'owner', 'close');
+    const a2New = await d.agent('a2');
+    await assert.rejects(tool(d, a2New.agent, 'send_message', { to: 'Away/b', message: 'reborn' }, 'a2-new'), /no agent/);
+    await assert.rejects(tool(d, b.agent, 'send_message', { to: 'Home/a2', message: 'reborn' }, 'b-new'), /no agent/);
   });
 });
 
