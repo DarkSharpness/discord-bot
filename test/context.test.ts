@@ -33,8 +33,8 @@ test('falls back to total used when backend reports no category breakdown', () =
   const bar = text.split('\n')[1]!.split('  ')[0]!;
   assert.equal([...bar].length, 20);
   // 298_800 / 1_048_576 = 28.5% -> 6 filled cells, 14 free cells.
-  assert.equal(bar, '🟦'.repeat(6) + '⬜'.repeat(14));
-  assert.match(text, /🟦 used 298\.8k · ⬜ free 749\.8k/);
+  assert.equal(bar, '🟩'.repeat(6) + '⬜'.repeat(14));
+  assert.match(text, /🟩 used 298\.8k · ⬜ free 749\.8k/);
   assert.ok(!text.includes('```'));
 });
 

@@ -41,9 +41,9 @@ export function renderContext(u: ContextReport & { total: number }, agent: strin
       .join(' · ');
   } else {
     const usedCells = u.used > 0 ? Math.min(cells, Math.max(1, Math.round((u.used / u.total) * cells))) : 0;
-    bar = SQUARE.system.repeat(usedCells) + SQUARE.free.repeat(cells - usedCells);
+    bar = SQUARE.messages.repeat(usedCells) + SQUARE.free.repeat(cells - usedCells);
     legend = [
-      ...(u.used > 0 ? [`${SQUARE.system} used ${formatTokens(u.used)}`] : []),
+      ...(u.used > 0 ? [`${SQUARE.messages} used ${formatTokens(u.used)}`] : []),
       `${SQUARE.free} free ${formatTokens(Math.max(0, u.total - u.used))}`,
     ].join(' · ');
   }
