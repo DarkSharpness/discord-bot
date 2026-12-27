@@ -55,7 +55,7 @@ export async function listCard({ threads, access }: Context, guild: string | nul
 }
 
 export const status: Command = async (c, i) => {
-  const thread = c.threads.in(i.channelId);
+  const thread = i.options.getBoolean('all') ? undefined : c.threads.in(i.channelId);
   if (!thread) return i.reply({ ...(await listCard(c, i.guildId, i.user.id)), ...PRIVATE });
   const { agent, record: { listen } } = thread;
   const { profile, mcps, cwd, session, run, inputs } = agent.record;

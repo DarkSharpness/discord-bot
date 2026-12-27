@@ -22,7 +22,10 @@ export function commandDefinitions(kinds: string[]) {
       .addStringOption((o) =>
         o.setName('mcps').setDescription('Optional MCPs to enable (comma-separated, e.g. discord-reader)').setAutocomplete(true),
       ),
-    new SlashCommandBuilder().setName('status').setDescription("This thread's agent, or every agent in the server"),
+    new SlashCommandBuilder()
+      .setName('status')
+      .setDescription("This thread's agent, or every agent in the server (only you see it)")
+      .addBooleanOption((o) => o.setName('all').setDescription('Every agent in the server, also from within a thread')),
     new SlashCommandBuilder().setName('subagents').setDescription("View running and recent subagents for this thread's agent (only you see it)"),
     new SlashCommandBuilder()
       .setName('todo')

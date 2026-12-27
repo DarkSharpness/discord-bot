@@ -995,6 +995,9 @@ describe('found by using it', { concurrency: 4 }, () => {
       await d.press(card, 'ann', '▶');
     }
     assert.equal(seen.size, 40);
+    // From within a thread as well.
+    assert.match((await d.use(agents[0]!.room, 'ann', 'status')).replies[0]!, /^\*\*worker-with-a-long-name-0\*\*/);
+    assert.match((await d.use(agents[0]!.room, 'ann', 'status', { all: true })).replies[0]!, /^\*\*40 agents/);
   });
 
   test('/restart refuses an unknown effort before it stops anything, and takes "default"', async (d) => {
