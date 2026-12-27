@@ -96,7 +96,11 @@ function renderTable(rows: string[][]): string[] {
 export const tableWidth = (rows: string[][]): number => Math.max(...renderTable(rows).map(displayWidth));
 
 /** A pipe table outside code fences, or a line of anything else. `source` is what the author wrote. */
-export type Block = { source: string; rows?: string[][] };
+export type Block = { source: string; rows?: string[][]; aligned?: (Align | undefined)[] };
+
+export type Align = 'left' | 'center' | 'right';
+const alignOf = (rule: string): Align | undefined =>
+  rule.endsWith(':') ? (rule.startsWith(':') ? 'center' : 'right') : rule.startsWith(':') ? 'left' : undefined;
 
 export function blocks(text: string): Block[] {
   const lines = [...fencedLines(text)];
@@ -104,7 +108,8 @@ export function blocks(text: string): Block[] {
   for (let i = 0; i < lines.length; i++) {
     const { line, fenced } = lines[i]!;
     const header = fenced ? null : tableCells(line);
-    if (!header || !isSeparator(tableCells(lines[i + 1]?.line ?? ''), header.length)) {
+    const rules = tableCells(lines[i + 1]?.line ?? '');
+    if (!header || !isSeparator(rules, header.length)) {
       out.push({ source: line });
       continue;
     }
@@ -115,7 +120,7 @@ export function blocks(text: string): Block[] {
       if (!row || !lines[j]!.line.trim()) break;
       rows.push(row);
     }
-    out.push({ source: lines.slice(i, j).map((l) => l.line).join('\n'), rows });
+    out.push({ source: lines.slice(i, j).map((l) => l.line).join('\n'), rows, aligned: rules!.map(alignOf) });
     i = j - 1;
   }
   return out;

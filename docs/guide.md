@@ -49,7 +49,7 @@
 
 - Markdown 和代码块会转成 Discord 能显示的样子，太长会自动分段，超长的作为附件。它用 `![](绝对路径)` 引用的图片和文件会自动上传。
 - **工具调用**折叠成一行，例如 `🔧 3 commands, read 2 files, 1 edit — Check the output`。点 **Show N steps** 看每一步，再点 **View details** 看完整参数，只有自己看得到。约 20 秒没有新动静时，这一行会写明它在做什么：`💭 thinking` 或 `⏱️ running`。
-- **宽表格**（超过约 45 列）画成图片，点 **Show text** 会私下给你原文的 `.md` 文件。列太多或太长时改为附件 `table.md`。需要本机装有 Noto Sans Mono CJK SC 字体，否则仍是等宽文本。
+- **宽表格**（超过约 45 列）画成图片，点 **Show text** 会私下给你原文的 `.md` 文件。列太多或太长时改为附件 `table.md`。加粗、`代码`、`<br>` 换行和 `:-:`、`--:` 对齐都会画出来。需要本机装有 Noto Sans CJK SC 和 Noto Sans Mono CJK SC 字体，否则仍是等宽文本。
 - **LaTeX 公式**：单独成行的（`$$…$$`、`\[…\]`）画成图片；行内的（`$…$`、`\(…\)`）能完整写成 Unicode 就写成 Unicode，如 xᵢ² ≤ α，否则显示源码。
 - Claude 压缩上下文时会留一行 🗜️。
 

@@ -5,13 +5,13 @@ import { convertTables, displayWidth } from '../src/format/markdown.ts';
 import { illustrate, type IllustrateOptions } from '../src/format/illustrate.ts';
 import { drawTable, hasFont, measure, Unreadable } from '../src/format/picture.ts';
 import { renderReply, type OutMessage } from '../src/format/render.ts';
-import { layOut, pieces, wrap, type Line } from '../src/format/table.ts';
+import { glyphsOf, layOut, pieces, wrap, type Line } from '../src/format/table.ts';
 import { typeset } from '../src/format/typeset.ts';
 
-const textOf = (line: Line) => line.map((p) => p.chars.join('') + ' '.repeat(p.gap)).join('').trimEnd();
-const wrapped = (text: string, width: number) => wrap(pieces(text, displayWidth), width, displayWidth).map(textOf);
-const laidOut = (rows: string[][], ...rooms: number[]) => {
-  const layout = layOut(rows.map((row) => row.map((cell) => pieces(cell, displayWidth))), { rooms, measure: displayWidth });
+const textOf = (line: Line) => line.map((p) => p.glyphs.map((g) => g.char).join('') + ' '.repeat(p.gap)).join('').trimEnd();
+const wrapped = (text: string, width: number) => wrap(pieces(glyphsOf(text), displayWidth), width, displayWidth).map(textOf);
+const laidOut = (rows: string[][], rooms: number[], shrinks?: (width: number, height: number) => number) => {
+  const layout = layOut(rows.map((row) => row.map((cell) => pieces(glyphsOf(cell), displayWidth))), { rooms, measure: displayWidth, shrinks });
   return layout && { columns: layout.columns, cells: layout.cells.map((row) => row.map((lines) => lines.map(textOf))) };
 };
 
@@ -22,6 +22,7 @@ test('lines break at spaces, in paths after a slash, and between CJK characters'
   assert.deepEqual(wrapped('正在跑测试', 6), ['正在跑', '测试']);
   assert.deepEqual(wrapped('共有384个测试', 7), ['共有384', '个测试']);
   assert.deepEqual(wrapped('', 5), ['']);
+  assert.deepEqual(wrapped('one\ntwo three', 20), ['one', 'two three']);
 });
 
 test('a leading slash stays with its word', () => {
@@ -46,27 +47,27 @@ test('a word that is wider than the line is cut, and nothing is lost', () => {
 
 test('width is taken where it costs the fewest lines; short cells are not broken', () => {
   const rows = [['Name', 'Says'], ['a b c d e f', 'one two three four five six seven eight nine ten']];
-  assert.deepEqual(laidOut(rows, 60)!.columns, [11, 48]);
-  const narrow = laidOut(rows, 40)!;
+  assert.deepEqual(laidOut(rows, [60])!.columns, [11, 48]);
+  const narrow = laidOut(rows, [40])!;
   assert.deepEqual(narrow.cells[1], [['a b c d e f'], ['one two three four five six', 'seven eight nine ten']]);
   // No wider than its longest line.
   assert.deepEqual(narrow.columns, [11, 27]);
 });
 
-test('a wider image is used if it is much lower', () => {
-  const text = 'one two three four five six seven eight nine ten';
-  // One line instead of two, but only in the widest.
-  assert.deepEqual(laidOut([['x', text]], 26, 40, 60)!.columns, [1, 48]);
-  // The same in a long table is not worth it.
-  const tall = Array.from({ length: 9 }, () => ['x', 'y']);
-  assert.deepEqual(laidOut([...tall, ['x', text]], 26, 40, 60)!.cells.at(-1)![1]!.length, 2);
+test('of several widths, the one is used in which the text is shown largest', () => {
+  const rows = [['x', 'one two three four five six seven eight nine ten']];
+  const columns = (shrinks?: (width: number, height: number) => number) => laidOut(rows, [26, 40, 60], shrinks)!.columns;
+  assert.deepEqual(columns(), [1, 24]); // all are good enough
+  assert.deepEqual(columns((_, height) => height), [1, 48]);
+  assert.deepEqual(columns((width, height) => Math.max(width / 28, height)), [1, 48]);
+  assert.deepEqual(columns((width, height) => Math.max(width / 25, height / 2)), [1, 24]);
 });
 
 test('a wider image is used to keep words whole, and there is an end to columns', () => {
   const word = 'w'.repeat(24);
-  assert.deepEqual(laidOut([['a', word]], 20, 30, 40)!.columns, [1, 24]);
-  assert.deepEqual(laidOut([['a', word]], 10, 20)!.cells[0]![1], ['w'.repeat(19), 'w'.repeat(5)]);
-  assert.equal(laidOut([Array(5).fill('0123456789')], 40), undefined);
+  assert.deepEqual(laidOut([['a', word]], [20, 30, 40])!.columns, [1, 24]);
+  assert.deepEqual(laidOut([['a', word]], [10, 20])!.cells[0]![1], ['w'.repeat(19), 'w'.repeat(5)]);
+  assert.equal(laidOut([Array(5).fill('0123456789')], [40]), undefined);
 });
 
 // ---- in a reply ----------------------------------------------------------------------
@@ -106,18 +107,44 @@ test('a reply with too much text is a preview and a file, tables included', asyn
 });
 
 test('drawn: measured widths, escaped text, pages, limits', drawn, async () => {
-  const width = await measure(['a中→α💤']);
-  assert.deepEqual(['a', '中', '→', '💤'].map((c) => Math.round(width(c) * 10) / 10), [1, 2, 2, 2]);
-  assert.ok(width('α') > 1.05); // another font
+  const width = await measure([...glyphsOf('iw中→💤'), ...glyphsOf('i', 'bold'), ...glyphsOf('iw', 'code')]);
+  assert.deepEqual(['中', '→', '💤'].map((c) => Math.round(width(c, 'plain') * 10) / 10), [2, 2, 2]);
+  assert.ok(width('i', 'plain') < width('i', 'bold') && width('i', 'plain') * 2 < width('w', 'plain'));
+  assert.ok(Math.abs(width('i', 'code') - width('w', 'code')) < 0.02);
   const cells = (rows: string[][]) => rows.map((row) => row.map((cell) => [cell]));
   const [png, ...more] = await drawTable(cells([['<b>&"', 'x\u0000\u0008\uE000'], ['</text><image href="file:///etc/passwd"/>', '✅ ok'], ['only one']]));
   const { format, width: w, height: h } = await sharp(png).metadata();
-  assert.deepEqual([format, w! <= 1500, h! > 150, more.length], ['png', true, true, 0]);
+  assert.deepEqual([format, w! <= 2400, h! > 150, more.length], ['png', true, true, 0]);
   const rows = (n: number) => cells(Array.from({ length: n }, (_, i) => [`${i}`, 'b']));
   assert.equal((await drawTable(rows(100))).length, 3);
   await assert.rejects(drawTable(rows(400)), Unreadable);
   await assert.rejects(drawTable(cells([Array(20).fill('0123456789')])), Unreadable);
   await assert.rejects(drawTable(cells([['a'], ['word '.repeat(2000)]])), Unreadable);
+});
+
+test('drawn: code, bold parts, line breaks and the side that a column is aligned to', drawn, async () => {
+  const draw = async (cell: string, rule = '---') => {
+    const [message] = await renderReply(`| ${'Head '.repeat(12)} |\n|${rule}|\n| ${cell} |`, pictures());
+    const { data, info } = await sharp(message!.files[0]!.attachment as Buffer).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    /** First and last column with a bright pixel, below the head. */
+    let [from, to] = [info.width, 0];
+    for (let y = 90; y < info.height; y++) {
+      for (let x = 4; x < info.width - 4; x++) if (data[(y * info.width + x) * 3]! > 150) [from, to] = [Math.min(from, x), Math.max(to, x)];
+    }
+    return { from, to, width: info.width, height: info.height };
+  };
+  const plain = await draw('word');
+  assert.ok(plain.from < 40);
+  const right = await draw('word', '--:');
+  assert.ok(right.width - right.to < 40);
+  const middle = await draw('word', ':-:');
+  assert.ok(Math.abs(middle.from + middle.to - middle.width) < 8);
+  assert.ok((await draw('word<br>word')).height > plain.height + 40);
+  assert.ok((await draw('**word**')).to > plain.to);
+  assert.ok((await draw('`word`')).from > plain.from + 5);
+  // No marks of bold text.
+  assert.ok((await draw('a__word__b')).to > (await draw('awordb')).to + 40);
+  assert.ok((await draw('2 ** word')).to > (await draw('2 word')).to + 15);
 });
 
 // ---- formulas ------------------------------------------------------------------------

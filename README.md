@@ -13,7 +13,7 @@ The relay talks to each CLI through an interface that the CLI offers for that: a
 
 ## Setup
 
-Requirements: Linux, Node ≥ 24 (it runs the TypeScript sources directly), tmux, and at least one logged-in CLI on `PATH`: `claude`, `codex` or `agy`. The relay posts a notice when it finds a version of a CLI that it was not tested with. Wide tables and formulas in tables are drawn as images if the fonts Noto Sans Mono CJK SC and Noto Color Emoji are installed.
+Requirements: Linux, Node ≥ 24 (it runs the TypeScript sources directly), tmux, and at least one logged-in CLI on `PATH`: `claude`, `codex` or `agy`. The relay posts a notice when it finds a version of a CLI that it was not tested with. Wide tables and formulas in tables are drawn as images if the fonts Noto Sans CJK SC, Noto Sans Mono CJK SC and Noto Color Emoji are installed.
 
 1. **Create a Discord application** at <https://discord.com/developers/applications>. On its **Bot** page copy the token, and enable **Message Content Intent**.
 2. **Invite it** with scopes `bot applications.commands` and the permissions View Channels, Send Messages, Send Messages in Threads, Create Public Threads, Create Private Threads, Read Message History, Add Reactions, Attach Files, Embed Links, and Manage Webhooks (optional: gives each agent its own name and avatar).

@@ -1,18 +1,28 @@
 // How a table fits into an image: where its cells break, and how wide its
-// columns are. Widths are counted in half-width characters, heights in lines.
+// columns are. Widths are counted in halves of a CJK character, heights in lines.
 import { displayWidth } from './markdown.ts';
 
+export type Style = 'plain' | 'bold' | 'code';
+/** One character as a person counts them. "\n" ends a line. */
+export interface Glyph {
+  char: string;
+  style: Style;
+  /** Extra room at the ends of a piece of code, for the edge of its box. */
+  before?: number;
+  after?: number;
+}
 /** What stays together on a line: a word, a part of a path, one CJK character with its punctuation. */
 export interface Piece {
-  /** Its characters, as a person counts them. */
-  chars: string[];
+  glyphs: Glyph[];
   width: number;
   /** Width of the spaces after it, which are dropped at the end of a line. */
   gap: number;
+  /** The line ends here in any case. */
+  ends?: true;
 }
 export type Line = Piece[];
 /** Width of one character. */
-export type Measure = (char: string) => number;
+export type Measure = (char: string, style: Style) => number;
 
 /** A cell up to this width is never broken. */
 const SHORT = 12;
@@ -34,38 +44,46 @@ function mayBreak(before: string | undefined, a: string, b: string): boolean {
 
 const sum = (list: readonly number[]) => list.reduce((a, b) => a + b, 0);
 
-function piece(chars: string[], measure: Measure): Piece {
-  const end = chars.findLastIndex((char) => !isSpace(char)) + 1;
-  return { chars: chars.slice(0, end), width: sum(chars.slice(0, end).map(measure)), gap: chars.length - end };
+export const glyphWidth = ({ char, style, before = 0, after = 0 }: Glyph, measure: Measure): number => measure(char, style) + before + after;
+
+function piece(all: Glyph[], measure: Measure): Piece {
+  const end = all.findLastIndex(({ char }) => !isSpace(char)) + 1;
+  const [glyphs, spaces] = [all.slice(0, end), all.slice(end)];
+  const width = (list: Glyph[]) => sum(list.map((g) => glyphWidth(g, measure)));
+  const ends = spaces.some(({ char }) => char === '\n');
+  return { glyphs, width: width(glyphs), gap: ends ? 0 : width(spaces), ...(ends && { ends }) };
 }
 
 export const characters = (text: string): string[] => [...new Intl.Segmenter().segment(text)].map((s) => s.segment);
 
-export function pieces(text: string, measure: Measure): Piece[] {
-  const chars = characters(text.trim());
+export function pieces(glyphs: readonly Glyph[], measure: Measure): Piece[] {
   const out: Piece[] = [];
   let start = 0;
-  for (let i = 1; i <= chars.length; i++) {
-    if (i < chars.length && !mayBreak(chars[i - 2], chars[i - 1]!, chars[i]!)) continue;
-    out.push(piece(chars.slice(start, i), measure));
+  for (let i = 1; i <= glyphs.length; i++) {
+    const [before, a, b] = [glyphs[i - 2]?.char, glyphs[i - 1]!.char, glyphs[i]?.char];
+    if (b !== undefined && a !== '\n' && !mayBreak(before, a, b)) continue;
+    out.push(piece(glyphs.slice(start, i), measure));
     start = i;
   }
   return out;
 }
 
+/** Text in one style. */
+export const glyphsOf = (text: string, style: Style = 'plain'): Glyph[] => characters(text).map((char) => ({ char, style }));
+
 /** Break a word that is wider than a whole line. */
-function cut({ chars, gap }: Piece, max: number, measure: Measure): Piece[] {
+function cut({ glyphs, gap, ends }: Piece, max: number, measure: Measure): Piece[] {
   const out: Piece[] = [];
-  let part: string[] = [];
-  for (const char of chars) {
-    if (part.length && sum(part.map(measure)) + measure(char) > max) {
-      const kept = part.length > 1 && CLOSING.test(char) ? [part.pop()!] : [];
+  let part: Glyph[] = [];
+  for (const glyph of glyphs) {
+    if (part.length && sum([...part, glyph].map((g) => glyphWidth(g, measure))) > max) {
+      const kept = part.length > 1 && CLOSING.test(glyph.char) ? [part.pop()!] : [];
       out.push(piece(part, measure));
       part = kept;
     }
-    part.push(char);
+    part.push(glyph);
   }
-  return [...out, { ...piece(part, measure), gap }];
+  return [...out, { ...piece(part, measure), gap, ...(ends && { ends }) }];
 }
 
 export const lineWidth = (line: Line): number => (line.length ? sum(line.map((p) => p.width + p.gap)) - line.at(-1)!.gap : 0);
@@ -73,7 +91,7 @@ export const lineWidth = (line: Line): number => (line.length ? sum(line.map((p)
 export function wrap(cell: readonly Piece[], max: number, measure: Measure): Line[] {
   const lines: Line[] = [[]];
   for (const next of cell.flatMap((p) => (p.width > max + 1e-6 ? cut(p, max, measure) : [p]))) {
-    if (lines.at(-1)!.length && lineWidth([...lines.at(-1)!, next]) > max + 1e-6) lines.push([]);
+    if (lines.at(-1)!.at(-1)?.ends || (lines.at(-1)!.length && lineWidth([...lines.at(-1)!, next]) > max + 1e-6)) lines.push([]);
     lines.at(-1)!.push(next);
   }
   return lines;
@@ -93,22 +111,23 @@ export interface LayoutOptions {
   lineHeight?: (line: Line) => number;
   /** What a row is higher than its lines. */
   rowPadding?: number;
+  /** How small the text of a table of this size is shown; 1 is good enough. */
+  shrinks?: (width: number, height: number) => number;
 }
 
-/** A wider image is smaller on a phone. It has to be this much lower to be worth it. */
-const WORTH_IT = 0.75;
-
 /**
- * Lay out a table in the narrowest of these widths, or in a wider one in which no word has to be cut or
- * which makes it much lower. Undefined if it has too many columns even for the widest.
+ * Lay out a table in the one of these widths in which no word has to be cut and its text is shown largest.
+ * Undefined if it has too many columns even for the widest.
  */
-export function layOut(rows: readonly (readonly Piece[])[][], { rooms, measure, lineHeight = () => 1, rowPadding = 0 }: LayoutOptions): Layout | undefined {
+export function layOut(rows: readonly (readonly Piece[])[][], { rooms, measure, lineHeight = () => 1, rowPadding = 0, shrinks = () => 1 }: LayoutOptions): Layout | undefined {
   const indexes = rows[0]!.map((_, i) => i);
   const widest = (of: (cell: Line) => number) => indexes.map((i) => Math.max(1, ...rows.map((row) => of(row[i] as Line))));
-  const full = widest(lineWidth);
-  const uncut = widest((cell) => (lineWidth(cell) <= SHORT ? lineWidth(cell) : Math.max(...cell.map((p) => p.width))));
+  /** Of the lines that it has in any case. */
+  const longest = (cell: Line) => Math.max(...wrap(cell, Infinity, measure).map(lineWidth));
+  const full = widest(longest);
+  const uncut = widest((cell) => (longest(cell) <= SHORT ? longest(cell) : Math.max(...cell.map((p) => p.width))));
   // A single character cannot be cut, and some are wide: formulas.
-  const least = widest((cell) => (lineWidth(cell) <= SHORT ? lineWidth(cell) : Math.max(...cell.flatMap((p) => [Math.min(p.width, SHORT), ...p.chars.map(measure)]))));
+  const least = widest((cell) => (longest(cell) <= SHORT ? longest(cell) : Math.max(...cell.flatMap((p) => [Math.min(p.width, SHORT), ...p.glyphs.map((g) => glyphWidth(g, measure))]))));
 
   const memo = new Map<string, Line[][]>();
   const wrapped = (i: number, width: number): Line[][] => {
@@ -152,12 +171,13 @@ export function layOut(rows: readonly (readonly Piece[])[][], { rooms, measure, 
     }
   };
 
-  let best: { columns: number[]; whole: boolean } | undefined;
+  let best: { columns: number[]; whole: boolean; small: number } | undefined;
   for (const room of rooms) {
     if (sum(least) > room) continue;
     const whole = sum(uncut) <= room;
     const columns = settle(whole ? shrink(full, uncut, room) : shrink(uncut, least, room), room);
-    if (!best || (whole && !best.whole) || height(columns) <= WORTH_IT * height(best.columns)) best = { columns, whole };
+    const small = Math.max(1, shrinks(sum(columns), height(columns)));
+    if (!best || (whole && !best.whole) || (whole === best.whole && small < best.small - 1e-6)) best = { columns, whole, small };
   }
   if (!best) return undefined;
   const { columns } = best;

@@ -67,13 +67,17 @@ Tables become monospace blocks, which wrap and become unreadable on a phone when
 
 Layout (`format/table.ts`, drawn by `format/picture.ts`):
 
-- 26 units tall text in an image up to 800 units wide. It becomes up to 1000 and then up to 1200 units wide if that
-  keeps words whole or makes it at least a quarter lower.
+- Discord's desktop client shows an image at most about 550 x 350 large, so a tall image also becomes narrow. (Not
+  documented by Discord.) Text is 26 units tall. In a table up to 1000 x 636 units it is easy to read there, so the
+  table has no more line breaks than it needs for that. A larger one gets the width, up to 1600 units, at which its text
+  is shown largest without cutting words. On a phone, wide tables have to be tapped.
+- It looks like a table in a `.md` file on the desktop: dark, with a grid, the head in the middle unless its column is
+  aligned. Bold parts, code, `<br>` and the alignment of columns are drawn.
 - Lines break at spaces, after a slash within a path, and between CJK characters. A slash that begins a word stays
   with it. Closing punctuation never begins a line. Cells up to 12 columns wide are never broken.
 - Columns start at their full width. Width is taken away where it costs the fewest lines.
-- The font is Noto Sans Mono CJK SC. A terminal's column count is not its width for all characters: → ≤ “ ” … are as
-  wide as a CJK character, and Greek letters come from another font. Such characters are measured once.
+- The font is Noto Sans CJK SC, and Noto Sans Mono CJK SC for code. Every character that is not as wide as it is tall
+  is measured once.
 - Emoji are drawn in color by the text renderer and put into the SVG as data, because the SVG renderer draws the
   font in one color. The SVG refers to nothing outside.
 

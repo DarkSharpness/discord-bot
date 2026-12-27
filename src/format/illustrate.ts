@@ -1,7 +1,7 @@
 // Finds what a reply should show as a picture: wide tables, tables with
 // formulas, and formulas that stand alone. What cannot be drawn stays text.
 import { findFormulas, type Formula } from './formulas.ts';
-import { blocks, tableBlock, tableWidth } from './markdown.ts';
+import { blocks, tableBlock, tableWidth, type Block } from './markdown.ts';
 import { drawFormulas, drawTable, fits, hasFont, Unreadable } from './picture.ts';
 import type { OutFile, Picture, Section } from './render.ts';
 import { typeset, type Typeset, type Typesetter } from './typeset.ts';
@@ -29,13 +29,13 @@ const literally = (text: string) => text.replace(/[\\*_~`|]/g, '\\$&');
 
 export async function illustrate(text: string, { maxBytes, log, typeset: convert = typeset }: IllustrateOptions): Promise<Section[]> {
   // Tables first: a formula cannot reach over the border of a cell.
-  const parts: (string | { source: string; rows: (string | Formula)[][][] })[] = [];
+  const parts: (string | { source: string; rows: (string | Formula)[][][]; aligned: Block['aligned'] })[] = [];
   let lines: string[] = [];
   const flush = () => { parts.push(lines.join('\n')); lines = []; };
-  for (const { source, rows } of blocks(text)) {
+  for (const { source, rows, aligned } of blocks(text)) {
     if (!rows) { lines.push(source); continue; }
     flush();
-    parts.push({ source, rows: rows.map((row) => row.map(findFormulas)) });
+    parts.push({ source, rows: rows.map((row) => row.map(findFormulas)), aligned });
   }
   flush();
   const content = parts.map((part) => (typeof part === 'string' ? findFormulas(part) : part));
@@ -94,7 +94,7 @@ export async function illustrate(text: string, { maxBytes, log, typeset: convert
     await drawGroup();
   };
 
-  const addTable = async ({ source, rows }: Exclude<(typeof parts)[number], string>) => {
+  const addTable = async ({ source, rows, aligned }: Exclude<(typeof parts)[number], string>) => {
     const inWords = (part: string | Formula) => (typeof part === 'string' ? part : known.get(part)?.plain ?? part.source);
     const words = rows.map((row) => row.map((cell) => cell.map(inWords).join('')));
     const needed = tableWidth(words) > WIDE_TABLE || rows.flat(2).some((part) => typeof part !== 'string' && known.has(part) && !known.get(part)!.plain);
@@ -106,7 +106,7 @@ export async function illustrate(text: string, { maxBytes, log, typeset: convert
     async function tableFiles(): Promise<OutFile[] | undefined> {
       try {
         if (!(await hasFont())) return undefined;
-        const pages = await drawTable(rows.map((row) => row.map((cell) => cell.map((part) => (typeof part === 'string' ? part : known.get(part) ?? part.source)))));
+        const pages = await drawTable(rows.map((row) => row.map((cell) => cell.map((part) => (typeof part === 'string' ? part : known.get(part) ?? part.source)))), aligned);
         return pages.map((attachment, n) => ({ attachment, name: pages.length > 1 ? `table-${n + 1}.png` : 'table.png' }));
       } catch (error) {
         if (error instanceof Unreadable) return [{ attachment: Buffer.from(forFile), name: 'table.md' }];

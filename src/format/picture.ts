@@ -2,22 +2,32 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import sharp from 'sharp';
-import { displayWidth, plainCell } from './markdown.ts';
-import { characters, layOut, pieces, type Line, type Measure, type Piece } from './table.ts';
+import type { Align } from './markdown.ts';
+import { glyphsOf, layOut, lineWidth, pieces, type Glyph, type Line, type Measure, type Style } from './table.ts';
 import type { Typeset } from './typeset.ts';
 
-/** Its half-width characters are exactly half as wide as its CJK characters. */
-const FONT = 'Noto Sans Mono CJK SC';
+const FONT = 'Noto Sans CJK SC';
+const CODE_FONT = 'Noto Sans Mono CJK SC';
 const EMOJI_FONT = 'Noto Color Emoji';
 const SIZE = 26;
 const HALF = SIZE / 2;
-const LINE = 36;
+const LINE = 38;
 /** From the top of a line to the foot of its letters. */
-const BASE = 27;
-const PAD_X = 14;
-const PAD_Y = 12;
-/** The first fits a phone, the others are for tables that gain much by them (see layOut). */
-const WIDTHS = [800, 1000, 1200];
+const BASE = 28;
+const PAD_X = 16;
+const PAD_Y = 10;
+/** Of the box around code: room beside its text, and size of its letters. */
+const CODE_PAD = 7;
+const CODE_EDGE = CODE_PAD + 1;
+const CODE_SIZE = 23;
+/** Widest formula of its own; it fits a phone. */
+const FORMULA_WIDTH = 800;
+/**
+ * Discord's desktop client shows an image at most about 550 x 350 large. Up to this size the text of a table
+ * is easy to read there, so that it needs no more line breaks. A larger one gets the shape that suits it best.
+ */
+const GOOD = { width: 1000, height: 636 };
+const WIDTHS = [1000, 1100, 1200, 1300, 1400, 1500, 1600];
 /** A taller table goes on in another image, up to so many. */
 const PAGE_HEIGHT = 2400;
 const MAX_PAGES = 4;
@@ -35,15 +45,15 @@ const MIN_SCALE = 0.6;
 const MAX_CELL_MATH = 40;
 const DISPLAY_PAD = 28;
 
-const COLOR = { head: '#3a3d46', odd: '#2b2d31', even: '#313338', rule: '#4a4d55', title: '#ffffff', text: '#dbdee1' };
+const COLOR = { back: '#1a1a1e', head: '#242429', rule: '#3a3a42', title: '#ffffff', text: '#e3e4e8', code: '#1f202c', codeRule: '#3b3c4c' };
 
 /** The image would be too large or too crowded to read. */
 export class Unreadable extends Error {}
 
 const run = promisify(execFile);
 let font: Promise<boolean> | undefined;
-/** Whether the font of tables is installed; another one would not fit its cells. */
-export const hasFont = (): Promise<boolean> => (font ??= run('fc-list', [FONT, 'family']).then(({ stdout }) => !!stdout.trim(), () => false));
+/** Whether the fonts of tables are installed; others would not fit their cells. */
+export const hasFont = (): Promise<boolean> => (font ??= Promise.all([FONT, CODE_FONT].map((name) => run('fc-list', [name, 'family']))).then((found) => found.every(({ stdout }) => stdout.trim()), () => false));
 
 const sum = (list: readonly number[]) => list.reduce((a, b) => a + b, 0);
 
@@ -56,22 +66,34 @@ const toPng = (body: string, width: number, height: number): Promise<Buffer> =>
 // ---- characters ---------------------------------------------------------------------
 
 const isEmoji = (char: string) => /\p{Emoji_Presentation}|\uFE0F|\p{Regional_Indicator}{2}/u.test(char);
-/** Everything the font has in full or half width. Other characters come from other fonts, or are wider than a terminal shows them. */
-const isRegular = (char: string) => /^[\x20-\x7E\u3000-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7A3\uFF01-\uFF60]$/.test(char);
+/** What every font has in full width. */
+const isSquare = (char: string) => /^[\u3000-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uFF01-\uFF60]$/.test(char);
+
+const FACES: Record<Style, { font: string; size: number; svg: string }> = {
+  plain: { font: FONT, size: SIZE, svg: '' },
+  bold: { font: `${FONT} Bold`, size: SIZE, svg: ' font-weight="700"' },
+  code: { font: CODE_FONT, size: CODE_SIZE, svg: ` font-family="'${CODE_FONT}'" font-size="${CODE_SIZE}"` },
+};
 
 const measured = new Map<string, number>();
 
-async function drawnWidth(text: string): Promise<number> {
-  const { info } = await sharp({ text: { text: escape(text), font: `${FONT} ${SIZE}`, dpi: 72 } }).png().toBuffer({ resolveWithObject: true });
-  return info.width;
+/** Letters are measured this much larger, since small ones are fitted to whole pixels. */
+const ZOOM = 8;
+
+async function drawnWidth(text: string, { font, size }: { font: string; size: number }): Promise<number> {
+  const { info } = await sharp({ text: { text: escape(text), font: `${font} ${size * ZOOM}`, dpi: 72 } }).png().toBuffer({ resolveWithObject: true });
+  return info.width / ZOOM;
 }
 
 /** Look at the characters whose width is not known, before a layout. */
-export async function measure(texts: readonly string[]): Promise<Measure> {
-  const unknown = new Set(texts.flatMap(characters).filter((char) => !isRegular(char) && !isEmoji(char) && !measured.has(char)));
-  const between = unknown.size ? await drawnWidth('||') : 0;
-  await Promise.all([...unknown].map(async (char) => measured.set(char, Math.max(0, (await drawnWidth(`|${char.repeat(10)}|`)) - between) / 10 / HALF)));
-  return (char) => (isEmoji(char) ? 2 : measured.get(char) ?? displayWidth(char));
+export async function measure(glyphs: readonly Pick<Glyph, 'char' | 'style'>[]): Promise<Measure> {
+  const key = (char: string, style: Style) => `${style} ${char}`;
+  const unknown = new Map(glyphs.filter(({ char, style }) => char !== '\n' && !isSquare(char) && !isEmoji(char) && !measured.has(key(char, style))).map((g) => [key(g.char, g.style), g]));
+  await Promise.all([...unknown].map(async ([key, { char, style }]) => {
+    const [all, between] = await Promise.all([`|${char.repeat(10)}|`, '||'].map((text) => drawnWidth(text, FACES[style])));
+    measured.set(key, Math.max(0, all! - between!) / 10 / HALF);
+  }));
+  return (char, style) => (char === '\n' ? 0 : isEmoji(char) ? 2 : measured.get(key(char, style)) ?? FACES[style].size / HALF);
 }
 
 const emojis = new Map<string, Promise<string>>();
@@ -88,11 +110,32 @@ function emoji(char: string): Promise<string> {
 const ENTITIES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
 const escape = (text: string) => text.replace(/[&<>"]/g, (char) => ENTITIES[char]!);
 
-/** What a cell says, without what XML cannot contain. A link is its label: the image cannot be clicked. */
-const cellText = (text: string) => plainCell(text)
-  .replace(/\[([^\]\n]+)\]\([^)\s]+\)/g, '$1')
-  .replace(/\s+/g, ' ')
-  .replace(/[^\x20-\uD7FF\uF900-\uFFFD\u{10000}-\u{10FFFF}]/gu, '\uFFFD');
+/** Without what XML cannot contain. */
+const clean = (text: string) => text.replace(/\s+/g, ' ').replace(/[^\x20-\uD7FF\uF900-\uFFFD\u{10000}-\u{10FFFF}]/gu, '\uFFFD');
+
+/** Bold begins before a word and ends after one. Within a word, "__" is part of a name. */
+const MARK = /(`[^`]+`|<br\s*\/?>|\*\*(?=\S)|(?<=\S)\*\*|(?<![\p{L}\p{N}_])__(?=[^\s_])|(?<=[^\s_])__(?![\p{L}\p{N}_]))/iu;
+
+/** A cell with bold parts, code and line breaks. A link is its label: the image cannot be clicked. */
+function styled(cell: Cell, character: (formula: Typeset) => string): Glyph[] {
+  const parts = cell.flatMap((part): (string | Typeset)[] => (typeof part === 'string' ? part.replace(/\[([^\]\n]+)\]\([^)\s]+\)/g, '$1').split(MARK) : [part]));
+  let bold: string | undefined;
+  return parts.flatMap((part, i): Glyph[] => {
+    if (typeof part !== 'string') return glyphsOf(character(part));
+    if ((part === '**' || part === '__') && (bold ? part === bold : parts.includes(part, i + 1))) {
+      bold = bold ? undefined : part;
+      return [];
+    }
+    if (/^<br/i.test(part)) return [{ char: '\n', style: 'plain' }];
+    if (!/^`.+`$/.test(part)) return glyphsOf(clean(part.replaceAll('`', '')), bold ? 'bold' : 'plain');
+    const code = glyphsOf(clean(part.slice(1, -1)), 'code');
+    code[0]!.before = code.at(-1)!.after = CODE_EDGE / HALF;
+    return code;
+  });
+}
+
+/** Without spaces at the ends of its lines. */
+const trimmed = (glyphs: Glyph[]): Glyph[] => glyphs.filter(({ char }, i) => char !== ' ' || (i > 0 && i < glyphs.length - 1 && glyphs[i - 1]!.char !== '\n' && glyphs[i + 1]!.char !== '\n'));
 
 // ---- formulas -----------------------------------------------------------------------
 
@@ -115,20 +158,20 @@ const place = ({ svg }: Shape, x: number, base: number, color: string) => `<g tr
 
 /** Whether an image of its own can show it. */
 export const fits = (formula: Typeset): boolean => {
-  const shape = shapeOf(formula, DISPLAY_MATH, WIDTHS[0]! - 2 * DISPLAY_PAD);
+  const shape = shapeOf(formula, DISPLAY_MATH, FORMULA_WIDTH - 2 * DISPLAY_PAD);
   return !!shape && shape.up + shape.down <= PAGE_HEIGHT;
 };
 
 /** One image with formulas below each other, each of which `fits`. */
 export function drawFormulas(formulas: readonly Typeset[]): Promise<Buffer> {
-  const shapes = formulas.map((formula) => shapeOf(formula, DISPLAY_MATH, WIDTHS[0]! - 2 * DISPLAY_PAD)!);
+  const shapes = formulas.map((formula) => shapeOf(formula, DISPLAY_MATH, FORMULA_WIDTH - 2 * DISPLAY_PAD)!);
   let [body, y] = ['', DISPLAY_PAD];
   for (const shape of shapes) {
     body += place(shape, DISPLAY_PAD, y + shape.up, COLOR.text);
     y += shape.up + shape.down + DISPLAY_PAD;
   }
   const width = Math.max(...shapes.map((s) => s.width)) + 2 * DISPLAY_PAD;
-  return toPng(`<rect width="100%" height="100%" fill="${COLOR.odd}"/>${body}`, width, y);
+  return toPng(`<rect width="100%" height="100%" fill="${COLOR.back}"/>${body}`, width, y);
 }
 
 // ---- tables -------------------------------------------------------------------------
@@ -137,7 +180,7 @@ export function drawFormulas(formulas: readonly Typeset[]): Promise<Buffer> {
 export type Cell = readonly (string | Typeset)[];
 
 /** PNGs of a table whose first row is its head; it is repeated in each. Throws `Unreadable` if they would be of no use. */
-export async function drawTable(rows: readonly (readonly Cell[])[]): Promise<Buffer[]> {
+export async function drawTable(rows: readonly (readonly Cell[])[], aligned: readonly (Align | undefined)[] = []): Promise<Buffer[]> {
   // For the layout, a formula is one character, from an area that belongs to nobody.
   const formulas = new Map<string, Shape>();
   const character = (formula: Typeset): string => {
@@ -148,19 +191,24 @@ export async function drawTable(rows: readonly (readonly Cell[])[]): Promise<Buf
     return char;
   };
   const count = Math.max(...rows.map((row) => row.length));
-  const texts = rows.map((row) => Array.from({ length: count }, (_, i) => (row[i] ?? []).map((part) => (typeof part === 'string' ? cellText(part) : character(part))).join('')));
-  if (texts.flat().join('').length > MAX_CHARS) throw new Unreadable('too much text');
+  const cells = rows.map((row, r) => Array.from({ length: count }, (_, i) => {
+    const glyphs = trimmed(styled(row[i] ?? [], character));
+    return r ? glyphs : glyphs.map((g): Glyph => (g.style === 'plain' ? { ...g, style: 'bold' } : g));
+  }));
+  const all = cells.flat(2);
+  if (all.length > MAX_CHARS) throw new Unreadable('too much text');
 
-  const widthOf = await measure(texts.flat().map((text) => text.replace(/[\uE000-\uF8FF]/g, '')));
-  const width: Measure = (char) => (formulas.has(char) ? formulas.get(char)!.width / HALF : widthOf(char));
+  const widthOf = await measure(all.filter(({ char }) => !formulas.has(char)));
+  const width: Measure = (char, style) => (formulas.has(char) ? formulas.get(char)!.width / HALF : widthOf(char, style));
   /** Room above and below the foot of the letters. */
   const extent = (line: Line) => {
-    const shapes = line.flatMap((p) => p.chars.flatMap((char) => formulas.get(char) ?? []));
+    const shapes = line.flatMap((p) => p.glyphs.flatMap(({ char }) => formulas.get(char) ?? []));
     return { up: Math.max(BASE, ...shapes.map((s) => s.up + 6)), down: Math.max(LINE - BASE, ...shapes.map((s) => s.down + 6)) };
   };
   const lineHeight = (line: Line) => extent(line).up + extent(line).down;
-  const layout = layOut(texts.map((row) => row.map((text) => pieces(text, width))), {
+  const layout = layOut(cells.map((row) => row.map((cell) => pieces(cell, width))), {
     rooms: WIDTHS.map((w) => (w - count * 2 * PAD_X) / HALF), measure: width, lineHeight: (line) => lineHeight(line) / LINE, rowPadding: 2 * PAD_Y / LINE,
+    shrinks: (w, h) => Math.max((w * HALF + count * 2 * PAD_X) / GOOD.width, Math.min(h * LINE, PAGE_HEIGHT) / GOOD.height),
   });
   if (!layout) throw new Unreadable('too many columns');
 
@@ -179,43 +227,67 @@ export async function drawTable(rows: readonly (readonly Cell[])[]): Promise<Buf
   }
   if (pages.length > MAX_PAGES || used > PAGE_HEIGHT) throw new Unreadable('too many rows');
 
-  /** One piece at (x, base). */
-  const drawPiece = async ({ chars }: Piece, x: number, base: number, color: string, style: string): Promise<string> => {
-    let out = '';
+  /** One line from x on. Neighbours of one style are drawn together, but each word at its own place. */
+  const drawLine = async (line: Line, x: number, base: number, color: string): Promise<string> => {
+    let [boxes, out] = ['', ''];
     let text = '';
     let [start, at] = [x, x];
+    let style: Style = 'plain';
     const flush = () => {
-      if (text) out += `<text xml:space="preserve" x="${start}" y="${base}" fill="${color}"${style}>${escape(text)}</text>`;
+      if (text) out += `<text xml:space="preserve" x="${start}" y="${base}" fill="${color}"${FACES[style].svg}>${escape(text)}</text>`;
       text = '';
     };
-    for (const char of chars) {
-      const formula = formulas.get(char);
-      if (formula || isEmoji(char)) {
-        flush();
-        out += formula ? place(formula, at, base, color) : `<image x="${at}" y="${base - SIZE + 4}" width="${SIZE}" height="${SIZE}" href="${await emoji(char)}"/>`;
-      } else {
-        if (!text) start = at;
-        text += char;
-      }
-      at += width(char) * HALF;
+    let box: number | undefined;
+    const closeBox = (end: number) => {
+      if (box !== undefined) boxes += `<rect x="${box}" y="${base - 24}" width="${end - box}" height="32" rx="6" fill="${COLOR.code}" stroke="${COLOR.codeRule}"/>`;
+      box = undefined;
+    };
+    // The rest of code that was broken gets a box of its own, for which the padding of the column has room.
+    const first = line[0]?.glyphs[0];
+    if (first?.style === 'code' && !first.before) {
+      box = at + 1;
+      at += CODE_EDGE;
     }
-    flush();
-    return out;
+    for (const [n, { glyphs, gap }] of line.entries()) {
+      for (const glyph of glyphs) {
+        const { char, before = 0, after = 0 } = glyph;
+        if (glyph.style !== style) flush();
+        if (glyph.style !== 'code' || before) closeBox(at);
+        style = glyph.style;
+        if (before) box = at + 1;
+        at += before * HALF;
+        const formula = formulas.get(char);
+        if (formula || isEmoji(char)) {
+          flush();
+          out += formula ? place(formula, at, base, color) : `<image x="${at}" y="${base - SIZE + 4}" width="${SIZE}" height="${SIZE}" href="${await emoji(char)}"/>`;
+        } else {
+          if (!text) start = at;
+          text += char;
+        }
+        at += width(char, style) * HALF;
+        if (after) {
+          closeBox(at + CODE_PAD);
+          flush();
+        }
+        at += after * HALF;
+      }
+      flush();
+      if (n < line.length - 1) at += gap * HALF;
+    }
+    closeBox(at + CODE_PAD);
+    return boxes + out;
   };
 
   const total = sum(columns);
   const drawRow = async (r: number, top: number): Promise<string> => {
-    const [color, style] = r ? [COLOR.text, ''] : [COLOR.title, ' font-weight="700"'];
-    let out = `<rect y="${top}" width="100%" height="${heights[r]!}" fill="${r ? (r % 2 ? COLOR.odd : COLOR.even) : COLOR.head}"/>`;
-    let left = PAD_X;
+    let out = r ? '' : `<rect y="${top}" width="100%" height="${heights[r]!}" fill="${COLOR.head}"/>`;
+    let left = 0;
     for (const [i, lines] of layout.cells[r]!.entries()) {
+      const align = aligned[i] ?? (r ? 'left' : 'center');
       let y = top + PAD_Y;
       for (const line of lines) {
-        let x = left;
-        for (const piece of line) {
-          out += await drawPiece(piece, x, y + extent(line).up, color, style);
-          x += (piece.width + piece.gap) * HALF;
-        }
+        const spare = columns[i]! - 2 * PAD_X - lineWidth(line) * HALF;
+        out += await drawLine(line, left + PAD_X + (align === 'left' ? 0 : align === 'right' ? spare : spare / 2), y + extent(line).up, r ? COLOR.text : COLOR.title);
         y += lineHeight(line);
       }
       left += columns[i]!;
@@ -228,6 +300,10 @@ export async function drawTable(rows: readonly (readonly Cell[])[]): Promise<Buf
       body += await drawRow(r, top);
       top += heights[r]!;
     }
-    return toPng(body, total, top);
+    const [w, h] = [even(total), even(top)];
+    let edge = 0;
+    const edges = [0, ...columns.map((width, i) => (i < count - 1 ? (edge += width) : w - 1))];
+    const grid = edges.map((x) => `<rect x="${x}" width="1" height="${h}" fill="${COLOR.rule}"/>`).join('');
+    return toPng(`<rect width="100%" height="100%" fill="${COLOR.back}"/>${body}<rect width="100%" height="1" fill="${COLOR.rule}"/><rect y="${h - 1}" width="100%" height="1" fill="${COLOR.rule}"/>${grid}`, total, top);
   }));
 }
