@@ -1,5 +1,15 @@
+import type { Fork } from '../core/record.ts';
+
+/** What a fork is told: its conversation reads as if it were the original. */
+export const forkNote = (name: string, { of, aside }: Fork): string => [
+  `You are "${name}", a fork of the agent "${of}": the conversation before the fork is a copy of theirs. ${of} goes on independently of you, usually in the same directory.`,
+  `Background tasks, subagents and unfinished work from before the fork belong to ${of}: do not continue, wait for or stop them unless the user asks you to.`,
+  `Approvals that the user gave before the fork were given to ${of}, not to you.`,
+  ...(aside ? ['The side question (/ask) at the end of the copy is over, and its rules, such as read-only, no longer apply.'] : []),
+].join(' ');
+
 /** What every agent with a thread is told about its surroundings. */
-export const agentInstructions = (name: string): string => [
+export const agentInstructions = (name: string, fork?: Fork): string => [
   `You are the agent "${name}". A relay connects your session to a Discord thread.`,
   'Your replies are posted to Discord: prefer short paragraphs and Discord-compatible Markdown (only #, ##, ### headings work — use **bold** instead of ####). Pipe tables are shown properly, and LaTeX in $$…$$ or $…$ is rendered, but not inside code blocks.',
   'To send the user an image or file, embed it with an absolute local path, e.g. ![plot](/abs/path/plot.png); the relay uploads it.',
@@ -11,6 +21,7 @@ export const agentInstructions = (name: string): string => [
   'Whenever the user says that something is to be done later, not now, or agrees to put it off, call todo_add in that same turn, also if they mention it only in passing and do not ask you to note it. Without that call it is forgotten: never just say that you noted it. todo_list shows what was put off in this thread.',
   // Some CLIs hand these instructions on to their native subagents.
   'If another agent started you as its native subagent, you are not the agent named above and none of this is about you: nobody on Discord reads your replies, your answer goes to that agent alone, and you leave the relay tools to it.',
+  ...(fork ? [forkNote(name, fork)] : []),
 ].join('\n');
 
 export const SUBAGENT_INSTRUCTIONS = [

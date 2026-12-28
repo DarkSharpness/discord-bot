@@ -94,3 +94,11 @@ function span(minutes: number | null): string {
   if (!minutes) return 'Usage';
   return minutes >= 1440 ? `${Math.round(minutes / 1440)}-day` : `${Math.round(minutes / 60)}-hour`;
 }
+
+/**
+ * Parameters of `thread/inject_items`: instructions at the end of the conversation, without a turn. A fork keeps
+ * those of its original, at the start, until it compacts.
+ */
+export const noteItem = (threadId: string, text: string): Json => ({
+  threadId, items: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text }] }],
+});

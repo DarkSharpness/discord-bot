@@ -9,7 +9,7 @@ import { UserError } from '../../core/errors.ts';
 import { keep } from '../../host/keeper.ts';
 import { reporter, serve, type HostedCli, type Report } from '../hosted.ts';
 import type { Json } from '../journal-session.ts';
-import { contextReport, replyFrom, requestFrom, stepFrom, subagentLabel, textOf } from './protocol.ts';
+import { contextReport, noteItem, replyFrom, requestFrom, stepFrom, subagentLabel, textOf } from './protocol.ts';
 import type { Rpc } from '../rpc.ts';
 import { Commands } from './commands.ts';
 import { connect, endCommands } from './server.ts';
@@ -23,6 +23,8 @@ export interface HostConfig {
   cwd: string;
   /** The call that opens the thread: thread/start, thread/resume or thread/fork. */
   open: { method: string; params: Json };
+  /** Added to a thread that is a fork. */
+  note?: string;
 }
 
 class CodexHost implements HostedCli {
@@ -237,7 +239,7 @@ class CodexHost implements HostedCli {
 if (import.meta.main) {
   const [dir, lock] = process.argv.slice(2) as [string, string];
   process.chdir(dir);
-  const { command, name, cwd, open } = JSON.parse(readFileSync('host.json', 'utf8')) as HostConfig;
+  const { command, name, cwd, open, note } = JSON.parse(readFileSync('host.json', 'utf8')) as HostConfig;
   const log = openSync(join(dir, 'server.log'), 'a', 0o600);
   const server = keep(dir, lock, command, ['ignore', log, log]);
   const report = reporter(dir);
@@ -254,6 +256,7 @@ if (import.meta.main) {
     host = new CodexHost(rpc, report, { thread: thread.id, model, cwd });
     // Naming a thread also saves it, so that it can be resumed before its first message.
     await rpc.request('thread/name/set', { threadId: thread.id, name });
+    if (note) await rpc.request('thread/inject_items', noteItem(thread.id, note));
     report({ type: 'ready', session: thread.id });
     await serve(dir, host);
   } catch (error) {

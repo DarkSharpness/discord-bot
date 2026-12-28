@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Agent } from '../../src/core/agent.ts';
-import type { Backend, Event } from '../../src/core/backend.ts';
+import type { Backend, Event, LaunchSpec } from '../../src/core/backend.ts';
 import { Document } from '../../src/core/document.ts';
 import type { Input } from '../../src/core/input.ts';
 import { newRecord, type AgentRecord, type Display } from '../../src/core/record.ts';
@@ -47,7 +47,7 @@ export interface Relay {
 }
 
 /** An agent as the relay runs it, on real files, with everything shown collected in memory. */
-export async function relay(backend: Backend, dir: string, o: { record?: Partial<AgentRecord>; cwd?: string; mayStillPost?(input: Input): Promise<boolean>; show?(item: Display): Promise<void>; lockHolder?: typeof lockHolder } = {}): Promise<Relay> {
+export async function relay(backend: Backend, dir: string, o: { record?: Partial<AgentRecord>; cwd?: string; told?: Partial<Pick<LaunchSpec, 'instructions' | 'note'>>; mayStillPost?(input: Input): Promise<boolean>; show?(item: Display): Promise<void>; lockHolder?: typeof lockHolder } = {}): Promise<Relay> {
   const file = join(dir, 'agent.json');
   const document = await Document.load<AgentRecord>(file).catch(() =>
     new Document(file, newRecord({ id: randomUUID(), name: 'tester', backend: backend.name, cwd: o.cwd ?? dir, profile: 'trusted', ...o.record })));
@@ -57,7 +57,7 @@ export async function relay(backend: Backend, dir: string, o: { record?: Partial
     backend,
     dir,
     save: () => document.save(),
-    launchContext: () => ({ instructions: 'You are being tested. Answer as briefly as you can.', mcp: [], directory: join(dir, 'directory.json') }),
+    launchContext: () => ({ instructions: 'You are being tested. Answer as briefly as you can.', mcp: [], directory: join(dir, 'directory.json'), ...o.told }),
     mayStillPost: o.mayStillPost ?? (async () => true),
     show: async (item) => {
       await o.show?.(item);

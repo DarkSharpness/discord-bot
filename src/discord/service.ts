@@ -8,7 +8,7 @@ import type { Agent } from '../core/agent.ts';
 import type { Backend, LaunchSpec, McpServer, RunRef } from '../core/backend.ts';
 import { UserError } from '../core/errors.ts';
 import { Fleet } from '../core/fleet.ts';
-import type { Input } from '../core/input.ts';
+import { wasRead, type Input } from '../core/input.ts';
 import type { AgentRecord, Display } from '../core/record.ts';
 import { pendingTodos } from '../core/todo.ts';
 import type { BuildInfo } from '../host/build.ts';
@@ -17,7 +17,7 @@ import type { Tmux } from '../host/tmux.ts';
 import { readUsage, type ReadUsageOptions, type UsageResult } from '../host/usage.ts';
 import { ToolCalls } from '../tools/calls.ts';
 import { TOOL_SETS } from '../tools/index.ts';
-import { agentInstructions, SUBAGENT_INSTRUCTIONS } from '../tools/instructions.ts';
+import { agentInstructions, forkNote, SUBAGENT_INSTRUCTIONS } from '../tools/instructions.ts';
 import { notify, Supervisor, tellClosing } from '../tools/notices.ts';
 import { Access } from './access.ts';
 import { Archive } from './archive.ts';
@@ -169,7 +169,7 @@ export class Service {
 
   // ---- for the agents --------------------------------------------------------------
 
-  private launchContext(record: AgentRecord, run: RunRef): Pick<LaunchSpec, 'instructions' | 'mcp' | 'directory'> {
+  private launchContext(record: AgentRecord, run: RunRef): Pick<LaunchSpec, 'instructions' | 'note' | 'mcp' | 'directory'> {
     const directory = this.directoryFile(record.id);
     if (record.owner) return { instructions: SUBAGENT_INSTRUCTIONS, mcp: [], directory };
     if (record.run) this.calls.follow(this.c.fleet.get(record.id)!, run.dir);
@@ -182,7 +182,13 @@ export class Service {
       this.o.log(`${record.name}: MCP server "${name}" is not configured`);
       return [];
     });
-    return { instructions: agentInstructions(record.name), mcp: [own('relay'), ...optional], directory };
+    const { name, fork, start, inputs } = record;
+    return {
+      instructions: agentInstructions(name, fork),
+      ...(fork && start.type === 'fork' && !inputs.some(wasRead) && { note: forkNote(name, fork) }),
+      mcp: [own('relay'), ...optional],
+      directory,
+    };
   }
 
   private async mayStillPost(agent: Agent, { origin, text }: Input): Promise<boolean> {

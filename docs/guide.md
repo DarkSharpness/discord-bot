@@ -65,7 +65,8 @@
 
 - `/ask 问题`：由当前对话的**副本**回答。它不会被打断，这次问答也不进入它的上下文。副本看得到目前为止的对话，但看不到它正在做的那一步。加 `private:true` 只有你看得到。
 - 答案下面的 **🔀 Continue in a thread**：以这次问答为起点开一个新子区。
-- `/fork [name] [prompt] [channel]`：带着当前对话的全部上下文分出一个新 agent，由发起 fork 的人管理，继承 `model`、`effort`、`mode`、`mcps`、`listen` 和头像。新旧子区互相带链接。
+- `/fork [name] [prompt] [channel] [native]`：带着当前对话的全部上下文分出一个新 agent，由发起 fork 的人管理，继承 `model`、`effort`、`mode`、`mcps`、`listen` 和头像。新旧子区互相带链接。
+  - 新 agent 会知道自己是副本：分出来之前没做完的事、后台任务和批准都属于原 agent。加 `native:true` 就不告诉它，和 CLI 自己的 fork 一样。
 - 右键（手机上长按）它某一轮的回复，选「应用」里的 **🔀 Fork from here**：从那一轮结束的地方分出新 agent，原子区不变。
 
 ## 4. 多 agent 协作

@@ -7,7 +7,7 @@
 //
 // Prompts: "reply WORD", "sleep MS WORD", "ask", "allow", "lose" (accepts steers
 // but never reads them), "fail", "both" (one command in the background, then one it
-// waits for), "hang up" (closes all connections, but goes on). Anything else is answered with "ok".
+// waits for), "injected" (what was injected), "hang up" (closes all connections, but goes on). Anything else is answered with "ok".
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -25,6 +25,8 @@ class Thread {
   model: string;
   effort: string | undefined;
   turns: Json[] = [];
+  /** Items injected into this thread since it was opened. */
+  injected: string[] = [];
   active: { turn: Json; words: string[]; steered: Json[]; timer?: NodeJS.Timeout; request?: Json } | undefined;
   private readonly tell: Send;
   private readonly ask: Send;
@@ -97,6 +99,8 @@ class Thread {
         return this.request('item/commandExecution/requestApproval', { itemId: 'c', command: 'rm x', commandActions: [], reason: 'outside the sandbox' });
       case 'fail':
         return later(0, () => this.end('failed', { message: 'usage limit' }));
+      case 'injected':
+        return later(0, () => this.say(JSON.stringify(this.injected)));
       case 'settings':
         return later(0, () => this.say(JSON.stringify({ model: this.model, effort: this.effort ?? null })));
       default:
@@ -177,6 +181,9 @@ function call(method: string, params: Json): Json {
       const last = params.lastTurnId ? turns.findIndex((t) => t.id === params.lastTurnId) + 1 : turns.length;
       return open(randomUUID(), params, turns.slice(0, last));
     }
+    case 'thread/inject_items':
+      thread!.injected.push(...params.items.map(({ role, content }: Json) => `${role}: ${content[0].text}`));
+      return {};
     case 'thread/name/set': thread!.save(); return {};
     case 'thread/turns/list': return { data: saved(params.threadId).reverse() };
     case 'thread/compact/start': setImmediate(() => thread!.compact()); return {};

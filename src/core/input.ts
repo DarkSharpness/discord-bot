@@ -46,6 +46,9 @@ export type Verdict = 'arrived' | 'again' | 'drop';
 /** The agent has not got it yet. */
 export const isWaiting = ({ state }: Input): boolean => state.type === 'queued' || (state.type === 'sending' && !!state.held);
 
+/** The agent has got it, whatever came of it. */
+export const wasRead = ({ state }: Input): boolean => state.type === 'read' || state.type === 'done' || state.type === 'interrupted';
+
 const SETTLED = new Set<InputState['type']>(['done', 'interrupted', 'recalled', 'failed']);
 export const isSettled = (input: Input): boolean => SETTLED.has(input.state.type);
 

@@ -90,7 +90,8 @@ export function commandDefinitions(kinds: string[]) {
       .setDescription("Start a new agent in its own thread from a copy of this agent's conversation")
       .addStringOption((o) => o.setName('name').setDescription('Name for the fork (default: <name>-fork)'))
       .addStringOption((o) => o.setName('prompt').setDescription('First message for the fork'))
-      .addStringOption((o) => o.setName('channel').setDescription('Target channel for the fork thread (default: this channel)').setAutocomplete(true)),
+      .addStringOption((o) => o.setName('channel').setDescription('Target channel for the fork thread (default: this channel)').setAutocomplete(true))
+      .addBooleanOption((o) => o.setName('native').setDescription('Do not tell the fork that it is one (default: false)')),
     new SlashCommandBuilder()
       .setName('peers')
       .setDescription('Owner only: link agents across servers or private threads, and allow local sessions')

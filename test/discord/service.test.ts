@@ -12,6 +12,7 @@ import { temporary, until } from '../support/agent.ts';
 import { FakeChannel, FakeGuild, FakeMessage, type FakeThread } from '../support/discord.ts';
 import { Desk, shows } from '../support/service.ts';
 import type { Agent } from '../../src/core/agent.ts';
+import type { LaunchSpec } from '../../src/core/backend.ts';
 
 function test(title: string, body: (d: Desk, dir: string) => Promise<void>): void {
   it(title, async () => {
@@ -441,6 +442,39 @@ describe('managing agents', { concurrency: 4 }, () => {
 
     const asked = await d.use(room, 'bob', 'ask', { question: 'why?' });
     assert.match(asked.replies.at(-1)!, /side question to \*\*one\*\*[\s\S]*> why\?/);
+  });
+
+  test('a fork is told so until it has read something, also after /close and /resume; a native one is not', async (d) => {
+    const { room } = await d.agent('one', { options: { prompt: 'reply FIRST' } });
+    await shows(room, /\nFIRST$/);
+    const fake = d.service['o'].backends.get('fake')!;
+    const launch = fake.launch.bind(fake);
+    const specs: LaunchSpec[] = [];
+    fake.launch = (spec) => { specs.push(spec); return launch(spec); };
+    const made = async (options: Record<string, string | boolean>) => {
+      await d.use(room, 'bob', 'fork', options);
+      const thread = d.service.threads.all.at(-1)!;
+      await until(() => thread.agent.status === 'idle', 'the fork');
+      return { thread, room: d.client.channels.cache.get(thread.id) as FakeThread };
+    };
+
+    const copy = await made({ name: 'copy' });
+    assert.match(specs[0]!.note!, /^You are "copy", a fork of the agent "one"/);
+    assert.ok(specs[0]!.instructions.endsWith(specs[0]!.note!));
+    await d.use(copy.room, 'bob', 'restart');
+    assert.equal(specs[1]!.note, specs[0]!.note);
+    await d.say(copy.room, 'bob', '<@bot> reply READ');
+    await shows(copy.room, /READ$/);
+    await d.use(copy.room, 'bob', 'close');
+    await d.use(copy.room, 'bob', 'resume');
+    await until(() => specs.length === 3, 'the start');
+    assert.deepEqual([specs[2]!.start.type, specs[2]!.note], ['resume', undefined]);
+    assert.equal(specs[2]!.instructions, specs[0]!.instructions);
+
+    const native = await made({ name: 'plain', native: true });
+    const { note, instructions } = specs[3]!;
+    assert.deepEqual([note, /fork of/.test(instructions), native.thread.agent.record.fork], [undefined, false, undefined]);
+    assert.match(native.room.text, /not told that it is a fork/);
   });
 
   test('/config shows and changes model and effort, and forks take them over', async (d) => {

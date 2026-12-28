@@ -65,7 +65,7 @@ export const fork: Command = async (c, i) => {
   const denial = prompt && c.access.denial(source, user, prompt);
   if (denial) throw new UserError(denial);
   await i.deferReply(PRIVATE);
-  const made = await c.threads.fork(source, { type: 'fork', session }, { user, name: text(i, 'name'), to: text(i, 'channel') });
+  const made = await c.threads.fork(source, { type: 'fork', session }, { user, name: text(i, 'name'), to: text(i, 'channel'), native: i.options.getBoolean('native') ?? false });
   await begin(made, prompt, user);
   return i.editReply(`🔀 Forked **${name}** → <#${made.id}>`);
 };
@@ -83,7 +83,7 @@ export async function forkHere(c: Context, i: MessageContextMenuCommandInteracti
 
 /** Under an /ask answer: go on with the copy that gave it. */
 export async function continueCopy(c: Context, source: AgentThread, session: string, user: string): Promise<AgentThread> {
-  const made = await c.threads.fork(source, { type: 'fork', session }, { user });
+  const made = await c.threads.fork(source, { type: 'fork', session }, { user, aside: true });
   await begin(made, undefined, user);
   return made;
 }

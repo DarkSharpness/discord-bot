@@ -22,7 +22,7 @@ export interface AgentOptions {
   dir: string;
   save(): Promise<void>;
   /** What each launch gets from the rest of the relay. */
-  launchContext(record: AgentRecord, run: RunRef): Pick<LaunchSpec, 'instructions' | 'mcp' | 'directory'>;
+  launchContext(record: AgentRecord, run: RunRef): Pick<LaunchSpec, 'instructions' | 'note' | 'mcp' | 'directory'>;
   /** Checked again just before an input is sent: its sender may have lost access. */
   mayStillPost(input: Input): Promise<boolean>;
   /** Show one item. If it throws, the item is shown again later. */
@@ -114,7 +114,8 @@ export class Agent {
       // Earlier runs have ended and their journals were read.
       await rm(join(this.o.dir, 'runs'), { recursive: true, force: true });
       await mkdir(ref.dir, { recursive: true, mode: 0o700 });
-      const start = record.session ? { type: 'resume' as const, session: record.session } : record.start;
+      const copyOf = record.start.type === 'fork' ? record.start.session : undefined;
+      const start = record.session ? { type: 'resume' as const, session: record.session, ...(copyOf && { copyOf }) } : record.start;
       const { name, cwd, model, effort, profile } = record;
       const session = await this.backend.launch({ run: ref, start, name, cwd, model, effort, profile, ...this.o.launchContext(record, ref) });
       this.follow(session, run);

@@ -50,6 +50,13 @@ export interface Watch {
   until: number;
 }
 
+export interface Fork {
+  /** Name of the original at that time. */
+  of: string;
+  /** It goes on from the answer to a side question (/ask). */
+  aside?: true;
+}
+
 export interface AgentRecord {
   id: AgentId;
   name: string;
@@ -63,6 +70,8 @@ export interface AgentRecord {
   mcps: string[];
   /** How the first process starts. Afterwards `session` is resumed. */
   start: Start;
+  /** Set for a fork that is told so. */
+  fork?: Fork;
   session?: SessionId;
   run?: Run;
   /** The untested CLI version its thread was told about. */

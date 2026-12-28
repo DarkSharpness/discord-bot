@@ -11,7 +11,7 @@ import type { Tmux } from '../../host/tmux.ts';
 import { HostedSession } from '../hosted-session.ts';
 import type { Json } from '../journal-session.ts';
 import { SOCKET, type HostConfig } from './host.ts';
-import { formatLimits } from './protocol.ts';
+import { formatLimits, noteItem } from './protocol.ts';
 import { withServer } from './server.ts';
 
 const TESTED = ['0.180.0'];
@@ -60,7 +60,7 @@ export class CodexBackend implements Backend {
   async launch(spec: LaunchSpec): Promise<Session> {
     const { run, cwd, name } = spec;
     await mkdir(run.dir, { recursive: true, mode: 0o700 });
-    const config: HostConfig = { command: [this.binary, 'app-server', '--listen', `unix://${SOCKET}`, ...this.args], name, cwd, open: openCall(spec) };
+    const config: HostConfig = { command: [this.binary, 'app-server', '--listen', `unix://${SOCKET}`, ...this.args], name, cwd, open: openCall(spec), ...(spec.start.type === 'fork' && { note: spec.note }) };
     await writeFile(join(run.dir, 'host.json'), JSON.stringify(config, null, 2), { mode: 0o600 });
     const { dir, lock, tmux } = run;
     await startRun(this.tmux, run, { name: 'server', cwd: dir, env: {}, command: locked(lock, [process.execPath, HOST, dir, lock]) });
@@ -95,10 +95,10 @@ export class CodexBackend implements Backend {
     return withServer(this.binary, cwd, { onNotification }, async (rpc) => {
       const { thread } = await rpc.request('thread/fork', {
         threadId: session, cwd, excludeTurns: true, sandbox: 'read-only', approvalPolicy: 'never',
-        developerInstructions: ASK_INSTRUCTIONS,
         ...(clean.model && { model: clean.model }),
         ...(clean.effort && { config: { model_reasoning_effort: clean.effort } }),
       });
+      await rpc.request('thread/inject_items', noteItem(thread.id, ASK_INSTRUCTIONS));
       await rpc.request('turn/start', { threadId: thread.id, input: [{ type: 'text', text: question, text_elements: [] }] });
       const late = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Codex did not answer in time.')), ASK_MS).unref());
       const { status, error } = await Promise.race([ended, late]);

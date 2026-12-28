@@ -10,6 +10,7 @@ import { untestedVersion } from '../../host/process.ts';
 import { kept, startRun } from '../../host/run.ts';
 import type { Tmux } from '../../host/tmux.ts';
 import { askCopy, copyUpTo } from './headless.ts';
+import { noteOutput, onPrompt, quote, sayOnce } from './note.ts';
 import { localSessions } from './registry.ts';
 import { ClaudeSession } from './session.ts';
 
@@ -25,7 +26,6 @@ export const INHERITED_IDENTITY = /^(CLAUDECODE|CLAUDE_CODE_\w+|CLAUDE_PID|CLAUD
 
 const MODES: Record<Profile, string> = { plan: 'plan', trusted: 'auto' };
 
-const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 const command = (...argv: string[]) => argv.map(quote).join(' ');
 
 export class ClaudeBackend implements Backend {
@@ -46,12 +46,12 @@ export class ClaudeBackend implements Backend {
     await mkdir(run.dir, { recursive: true, mode: 0o700 });
     // A copy of its own: an update of the relay must not change a mod that is loaded.
     await cp(MOD, join(run.dir, 'mod'), { recursive: true });
-    const settings = await this.write(run, 'settings.json', { hooks: hooks(spec.directory) });
+    const settings = await this.write(run, 'settings.json', { hooks: { ...hooks(spec.directory), ...(spec.note && (await this.noteOnce(run, spec.note))) } });
     const mcp = await this.write(run, 'mcp.json', { mcpServers: Object.fromEntries(spec.mcp.map(({ name, command, args, env }) => [name, { type: 'stdio', command, args, env }])) });
     await this.write(run, 'run.json', { cwd });
     const allowed = spec.mcp.filter((m) => m.autoApprove).map((m) => `mcp__${m.name}`);
     // Claude Code deletes old conversations.
-    const lost = spec.start.type === 'resume' && !(await isSaved(spec.start.session));
+    const lost = spec.start.type === 'resume' && !(await isSaved(spec.start.session)) && !(await isUnusedCopy(spec.start));
     const argv = [
       this.binary,
       '--plugin-dir', join(run.dir, 'mod'),
@@ -74,11 +74,19 @@ export class ClaudeBackend implements Backend {
     switch (start.type) {
       case 'new': return ['--session-id', randomUUID()];
       // A session is saved with its first message; until then its id is still free.
-      case 'resume': return [(await isSaved(start.session)) ? '--resume' : '--session-id', start.session];
+      case 'resume':
+        if (await isSaved(start.session)) return ['--resume', start.session];
+        if (await isUnusedCopy(start)) return ['--resume', start.copyOf!, '--fork-session', '--session-id', start.session];
+        return ['--session-id', start.session];
       case 'fork':
         if (start.at) return ['--resume', await copyUpTo(this.binary, { session: start.session, cwd, model }, start.at)];
         return ['--resume', start.session, '--fork-session', '--session-id', randomUUID()];
     }
+  }
+
+  /** The first prompt takes the note with it. */
+  private async noteOnce(run: RunRef, note: string): Promise<object> {
+    return onPrompt(sayOnce(await this.write(run, 'note.json', noteOutput(note))));
   }
 
   private async write(run: RunRef, name: string, content: object): Promise<string> {
@@ -121,6 +129,9 @@ async function isSaved(session: SessionId): Promise<boolean> {
   const directories = await readdir(projects).catch(() => []);
   return directories.some((directory) => existsSync(join(projects, directory, `${session}.jsonl`)));
 }
+
+/** A copy that was stopped before its first message is made again. */
+const isUnusedCopy = async ({ copyOf }: { copyOf?: SessionId }): Promise<boolean> => !!copyOf && isSaved(copyOf);
 
 function hooks(directory: string): object {
   const run = (timeout: number, ...argv: string[]) => ({ hooks: [{ type: 'command', command: command(process.execPath, ...argv), timeout }] });

@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { ASK_INSTRUCTIONS, type Point, type SessionId, type SessionRef } from '../../core/backend.ts';
 import { runToEnd } from '../../host/process.ts';
+import { noteOutput, onPrompt, quote } from './note.ts';
 
 const TIMEOUT_MS = 10 * 60_000;
 
@@ -31,7 +32,7 @@ async function continueCopy(binary: string, { session, cwd, model, effort }: Ses
 }
 
 export const askCopy = (binary: string, ref: SessionRef, question: string) =>
-  continueCopy(binary, ref, question, READ_ONLY_TOOLS, ['--append-system-prompt', ASK_INSTRUCTIONS]);
+  continueCopy(binary, ref, question, READ_ONLY_TOOLS, ['--settings', JSON.stringify({ hooks: onPrompt(`printf %s ${quote(JSON.stringify(noteOutput(ASK_INSTRUCTIONS)))}`) })]);
 
 /**
  * A copy that ends at `at`. The interactive CLI ignores --resume-session-at [T

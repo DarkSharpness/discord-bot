@@ -167,9 +167,13 @@ describe('Codex: its own features', { concurrency: 4 }, () => {
     assert.notEqual(answer.session, session);
     assert.deepEqual(await h.backend.models(), [{ value: 'stand-in', label: 'Stand-in — none', efforts: ['low', 'medium', 'high'] }]);
     await using tmp = await temporary();
-    const fork = await relay(h.backend, tmp.dir, { record: { start: { type: 'fork', session, at: point! } } });
+    const fork = await relay(h.backend, tmp.dir, { told: { note: 'You are a fork.' }, record: { start: { type: 'fork', session, at: point! } } });
     await fork.agent.start();
     await until(() => fork.agent.status === 'idle', 'the fork');
+    await fork.agent.post({ id: 'injected', origin: person, text: 'injected', files: [] });
+    await reaches(fork, 'injected', 'done');
+    assert.equal(fork.texts().at(-1), '["developer: You are a fork."]');
+    assert.match((await h.backend.ask({ session, cwd: '/' }, 'injected')).text, /^\["developer: You are answering a read-only side question/);
     assert.notEqual(fork.agent.record.session, session);
     await fork.agent.stop();
     fork.agent.detach();

@@ -105,6 +105,12 @@ struct Caps {
 A `RunRef` names one process: its directory (journals, settings, sockets), the agent's lock and the tmux
 session. It is stored before the process is started, so a relay that dies in between finds the process again.
 
+**Forks.** A copied conversation reads as if the agent were the original: its unfinished work, its background tasks,
+the approvals it got. So a fork is told what it is (`forkNote`), in the CLI's own channels for instructions and never
+as a message that somebody could have typed: in its system prompt, which is what survives compactions, and, where a CLI
+keeps the original's until then, once more at the end of the copy (`LaunchSpec.note`). A message would not
+survive, and a change at the head alone would come too late. `/fork native:true` tells it nothing.
+
 The mode is chosen at `/new`. Model and effort can be changed with `/config` at any time; the running turn is not
 affected, and no process is restarted. Codex takes them with `turn/start`, Agy as options of the session. Claude's own
 `/model` and `/effort` would also change the default of every new session on the machine, so the mod names them in each
@@ -354,6 +360,11 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
   and the relay has its own context report.
 - The interactive CLI ignores `--resume-session-at`, so a fork at a point is made by one short turn in print
   mode. [T] It leaves a marker message in the fork.
+- **Instructions.** The system prompt is recorded with the first request and sent as recorded until the conversation
+  is compacted; `--append-system-prompt` at a later launch, or for a fork, has no effect before that. [T] What a fork
+  or a side question has to know at once is added to its first prompt by a `UserPromptSubmit` hook. The cached
+  conversation before it stays valid. [T]
+- A fork is saved with its first message. If it is stopped before that, it is made again from the original. [T]
 
 ### 8.2 Codex
 
@@ -366,6 +377,8 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
   steers [T], which does no harm: the receipt names the turn.
 - An accepted input can still be lost when its turn is interrupted. [T] If a turn ends and our input was not
   seen in the conversation, the host reports `InputReturned`, or `InputRejected` if the turn failed.
+- A fork keeps the instructions of its original until it is compacted. [T] So the host adds what a fork has to know
+  with `thread/inject_items`, as a developer message at the end, which starts no turn; `/ask` does the same. [T]
 - After a crash, the history of the thread is read through a short-lived app-server of its own. [T]
 - A thread is saved with its first message, or when it is named. The host names it at once, so that an unused
   agent can be resumed. [T]

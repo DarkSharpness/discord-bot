@@ -1,11 +1,12 @@
 // The Claude backend without Claude: its journals, bridge and hook script.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { describe, it } from 'node:test';
+import { noteOutput, sayOnce } from '../../src/backends/claude/note.ts';
 import { ClaudeSession } from '../../src/backends/claude/session.ts';
 import type { Event, Request } from '../../src/core/backend.ts';
 import type { Input } from '../../src/core/input.ts';
@@ -25,6 +26,16 @@ function ended(dir: string, events: object[]): ClaudeSession {
 
 const input: Input = { id: 'a', origin: person, text: 'hi', files: [], at: 0, state: { type: 'queued' } };
 const own = { kind: 'plugin', name: 'discord-relay', asUser: true };
+
+it('a note goes with the first prompt only, whatever it contains', async () => {
+  await using tmp = await temporary("it's a run ");
+  const file = join(tmp.dir, 'note.json');
+  const note = `Don't "$(touch x)" \\ é`;
+  writeFileSync(file, JSON.stringify(noteOutput(note)));
+  const run = () => execFileSync('sh', ['-c', sayOnce(file)], { encoding: 'utf8' });
+  assert.equal(JSON.parse(run()).hookSpecificOutput.additionalContext, note);
+  assert.equal(run(), '');
+});
 
 describe('lookup after the process ended', () => {
   const history = (dir: string, rows: object[]) => {

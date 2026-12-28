@@ -52,7 +52,8 @@ export interface RunRef {
 
 export type Start =
   | { type: 'new' }
-  | { type: 'resume'; session: SessionId }
+  /** `copyOf`: it began as a copy of that one, and may not be saved yet. */
+  | { type: 'resume'; session: SessionId; copyOf?: SessionId }
   /** Continue a copy; the original is not touched. `at`: only up to that point. */
   | { type: 'fork'; session: SessionId; at?: Point };
 
@@ -66,6 +67,11 @@ export interface LaunchSpec {
   profile: Profile;
   /** Appended to the CLI's own system prompt. */
   instructions: string;
+  /**
+   * For a fork that has not read anything yet: told once, by the CLI and not as a message of anybody, after the
+   * copied conversation. A CLI that keeps the instructions of the original until it compacts needs it.
+   */
+  note?: string;
   mcp: McpServer[];
   /** JSON file listing the sessions native cross-agent messages may reach. */
   directory: string;
