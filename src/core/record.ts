@@ -77,8 +77,8 @@ export type Display =
   | { type: 'untested-version'; version: string }
   /** `by`: a person; otherwise the agent did it. */
   | { type: 'todo'; id: number; what: 'added' | 'changed' | TodoStatus; text: string; by?: string }
-  /** What a subagent has to say to its owner. `id` names the message it answers. */
-  | { type: 'answer'; id: InputId; text: string; outcome: Outcome; error?: string };
+  /** What a subagent has to say to its owner. `id` names the message it answers; `replyTo` marks a forwarded sibling turn. */
+  | { type: 'answer'; id: InputId; text: string; outcome: Outcome; error?: string; replyTo?: string };
 
 /** The agent wants to hear once when another one needs a look. */
 export interface Watch {

@@ -134,7 +134,7 @@ describe('spawn_agent, stop_agent, list_agents', { concurrency: 4 }, () => {
       from: 'lead',
     });
     const subProc = [...w.machine.processes.values()].find((p) => p.session === sub.record.session)!;
-    assert.match(subProc.instructions ?? '', /You are the subagent "sub:fake-1", working for the parent agent "lead"[\s\S]*relay\.list_agents, relay\.send_message[\s\S]*never wait or poll for a reply, end your turn\.[\s\S]*<system-prompt-file path="[^"]*audit\.md">\nCheck invariants\.\n<\/system-prompt-file>\nRead-only auditor\.\n<\/agent-instructions>$/);
+    assert.match(subProc.instructions ?? '', /You are the subagent "sub:fake-1", working for the parent agent "lead"[\s\S]*relay\.list_agents, relay\.send_message[\s\S]*never wait or poll for a reply, end your turn\.[\s\S]*Message a sibling only if your parent told you to, or to answer its question\. Keep messages and reports short, with no thanks or acknowledgements\.[\s\S]*<system-prompt-file path="[^"]*audit\.md">\nCheck invariants\.\n<\/system-prompt-file>\nRead-only auditor\.\n<\/agent-instructions>$/);
   });
 
   test('stops what it started and itself, nobody else', async (w) => {
@@ -342,7 +342,7 @@ describe('spawn_subagent', { concurrency: 4 }, () => {
       ['sub:coder', 'FINAL_CONCLUSION'],
       ['sub:coder', 'BY_NAME'],
       ['sub:coder', 'BY_ID'],
-      ['sub:reviewer', 'TEAL_FALLBACK'],
+      ['sub:reviewer', '(Reply to sub:coder, which did not get it.)\nTEAL_FALLBACK'],
     ]);
 
     // Interrupted sibling turn notifies the parent even if it had not sent a message (fix B).
@@ -350,7 +350,7 @@ describe('spawn_subagent', { concurrency: 4 }, () => {
     await until(() => reviewer.status === 'working', 'reviewer working before interrupt');
     await w.call(a, 'stop_agent', { name: 'sub:reviewer' });
     const afterInterrupt = await got(a, 'subagent', 7);
-    assert.match(afterInterrupt.at(-1)!.text, /sub:reviewer did not finish \(interrupted\)/);
+    assert.match(afterInterrupt.at(-1)!.text, /sub:reviewer did not finish \(interrupted\) while handling a message from sub:coder/);
 
     // Sibling wake obeys parent's maxSubagents limit.
     w.limits.subagents = 1;

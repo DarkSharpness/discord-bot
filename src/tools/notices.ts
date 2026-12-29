@@ -24,13 +24,16 @@ export async function notify(fleet: Fleet, agent: Agent, item: Display): Promise
   });
 }
 
-async function answer(fleet: Fleet, subagent: Agent, { id, text, outcome, error }: Extract<Display, { type: 'answer' }>): Promise<void> {
+async function answer(fleet: Fleet, subagent: Agent, { id, text, outcome, error, replyTo }: Extract<Display, { type: 'answer' }>): Promise<void> {
   const { name, owner } = subagent.record;
   const words = text || '(It said nothing.)';
+  const body = outcome === 'answered'
+    ? (replyTo ? `(Reply to ${replyTo}, which did not get it.)\n${words}` : words)
+    : `${name} did not finish (${error ?? outcome})${replyTo ? ` while handling a message from ${replyTo}` : ''}. Its last words were:\n${words}`;
   await fleet.get(owner!)?.post({
     id: `answer-${id}`,
     origin: { type: 'subagent', id: subagent.record.id, name },
-    text: outcome === 'answered' ? words : `${name} did not finish (${error ?? outcome}). Its last words were:\n${words}`,
+    text: body,
     files: [],
   });
 }

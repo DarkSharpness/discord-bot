@@ -549,7 +549,11 @@ export class Agent {
   /** A subagent answers with its last words, once nothing it started is still running. */
   private answerOwner(outcome: Outcome, error?: string): void {
     const { record } = this;
-    for (const id of record.unanswered ?? []) this.display({ type: 'answer', id, text: record.said ?? '', outcome, ...(error && { error }) });
+    for (const id of record.unanswered ?? []) {
+      const origin = record.inputs.find((i) => i.id === id)?.origin;
+      const replyTo = origin?.type === 'agent' ? origin.name : undefined;
+      this.display({ type: 'answer', id, text: record.said ?? '', outcome, ...(error && { error }), ...(replyTo && { replyTo }) });
+    }
     delete record.unanswered;
   }
 
