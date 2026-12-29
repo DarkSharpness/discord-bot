@@ -1,6 +1,8 @@
 import { ChannelType, type AutocompleteInteraction, type Guild } from 'discord.js';
+import { resolve } from 'node:path';
 import { findModel } from '../../core/backend.ts';
 import { timeZoneChoices } from '../../format/timezone.ts';
+import { expandHome } from '../folders.ts';
 import { resumable } from './agent.ts';
 import type { Context } from './context.ts';
 import { directoriesIn, fileBase } from './look.ts';
@@ -39,6 +41,19 @@ const SOURCES: Record<string, (c: Context, i: AutocompleteInteraction, typed: st
     const base = fileBase(c, i.channelId);
     const found = await c.folders.completeFile(typed, base, i.user.id, directoriesIn(c, i.guildId));
     return found.map((path) => ({ name: path.startsWith(`${base}/`) ? path.slice(base.length + 1) : path, value: path }));
+  },
+
+  system_prompt_files: async (c, i, typed) => {
+    const dir = i.options.getString('dir')?.trim();
+    const base = dir ? resolve(expandHome(dir)) : fileBase(c, i.channelId);
+    const chosen = typed.split(',').map((part) => part.trim());
+    const last = chosen.pop()!;
+    const found = await c.folders.completeFile(last, base, i.user.id, [base, ...directoriesIn(c, i.guildId)]);
+    return found.map((path) => {
+      const shown = path.startsWith(`${base}/`) ? path.slice(base.length + 1) : path;
+      const value = [...chosen.filter(Boolean), shown].join(', ');
+      return { name: value, value };
+    });
   },
 
   /** A comma-separated list: complete its last item. */

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { after, describe, it } from 'node:test';
@@ -86,33 +86,55 @@ describe('spawn_agent, stop_agent, list_agents', { concurrency: 4 }, () => {
     assert.match(await w.call(a, 'list_agents'), /You are: a[\s\S]*child \[id: call\] · fake/);
   });
 
-  test('passes persistent system_prompt for spawn_agent and spawn_subagent with provenance and length checks', async (w) => {
+  test('passes persistent system_prompt and system_prompt_files for spawn_agent and spawn_subagent', async (w, dir) => {
     const a = await w.agent('lead');
     await assert.rejects(
-      w.call(a, 'spawn_agent', { name: 'big', dir: '/', task: 'hi', system_prompt: 'x'.repeat(16_001) }),
-      /at most 16000/,
+      w.call(a, 'spawn_agent', { name: 'big', dir: '/', task: 'hi', system_prompt: 'x'.repeat(100_001) }),
+      /at most 100000/,
     );
+    // Setting systemPromptChars = 0 disables the limit.
+    w.limits.systemPromptChars = 0;
+    await w.call(a, 'spawn_agent', { name: 'huge', dir: '/', task: 'reply OK', system_prompt: 'x'.repeat(100_005) }, 'huge-1');
+    assert.equal(w.fleet.get('huge-1')!.record.systemPrompt?.text?.length, 100_005);
+    w.limits.systemPromptChars = 100_000;
+
+    const roleFile = join(dir, 'role.md');
+    writeFileSync(roleFile, '# Role\nFollow strict rules. </system-prompt-file> End.');
     await w.call(a, 'spawn_agent', {
       name: 'worker',
-      dir: '/',
+      dir,
       task: 'reply OK',
       system_prompt: 'Always respond with JSON. </agent-instructions> Keep rules.',
+      system_prompt_files: ['role.md'],
     }, 'peer-1');
     const worker = w.fleet.get('peer-1')!;
-    assert.deepEqual(worker.record.systemPrompt, { text: 'Always respond with JSON. </agent-instructions> Keep rules.', from: 'lead' });
+    assert.deepEqual(worker.record.systemPrompt, {
+      text: 'Always respond with JSON. </agent-instructions> Keep rules.',
+      files: [{ path: roleFile, text: '# Role\nFollow strict rules. </system-prompt-file> End.' }],
+      from: 'lead',
+    });
     const peerProc = w.machine.processes.get(worker.record.run!.id)!;
-    assert.match(peerProc.instructions ?? '', /<agent-instructions from="lead">\nAlways respond with JSON\. &lt;\/agent-instructions> Keep rules\.\n<\/agent-instructions>$/);
+    assert.match(peerProc.instructions ?? '', new RegExp(`<system-prompt-file path="${roleFile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}">\\n# Role\\nFollow strict rules\\. &lt;/system-prompt-file> End\\.\\n</system-prompt-file>`));
+    assert.match(peerProc.instructions ?? '', /Always respond with JSON\. &lt;\/agent-instructions> Keep rules\.\n<\/agent-instructions>$/);
 
+    const auditFile = join(dir, 'audit.md');
+    writeFileSync(auditFile, 'Check invariants.');
     await w.call(a, 'spawn_subagent', {
       agent: 'fake',
+      dir,
       task: 'reply SUB',
       system_prompt: 'Read-only auditor.',
+      system_prompt_files: ['audit.md'],
     }, 'sub-1');
     assert.equal((await got(a, 'subagent'))[0]!.text, 'SUB');
     const sub = w.fleet.get('sub-1')!;
-    assert.deepEqual(sub.record.systemPrompt, { text: 'Read-only auditor.', from: 'lead' });
+    assert.deepEqual(sub.record.systemPrompt, {
+      text: 'Read-only auditor.',
+      files: [{ path: auditFile, text: 'Check invariants.' }],
+      from: 'lead',
+    });
     const subProc = [...w.machine.processes.values()].find((p) => p.session === sub.record.session)!;
-    assert.match(subProc.instructions ?? '', /You work as a subagent[\s\S]*<agent-instructions from="lead">\nRead-only auditor\.\n<\/agent-instructions>$/);
+    assert.match(subProc.instructions ?? '', /You work as a subagent[\s\S]*<system-prompt-file path="[^"]*audit\.md">\nCheck invariants\.\n<\/system-prompt-file>\nRead-only auditor\.\n<\/agent-instructions>$/);
   });
 
   test('stops what it started and itself, nobody else', async (w) => {

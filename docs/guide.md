@@ -16,7 +16,7 @@
 - `mode:` 是权限档位：
   - `trusted`（默认）：Claude 用 `auto` 模式，Codex 和 agy 不再逐条询问权限。
   - `plan`：Claude 和 agy 用自带的计划模式，Codex 用只读沙箱。外部工具和其他 agent 仍可能有写权限。
-- `mcps:` 挂载可选的 MCP 服务器，`prompt:` 是第一条消息，`system_prompt:` 追加到系统提示词末尾（压缩上下文后仍会保留）。
+- `mcps:` 挂载可选的 MCP 服务器，`prompt:` 是第一条消息，`system_prompt:` / `system_prompt_files:` 追加到系统提示词末尾（支持逗号分隔多个本机文本文件，初始化时读入全文快照并附绝对路径，压缩上下文后仍会保留）。
 
 ## 2. 和它说话
 

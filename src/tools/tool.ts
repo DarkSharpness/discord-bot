@@ -5,7 +5,7 @@ import { UserError } from '../core/errors.ts';
 import type { Fleet } from '../core/fleet.ts';
 import type { AgentId } from '../core/input.ts';
 import type { Input } from '../core/input.ts';
-import type { SystemPrompt } from '../core/record.ts';
+import type { SystemPrompt, SystemPromptFile } from '../core/record.ts';
 
 export interface Limits {
   /** Agent messages an agent accepts within the window. A person writing to it starts a new one. */
@@ -16,6 +16,8 @@ export interface Limits {
   subagents: number;
   /** How long a subagent may work on one message. */
   subagentMs: number;
+  /** Maximum total characters for custom system_prompt + system_prompt_files (0 = unlimited). */
+  systemPromptChars?: number;
 }
 
 export interface NewAgent {
@@ -47,6 +49,8 @@ export interface ToolHost {
   link(agent: Agent, message: string): string | undefined;
   /** The directory `path` means for `by`, if it may start something there. */
   directory(by: Agent, path: string): Promise<string>;
+  /** Read text files to snapshot into a new agent or subagent's system prompt. */
+  readPromptFiles(by: Agent, paths: readonly string[], base: string): Promise<SystemPromptFile[]>;
 }
 
 export interface ReadableSession {
@@ -92,6 +96,19 @@ export interface Tool {
 export function optional(args: Arguments, key: string): string | undefined {
   const value = args[key];
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
+export function stringList(args: Arguments, key: string): string[] | undefined {
+  const value = args[key];
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) throw new UserError(`${key} must be an array of strings.`);
+  const items: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') throw new UserError(`${key} must contain only strings.`);
+    const trimmed = item.trim();
+    if (trimmed) items.push(trimmed);
+  }
+  return items.length ? items : undefined;
 }
 
 export function required(args: Arguments, key: string): string {

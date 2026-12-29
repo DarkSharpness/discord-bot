@@ -74,6 +74,8 @@ export interface Config {
   /** Replies longer than this many Discord messages are sent as a file. */
   maxReplyParts: number;
   maxUploadBytes: number;
+  /** Maximum total characters for custom system_prompt + system_prompt_files (0 = unlimited). */
+  maxSystemPromptChars: number;
   /** Minutes after a clean stop before a thread auto-closes (0 = at once, null = never; unattended <= human). */
   autoCloseStoppedMinutes: AutoCloseStoppedMinutes;
   terminal: { width: number; height: number };
@@ -115,6 +117,7 @@ export const HOT_SETTINGS = [
   'subagentMinutes',
   'maxReplyParts',
   'maxUploadBytes',
+  'maxSystemPromptChars',
   'autoCloseStoppedMinutes',
   'mcps',
 ] as const satisfies readonly (keyof Config)[];
@@ -155,9 +158,14 @@ export async function loadConfig(dataDir = defaultDataDir()): Promise<Config> {
     if (!entry) delete mcps[name];
     else mcps[name] = { ...mcps[name], ...entry };
   }
+  const maxSystemPromptChars = raw.maxSystemPromptChars ?? defaults.maxSystemPromptChars;
+  if (typeof maxSystemPromptChars !== 'number' || !Number.isInteger(maxSystemPromptChars) || maxSystemPromptChars < 0) {
+    throw new Error(`${file}: maxSystemPromptChars must be a non-negative integer (0 = unlimited)`);
+  }
   return {
     ...defaults,
     ...raw,
+    maxSystemPromptChars,
     agents,
     mcps,
     autoCloseStoppedMinutes: resolveAutoClose(defaults.autoCloseStoppedMinutes, raw.autoCloseStoppedMinutes, file),

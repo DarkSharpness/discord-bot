@@ -2,7 +2,7 @@
 import type { ChatInputCommandInteraction, GuildTextBasedChannel, MessageContextMenuCommandInteraction } from 'discord.js';
 import { UserError } from '../../core/errors.ts';
 import { checkEffort, type Profile } from '../../core/backend.ts';
-import { parseSystemPrompt } from '../../core/record.ts';
+import { buildSystemPrompt } from '../../core/record.ts';
 import { renderReply } from '../../format/render.ts';
 import { promptDenial } from '../routing.ts';
 import type { AgentThread } from '../thread.ts';
@@ -39,7 +39,8 @@ export const create: Command = async (c, i) => {
   const profile = profileFor(c, backend, text(i, 'mode'));
   const mcps = chosenMcps(text(i, 'mcps'), Object.keys(c.config.mcps));
   const prompt = text(i, 'prompt');
-  const systemPrompt = parseSystemPrompt(text(i, 'system_prompt'));
+  const rawSystemPrompt = text(i, 'system_prompt');
+  const filePaths = (text(i, 'system_prompt_files') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
   const denial = prompt && promptDenial(prompt, true);
   if (denial) throw new UserError(denial);
   const name = c.threads.freeName(i.guildId, text(i, 'name'), backend);
@@ -47,9 +48,12 @@ export const create: Command = async (c, i) => {
   const model = await modelFor(c.fleet, c.config, backend, text(i, 'model'));
   const effort = text(i, 'effort');
   if (effort) await checkEffort(c.fleet.backend(backend), model, effort);
+  const cwd = await c.folders.forAgent(text(i, 'dir')!, user);
+  const files = filePaths.length ? await c.folders.readPromptFiles(filePaths, cwd, user, [cwd]) : undefined;
+  const systemPrompt = buildSystemPrompt({ text: rawSystemPrompt, files, maxChars: c.config.maxSystemPromptChars });
   const thread = await c.threads.open({
     channel: i.channel as GuildTextBasedChannel, name, backend, profile, mcps, user, manager: user,
-    cwd: await c.folders.forAgent(text(i, 'dir')!, user),
+    cwd,
     model,
     effort: effort ?? c.config.agents[backend]?.effort,
     ...(systemPrompt && { systemPrompt }),

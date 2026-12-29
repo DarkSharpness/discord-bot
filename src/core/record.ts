@@ -4,20 +4,40 @@ import { UserError } from './errors.ts';
 import type { AgentId, Input, InputId, InputState, Origin } from './input.ts';
 import type { Todo, TodoStatus } from './todo.ts';
 
-export const MAX_SYSTEM_PROMPT = 16_000;
+export const MAX_SYSTEM_PROMPT = 100_000;
+
+export interface SystemPromptFile {
+  /** Canonical absolute path of the loaded file. */
+  path: string;
+  /** Snapshot of the file content read at creation time. */
+  text: string;
+}
 
 export interface SystemPrompt {
-  text: string;
+  /** Inline instructions, if any. */
+  text?: string;
+  /** Snapshot of files loaded at creation time, in caller order. */
+  files?: SystemPromptFile[];
   /** Set when another agent supplied it (spawn_agent / spawn_subagent), not a person. */
   from?: string;
 }
 
-/** Validate and normalize an optional persistent system prompt. */
+/** Validate and normalize an optional persistent system prompt (inline text and/or file snapshots). `maxChars = 0` disables the limit. */
+export function buildSystemPrompt(o: { text?: string; files?: SystemPromptFile[]; from?: string; maxChars?: number }): SystemPrompt | undefined {
+  const text = o.text?.trim() || undefined;
+  const files = o.files?.length ? o.files : undefined;
+  if (!text && !files) return undefined;
+  const max = o.maxChars ?? MAX_SYSTEM_PROMPT;
+  const total = (text?.length ?? 0) + (files?.reduce((sum, f) => sum + f.text.length, 0) ?? 0);
+  if (max > 0 && total > max) {
+    throw new UserError(`system_prompt (including system_prompt_files) must be at most ${max} characters (got ${total}).`);
+  }
+  return { ...(text && { text }), ...(files && { files }), ...(o.from && { from: o.from }) };
+}
+
+/** Validate and normalize an inline persistent system prompt. */
 export function parseSystemPrompt(raw: string | undefined, from?: string): SystemPrompt | undefined {
-  const text = raw?.trim();
-  if (!text) return undefined;
-  if (text.length > MAX_SYSTEM_PROMPT) throw new UserError(`system_prompt must be at most ${MAX_SYSTEM_PROMPT} characters.`);
-  return { text, ...(from && { from }) };
+  return buildSystemPrompt({ text: raw, from });
 }
 
 /** The agent's current process. Absent while it is stopped. */

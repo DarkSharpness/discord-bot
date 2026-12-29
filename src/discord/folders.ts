@@ -1,9 +1,10 @@
 // Which directories people may start agents in and look at.
-import { mkdir, readdir, realpath, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import type { Config } from '../config.ts';
 import { UserError } from '../core/errors.ts';
+import { MAX_SYSTEM_PROMPT, type SystemPromptFile } from '../core/record.ts';
 import { completePath, withinRoots } from './files.ts';
 
 export const expandHome = (path: string): string => path.replace(/^~(?=\/|$)/, homedir());
@@ -91,5 +92,51 @@ export class Folders {
       .map((e) => join(parent, e.name)).sort();
     // What was typed comes first: it may be a directory to create.
     return mine([...new Set([resolve(path), ...dirs])]);
+  }
+
+  /** Read text files to snapshot into a system prompt. Never reads `dataDir`, directories, or binary files. */
+  async readPromptFiles(
+    typedPaths: readonly string[],
+    base: string,
+    user: string | undefined,
+    extraRoots: readonly string[] = [],
+  ): Promise<SystemPromptFile[]> {
+    const owner = !!(user && this.isOwner(user));
+    const maxChars = this.config.maxSystemPromptChars ?? MAX_SYSTEM_PROMPT;
+    const maxFileBytes = maxChars > 0 ? maxChars * 4 : 10 * 1024 * 1024;
+    const allowedRoots = [...this.roots, ...extraRoots];
+    const results: SystemPromptFile[] = [];
+    const seen = new Set<string>();
+    let totalChars = 0;
+    for (const raw of typedPaths) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const expanded = expandHome(trimmed);
+      const candidate = isAbsolute(expanded) ? expanded : join(base, expanded);
+      const target = await realpath(candidate).catch(() => undefined);
+      const allowed = target
+        ? owner
+          ? !(await this.within(target, [this.config.dataDir]))
+          : await withinRoots(target, allowedRoots, [this.config.dataDir])
+        : false;
+      if (!target || !allowed) throw new UserError(`Prompt file \`${trimmed}\` was not found or is not allowed.`);
+      if (seen.has(target)) continue;
+      seen.add(target);
+      const info = await stat(target).catch(() => undefined);
+      if (!info?.isFile()) throw new UserError(`Prompt file \`${trimmed}\` is not a regular file.`);
+      if (info.size > maxFileBytes) {
+        throw new UserError(`Prompt file \`${trimmed}\` is too large (${info.size} bytes${maxChars > 0 ? `; max ${maxChars} characters total` : ''}).`);
+      }
+      const buf = await readFile(target);
+      if (buf.includes(0)) throw new UserError(`Prompt file \`${trimmed}\` appears to be binary; only text files are supported.`);
+      const text = buf.toString('utf8').replace(/\r\n/g, '\n').trim();
+      if (!text) throw new UserError(`Prompt file \`${trimmed}\` is empty.`);
+      totalChars += text.length;
+      if (maxChars > 0 && totalChars > maxChars) {
+        throw new UserError(`system_prompt_files total length must be at most ${maxChars} characters.`);
+      }
+      results.push({ path: target, text });
+    }
+    return results;
   }
 }

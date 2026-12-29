@@ -1,6 +1,6 @@
 // All agents that have a Discord thread: opening, forking, renaming and closing them.
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { ChannelType, ThreadAutoArchiveDuration, type Client, type GuildTextBasedChannel, type ThreadChannel } from 'discord.js';
 import type { Config } from '../config.ts';
 import type { Agent } from '../core/agent.ts';
@@ -178,7 +178,10 @@ export class Threads {
     await document.save();
     const agent = await this.fleet.create(newRecord({ id, name, backend, cwd, model, effort, profile, parent, ...(mcps && { mcps }), ...(start && { start }), ...(fork && { fork }), ...(systemPrompt && { systemPrompt }), ...(session && { session }), ...(todos && { todos }) }));
     const thread = this.add(agent, document);
-    const facts = [backend, model, effort, profile, mcps?.length && `mcps: ${mcps.join(', ')}`, systemPrompt && 'system prompt'].filter(Boolean).join(' · ');
+    const promptFact = systemPrompt?.files?.length
+      ? `system prompt: ${systemPrompt.files.map((f) => basename(f.path)).join(', ')}${systemPrompt.text ? ' + inline' : ''}`
+      : systemPrompt && 'system prompt';
+    const facts = [backend, model, effort, profile, mcps?.length && `mcps: ${mcps.join(', ')}`, promptFact].filter(Boolean).join(' · ');
     const talk = o.listen ? '👂 Every message here goes to it (start with `//` to talk without it).' : 'Mention me in this thread to talk to it.';
     await thread.notice([`🚀 **${name}** (${facts}) in ${await this.folders.shown(cwd)}`, ...(o.about ? [`-# ${o.about}`] : []), `${talk} New here? \`/help\``].join('\n'))
       .catch((error: Error) => this.log(`${name}: not announced: ${error.message}`));
@@ -230,7 +233,12 @@ export class Threads {
       privately: !!scope.privateThreadId,
       name: this.freeName(channel.guildId, name, `${agent.name}-fork`),
       backend: agent.backend, cwd: agent.cwd, model: agent.model, effort: agent.effort, profile: agent.profile, mcps: [...agent.mcps],
-      ...(agent.systemPrompt && { systemPrompt: { ...agent.systemPrompt } }),
+      ...(agent.systemPrompt && {
+        systemPrompt: {
+          ...agent.systemPrompt,
+          ...(agent.systemPrompt.files && { files: agent.systemPrompt.files.map((f) => ({ ...f })) }),
+        },
+      }),
       avatar: avatar && { ...avatar },
       about: `🔀 Forked from **${agent.name}** (${here ? `<#${source.id}>` : `[there](https://discord.com/channels/${guild}/${source.id})`}). It knows that conversation; the original is not affected.${native ? ' It was not told that it is a fork.' : ''}`,
     });

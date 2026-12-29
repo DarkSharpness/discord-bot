@@ -1352,41 +1352,72 @@ describe('/usage and /prefs timezone', { concurrency: 4 }, () => {
     assert.equal(calls, 2);
   });
 
-  test('/new and spawn_agent persist system_prompt across /fork and /close -> /resume', async (d, dir) => {
+  test('/new and spawn_agent persist system_prompt and system_prompt_files across /fork and /close -> /resume', async (d, dir) => {
+    const rolePath = join(d.work, 'role.md');
+    const rulesPath = join(d.work, 'rules.md');
+    const binPath = join(d.work, 'blob.bin');
+    await writeFile(rolePath, 'Be concise.');
+    await writeFile(rulesPath, 'Never guess.');
+    await writeFile(binPath, Buffer.from([0x89, 0x50, 0x00, 0x47]));
+
+    // Autocomplete suggests relative paths and supports comma-separated lists.
+    assert.deepEqual(await d.complete(d.general, 'ann', 'new', 'system_prompt_files', { dir: d.work, system_prompt_files: 'ro' }), ['role.md']);
+    assert.deepEqual(await d.complete(d.general, 'ann', 'new', 'system_prompt_files', { dir: d.work, system_prompt_files: 'role.md, ru' }), ['role.md, rules.md']);
+
+    // Security & validation: rejects dataDir, missing files, binary files, and oversized combined prompts.
+    for (const bad of [join(dir, 'data', 'token'), 'missing.md', 'blob.bin']) {
+      const res = await d.use(d.general, 'ann', 'new', { dir: d.work, name: 'bad', system_prompt_files: bad });
+      assert.match(res.replies.at(-1)!, /not found|not allowed|binary/);
+    }
+    d.config.maxSystemPromptChars = 15;
+    const tooBig = await d.use(d.general, 'ann', 'new', { dir: d.work, name: 'big', system_prompt_files: 'role.md, rules.md' });
+    assert.match(tooBig.replies.at(-1)!, /at most 15/);
+    d.config.maxSystemPromptChars = 0; // 0 = unlimited
+
     const { room, agent } = await d.agent('one', {
-      options: { prompt: 'reply HI', system_prompt: 'Always reply in haiku.' },
+      options: { prompt: 'reply HI', system_prompt: 'Always reply in haiku.', system_prompt_files: 'role.md, rules.md, role.md' },
     });
     await shows(room, /HI$/);
-    assert.deepEqual(agent.record.systemPrompt, { text: 'Always reply in haiku.' });
-    assert.match(d.processOf(agent).instructions ?? '', /Additional instructions from the user[\s\S]*Always reply in haiku\.$/);
-    assert.doesNotMatch(d.processOf(agent).instructions ?? '', /<agent-instructions/);
+    assert.match(room.text, /system prompt: role\.md, rules\.md \+ inline/);
+    assert.deepEqual(agent.record.systemPrompt, {
+      text: 'Always reply in haiku.',
+      files: [{ path: rolePath, text: 'Be concise.' }, { path: rulesPath, text: 'Never guess.' }],
+    });
+    const inst = d.processOf(agent).instructions ?? '';
+    assert.match(inst, /Additional instructions from the user[\s\S]*<system-prompt-file path="[^"]*role\.md">\nBe concise\.\n<\/system-prompt-file>\n<system-prompt-file path="[^"]*rules\.md">\nNever guess\.\n<\/system-prompt-file>\nAlways reply in haiku\.$/);
+    assert.doesNotMatch(inst, /<agent-instructions/);
 
-    // /fork inherits system_prompt.
+    // /fork inherits system_prompt + file snapshots.
     await d.use(room, 'ann', 'fork', { name: 'one-fork' });
     const forked = d.service.threads.all.find((t) => t.agent.record.name === 'one-fork')!;
     await until(() => forked.agent.status === 'idle', 'fork start');
-    assert.deepEqual(forked.agent.record.systemPrompt, { text: 'Always reply in haiku.' });
-    assert.match(d.processOf(forked.agent).instructions ?? '', /Always reply in haiku\.$/);
+    assert.deepEqual(forked.agent.record.systemPrompt, agent.record.systemPrompt);
+    assert.match(d.processOf(forked.agent).instructions ?? '', /<system-prompt-file path="[^"]*role\.md">\nBe concise\.\n<\/system-prompt-file>/);
 
-    // spawn_agent attaches caller provenance to child system_prompt.
+    // spawn_agent reads system_prompt_files relative to child dir and attaches caller provenance.
     await tool(d, agent, 'spawn_agent', {
       name: 'helper',
       dir: d.work,
       task: 'reply READY',
       system_prompt: 'Only edit tests.',
+      system_prompt_files: ['rules.md'],
     }, 'sp-1');
     const helper = d.service.threads.all.find((t) => t.agent.record.name === 'helper')!;
     await until(() => helper.agent.record.said === 'READY', 'helper ready');
-    assert.deepEqual(helper.agent.record.systemPrompt, { text: 'Only edit tests.', from: 'one' });
-    assert.match(d.processOf(helper.agent).instructions ?? '', /<agent-instructions from="one">\nOnly edit tests\.\n<\/agent-instructions>$/);
+    assert.deepEqual(helper.agent.record.systemPrompt, {
+      text: 'Only edit tests.',
+      files: [{ path: rulesPath, text: 'Never guess.' }],
+      from: 'one',
+    });
+    assert.match(d.processOf(helper.agent).instructions ?? '', /<agent-instructions from="one">\n<system-prompt-file path="[^"]*rules\.md">\nNever guess\.\n<\/system-prompt-file>\nOnly edit tests\.\n<\/agent-instructions>$/);
 
-    // /close -> restart -> /resume restores system_prompt.
+    // /close -> restart -> /resume restores system_prompt and file snapshots.
     await d.use(room, 'ann', 'close');
     const next = await d.restarted(dir);
     await next.use(next.general, 'ann', 'resume', { agent: agent.record.id });
     const resumed = next.service.threads.of(agent.record.id)!;
     await until(() => resumed.agent.status === 'idle', 'resumed start');
-    assert.deepEqual(resumed.agent.record.systemPrompt, { text: 'Always reply in haiku.' });
-    assert.match(next.processOf(resumed.agent).instructions ?? '', /Always reply in haiku\.$/);
+    assert.deepEqual(resumed.agent.record.systemPrompt, agent.record.systemPrompt);
+    assert.match(next.processOf(resumed.agent).instructions ?? '', /<system-prompt-file path="[^"]*role\.md">\nBe concise\.\n<\/system-prompt-file>/);
   });
 });

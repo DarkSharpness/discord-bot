@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { readFile, realpath } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
 import { FakeBackend, FakeMachine } from '../../src/backends/fake/fake.ts';
 import type { Agent } from '../../src/core/agent.ts';
 import type { Backend } from '../../src/core/backend.ts';
@@ -56,6 +57,10 @@ export class World {
       messages: async () => [],
       link: (agent, message) => `https://chat/${agent.record.name}/${message}`,
       directory: async (_, path) => path,
+      readPromptFiles: async (_, paths, base) => Promise.all(paths.map(async (p) => {
+        const path = await realpath(isAbsolute(p) ? p : join(base, p));
+        return { path, text: (await readFile(path, 'utf8')).trim() };
+      })),
     };
     this.calls = new ToolCalls(this.host, log);
     this.supervisor = new Supervisor(this.fleet, () => this.limits, log);

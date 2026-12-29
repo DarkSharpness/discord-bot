@@ -1,5 +1,5 @@
-import { MAX_SYSTEM_PROMPT, newRecord, parseSystemPrompt } from '../core/record.ts';
-import { checkSubagentLimit, optional, required, type Tool } from './tool.ts';
+import { buildSystemPrompt, newRecord } from '../core/record.ts';
+import { checkSubagentLimit, optional, required, stringList, type Tool } from './tool.ts';
 
 export const spawnSubagent: Tool = {
   name: 'spawn_subagent',
@@ -14,8 +14,14 @@ export const spawnSubagent: Tool = {
     task: { type: 'string', description: 'Self-contained first message: what it should do and report back' },
     system_prompt: {
       type: 'string',
-      maxLength: MAX_SYSTEM_PROMPT,
       description: 'Persistent instructions appended to the default system prompt and kept across compactions (optional; use for role, rules, or output format — put the work itself in task)',
+    },
+    system_prompt_files: {
+      type: 'array',
+      items: { type: 'string' },
+      description:
+        'Optional text file paths (absolute, or relative to dir) whose full contents are snapshotted into the system prompt with their path and kept across compactions. ' +
+        'Only include durable role/rules/protocol files; keep code or data files in task for on-demand reading.',
     },
     model: { type: 'string', description: 'Model (optional; defaults to that CLI\'s)' },
     effort: { type: 'string', description: 'Reasoning effort, e.g. low, medium, high, xhigh, max (optional)' },
@@ -25,19 +31,24 @@ export const spawnSubagent: Tool = {
   async run(call, args) {
     const { id, by, host } = call;
     const text = required(args, 'task');
-    const systemPrompt = parseSystemPrompt(optional(args, 'system_prompt'), by.record.name);
     const backend = required(args, 'agent');
     host.fleet.backend(backend);
     const model = optional(args, 'model');
     const dir = optional(args, 'dir');
     const cwd = dir ? await host.directory(by, dir) : by.record.cwd;
-    if (!host.fleet.get(id)) checkSubagentLimit(call);
     const owner = by.record.id;
-    const subagent = host.fleet.get(id) ?? (await host.fleet.create(newRecord({
-      id, backend, cwd, owner, model, effort: optional(args, 'effort'), ...(systemPrompt && { systemPrompt }),
-      name: freeName(model ?? backend, [...host.fleet.subagentsOf(owner).map((s) => s.record.name), ...(await host.reachable(by)).map((r) => r.name)]),
-      profile: by.record.profile,
-    })));
+    let subagent = host.fleet.get(id);
+    if (!subagent) {
+      checkSubagentLimit(call);
+      const filePaths = stringList(args, 'system_prompt_files');
+      const files = filePaths?.length ? await host.readPromptFiles(by, filePaths, cwd) : undefined;
+      const systemPrompt = buildSystemPrompt({ text: optional(args, 'system_prompt'), files, from: by.record.name, maxChars: host.limits().systemPromptChars });
+      subagent = await host.fleet.create(newRecord({
+        id, backend, cwd, owner, model, effort: optional(args, 'effort'), ...(systemPrompt && { systemPrompt }),
+        name: freeName(model ?? backend, [...host.fleet.subagentsOf(owner).map((s) => s.record.name), ...(await host.reachable(by)).map((r) => r.name)]),
+        profile: by.record.profile,
+      }));
+    }
     await subagent.post({ id: `task-${id}`, origin: { type: 'owner', id: owner, name: by.record.name }, text, files: [] });
     return `Started ${subagent.record.name}. Its answer arrives as a new message; do not poll.`;
   },

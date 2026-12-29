@@ -19,6 +19,11 @@ export function commandDefinitions(kinds: string[]) {
       .addStringOption((o) =>
         o.setName('system_prompt').setDescription('Persistent instructions appended to the system prompt (survives compaction)').setMaxLength(6000),
       )
+      .addStringOption((o) =>
+        o.setName('system_prompt_files')
+          .setDescription('Text files to snapshot into the system prompt (comma-separated, relative to dir or absolute)')
+          .setAutocomplete(true),
+      )
       .addStringOption((o) => o.setName('model').setDescription('Model (alias or full name)').setAutocomplete(true))
       .addStringOption((o) => o.setName('effort').setDescription('Reasoning effort').setAutocomplete(true))
       .addStringOption((o) => o.setName('mode').setDescription('Permission profile').addChoices(...PROFILES.map(value => ({ name: value, value }))))

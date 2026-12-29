@@ -5,6 +5,7 @@ import type { Agent } from '../core/agent.ts';
 import { UserError } from '../core/errors.ts';
 import type { Fleet } from '../core/fleet.ts';
 import type { AgentId } from '../core/input.ts';
+import type { SystemPromptFile } from '../core/record.ts';
 import { workOf } from '../tools/describe.ts';
 import { asked, type Limits, type NewAgent, type ReadableSession, type ThreadMessage, type ToolHost } from '../tools/tool.ts';
 import type { Access } from './access.ts';
@@ -37,8 +38,12 @@ export class DiscordToolHost implements ToolHost {
   }
 
   limits(): Limits {
-    const { maxAgentTurns, agentMessageWindowMinutes, maxSubagents, subagentMinutes } = this.o.config;
-    return { messages: maxAgentTurns, windowMs: agentMessageWindowMinutes * 60_000, subagents: maxSubagents, subagentMs: subagentMinutes * 60_000 };
+    const { maxAgentTurns, agentMessageWindowMinutes, maxSubagents, subagentMinutes, maxSystemPromptChars } = this.o.config;
+    return {
+      messages: maxAgentTurns, windowMs: agentMessageWindowMinutes * 60_000,
+      subagents: maxSubagents, subagentMs: subagentMinutes * 60_000,
+      systemPromptChars: maxSystemPromptChars,
+    };
   }
 
   private threadOf(agent: Agent): AgentThread {
@@ -149,6 +154,11 @@ export class DiscordToolHost implements ToolHost {
     const { user, present } = this.personBehind(by);
     const own = await this.o.folders.within(path, [by.record.cwd]);
     return this.o.folders.forAgent(path, present || own ? user : undefined);
+  }
+
+  async readPromptFiles(by: Agent, paths: readonly string[], base: string): Promise<SystemPromptFile[]> {
+    const { user, present } = this.personBehind(by);
+    return this.o.folders.readPromptFiles(paths, base, present ? user : undefined, [by.record.cwd, base]);
   }
 
   async createPeer(by: Agent, { id, name, backend, dir, model, effort, systemPrompt }: NewAgent): Promise<Agent> {
