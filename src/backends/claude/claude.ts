@@ -5,7 +5,7 @@ import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Backend, Caps, LaunchSpec, LocalSession, Model, Profile, RunRef, Session, SessionId, SessionRef } from '../../core/backend.ts';
+import type { AskSpec, Backend, Caps, LaunchSpec, LocalSession, Model, Profile, RunRef, Session, SessionId } from '../../core/backend.ts';
 import { untestedVersion } from '../../host/process.ts';
 import { kept, startRun } from '../../host/run.ts';
 import type { Tmux } from '../../host/tmux.ts';
@@ -103,8 +103,8 @@ export class ClaudeBackend implements Backend {
     return new ClaudeSession(this.tmux, run, cwd);
   }
 
-  ask(ref: SessionRef, question: string): Promise<{ text: string; session: SessionId }> {
-    return askCopy(this.binary, ref, question);
+  ask(spec: AskSpec, question: string): Promise<{ text: string; session: SessionId }> {
+    return askCopy(this.binary, spec, question, MODES[spec.profile]);
   }
 
   untestedVersion(): Promise<string | undefined> {

@@ -7,7 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { promptText } from '../../core/envelope.ts';
 import { UserError } from '../../core/errors.ts';
-import type { Answer, Backend, Caps, ContextReport, Cursor, Event, LaunchSpec, Lookup, Outcome, RunRef, Session, SessionId, SessionRef, When } from '../../core/backend.ts';
+import type { Answer, AskSpec, Backend, Caps, ContextReport, Cursor, Event, LaunchSpec, Lookup, Outcome, RunRef, Session, SessionId, When } from '../../core/backend.ts';
 import type { Input, InputId } from '../../core/input.ts';
 
 interface Turn {
@@ -286,7 +286,7 @@ export class FakeBackend implements Backend {
     return new FakeSession(this.machine, process);
   }
 
-  async ask({ session }: SessionRef, question: string): Promise<{ text: string; session: SessionId }> {
+  async ask({ session }: AskSpec, question: string): Promise<{ text: string; session: SessionId }> {
     return { text: `${question} (after ${this.machine.histories.get(session)?.texts.length ?? 0} inputs)`, session: randomUUID() };
   }
 

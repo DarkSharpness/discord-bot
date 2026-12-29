@@ -2,7 +2,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ASK_INSTRUCTIONS, type Backend, type Caps, type ContextReport, type LaunchSpec, type Lookup, type McpServer, type Model, type Profile, type RunRef, type Session, type SessionId, type SessionRef } from '../../core/backend.ts';
+import { type AskSpec, type Backend, type Caps, type ContextReport, type LaunchSpec, type Lookup, type McpServer, type Model, type Profile, type RunRef, type Session, type SessionId } from '../../core/backend.ts';
 import type { InputId } from '../../core/input.ts';
 import { locked } from '../../host/lock.ts';
 import { untestedVersion } from '../../host/process.ts';
@@ -90,7 +90,7 @@ export class CodexBackend implements Backend {
     return this.session(run);
   }
 
-  async ask({ session, cwd, model, effort }: SessionRef, question: string): Promise<{ text: string; session: SessionId }> {
+  async ask({ session, cwd, model, effort, profile, note }: AskSpec, question: string): Promise<{ text: string; session: SessionId }> {
     const clean = splitModel(model, effort);
     const answer: string[] = [];
     let end: (turn: Json) => void = () => {};
@@ -101,11 +101,11 @@ export class CodexBackend implements Backend {
     };
     return withServer(this.binary, cwd, { onNotification }, async (rpc) => {
       const { thread } = await rpc.request('thread/fork', {
-        threadId: session, cwd, excludeTurns: true, sandbox: 'read-only', approvalPolicy: 'never',
+        threadId: session, cwd, excludeTurns: true, sandbox: SANDBOX[profile], approvalPolicy: 'never',
         ...(clean.model && { model: clean.model }),
         ...(clean.effort && { config: { model_reasoning_effort: clean.effort } }),
       });
-      await rpc.request('thread/inject_items', noteItem(thread.id, ASK_INSTRUCTIONS));
+      await rpc.request('thread/inject_items', noteItem(thread.id, note));
       await rpc.request('turn/start', { threadId: thread.id, input: [{ type: 'text', text: question, text_elements: [] }] });
       const late = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Codex did not answer in time.')), ASK_MS).unref());
       const { status, error } = await Promise.race([ended, late]);

@@ -70,7 +70,7 @@ trait Backend {
     fn caps(&self) -> Caps;
     fn launch(&self, spec: LaunchSpec) -> Result<Session>;   // spec.start says how
     fn reattach(&self, run: RunRef) -> Result<Session>;      // after a relay restart
-    fn ask(&self, id: SessionId, question: &str) -> Result<String>;   // side question
+    fn ask(&self, spec: AskSpec, question: &str) -> Result<Answer>;   // side question, to a copy
     fn models(&self) -> Vec<Model>;
     fn untested_version(&self) -> Option<String>;
 }

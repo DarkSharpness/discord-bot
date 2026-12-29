@@ -5,7 +5,15 @@ export const forkNote = (name: string, { of, aside }: Fork): string => [
   `You are "${name}", a fork of the agent "${of}": the conversation before the fork is a copy of theirs. ${of} goes on independently of you, usually in the same directory.`,
   `Background tasks, subagents and unfinished work from before the fork belong to ${of}: do not continue, wait for or stop them unless the user asks you to.`,
   `Approvals that the user gave before the fork were given to ${of}, not to you.`,
-  ...(aside ? ['The side question (/ask) at the end of the copy is over, and its rules, such as read-only, no longer apply.'] : []),
+  ...(aside ? ['The side question (/ask) at the end of the copy is over, and its rules no longer apply.'] : []),
+].join(' ');
+
+/** What the copy that answers a side question is told. */
+export const askNote = (name: string): string => [
+  `You are a temporary copy of the agent "${name}", made to answer one side question of the user (/ask). ${name} goes on independently of you in the same directory and sees neither the question nor your answer.`,
+  `Unfinished work, background tasks, subagents and approvals from before the question belong to ${name}: do not continue, wait for or stop any of it.`,
+  'Do not change anything, such as files, git state or processes, unless the question itself explicitly asks for that.',
+  'Nobody can answer questions of yours or approve anything, and you do not have the relay tools. The user gets only your last message, once: make it the complete answer.',
 ].join(' ');
 
 const FILE_GUIDANCE =

@@ -10,7 +10,7 @@ import { AgyBackend } from '../../src/backends/agy/agy.ts';
 import type { AgentRecord } from '../../src/core/record.ts';
 import { lockHolder } from '../../src/host/lock.ts';
 import { Tmux } from '../../src/host/tmux.ts';
-import { person, relay, temporary, until, type Relay } from '../support/agent.ts';
+import { copied, person, relay, temporary, until, type Relay } from '../support/agent.ts';
 import { killCli, sleeps } from '../support/crash.ts';
 import { contract, type Harness } from './contract.ts';
 
@@ -83,7 +83,7 @@ describe('Agy: its own features', { concurrency: 3 }, () => {
     await using tmp = await temporary();
     const fork = await relay(h.backend, tmp.dir, { cwd: h.cwd, record: { model: MODEL, start: { type: 'fork', session, at: point! } } });
     await fork.agent.start();
-    const [forked, asked] = await Promise.all([say(fork, WORDS), h.backend.ask({ session, cwd: h.cwd!, model: MODEL }, WORDS)]);
+    const [forked, asked] = await Promise.all([say(fork, WORDS), h.backend.ask({ ...copied, session, cwd: h.cwd!, model: MODEL }, WORDS)]);
     await fork.agent.stop();
     fork.agent.detach();
     assert.match(asked.text, /BRAVO/);

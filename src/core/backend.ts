@@ -23,12 +23,6 @@ export interface Caps {
 export const PROFILES = ['plan', 'trusted'] as const;
 export type Profile = (typeof PROFILES)[number];
 
-/** Appended to every /ask side-question fork so the copy stays read-only and answers directly. */
-export const ASK_INSTRUCTIONS =
-  'You are answering a read-only side question (/ask) on a temporary fork of the conversation. ' +
-  'Do not edit files, make state changes, or ask the user for approval or clarification — nobody can respond during /ask. ' +
-  'Answer directly and concisely from the conversation history and read-only inspection.';
-
 /** An MCP server the CLI starts over stdio. */
 export interface McpServer {
   name: string;
@@ -90,6 +84,15 @@ export interface SessionRef {
   cwd: string;
   model?: string;
   effort?: string;
+}
+
+/** A side question goes to a temporary copy of the session, which has the permissions of the original. */
+export interface AskSpec extends SessionRef {
+  profile: Profile;
+  /** What the original was launched with, for a CLI whose copies do not keep it. */
+  instructions: string;
+  /** Tells the copy what it is; see `LaunchSpec.note`. */
+  note: string;
 }
 
 /** 'steer': during the running turn, without interrupting anything. */
@@ -258,8 +261,8 @@ export interface Backend {
   launch(spec: LaunchSpec): Promise<Session>;
   /** The session of a run started earlier, also if its process has ended since. */
   reattach(run: RunRef): Promise<Session>;
-  /** Answer from a read-only copy; the session is not touched. Returns the copy, too. */
-  ask(ref: SessionRef, question: string): Promise<{ text: string; session: SessionId }>;
+  /** Answer from a copy; the session is not touched. Returns the copy, too. */
+  ask(spec: AskSpec, question: string): Promise<{ text: string; session: SessionId }>;
   models(): Promise<Model[]>;
   /** Account-level usage or rate limits, when readable without a running session. */
   accountLimits?(): Promise<string[]>;

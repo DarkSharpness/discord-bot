@@ -3,6 +3,7 @@ import type { ChatInputCommandInteraction, GuildTextBasedChannel, MessageContext
 import { UserError } from '../../core/errors.ts';
 import { checkEffort, type Profile } from '../../core/backend.ts';
 import { buildSystemPrompt } from '../../core/record.ts';
+import { agentInstructions, askNote } from '../../tools/instructions.ts';
 import { renderReply } from '../../format/render.ts';
 import { promptDenial } from '../routing.ts';
 import type { AgentThread } from '../thread.ts';
@@ -97,12 +98,12 @@ export async function continueCopy(c: Context, source: AgentThread, session: str
 
 export const ask: Command = async (c, i: ChatInputCommandInteraction) => {
   const { agent } = here(c, i);
-  const { session, name, cwd, model, effort } = agent.record;
+  const { session, name, cwd, model, effort, profile, fork, systemPrompt } = agent.record;
   if (!session) throw new UserError(`${name} has no conversation yet.`);
   const reply = i.options.getBoolean('private') ? PRIVATE : {};
   await i.deferReply(reply);
   const [question, started] = [text(i, 'question')!, Date.now()];
-  const answer = await agent.backend.ask({ session, cwd, model, effort }, question);
+  const answer = await agent.backend.ask({ session, cwd, model, effort, profile, instructions: agentInstructions(name, fork, systemPrompt), note: askNote(name) }, question);
   const parts = await renderReply(answer.text, {
     cwd, maxParts: c.config.maxReplyParts, maxUploadBytes: c.config.maxUploadBytes,
     header: `-# 🔀 side question to **${name}**, answered by a copy · ${duration(Date.now() - started)}\n${quote(question)}\n`,

@@ -39,7 +39,6 @@ function acp(): void {
   const settings: Json = {};
   let session = '';
   let steps = 0;
-  let keepDenying = false;
   let open: { id: number; injected: string[]; timer?: NodeJS.Timeout; answered?: (result: Json) => unknown } | undefined;
   let bg: { timer: NodeJS.Timeout } | undefined;
   const queued: { id: number; text: string }[] = [];
@@ -155,12 +154,6 @@ function acp(): void {
           toolCall: { toolCallId: 'p', name: 'run_command', args: { CommandLine: 'ls' } },
           options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
         }, () => end('end_turn'));
-      case 'deny-twice':
-        keepDenying = true;
-        return request('session/request_permission', {
-          toolCall: { toolCallId: 'p', name: 'run_command', args: { CommandLine: 'ls' } },
-          options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
-        }, () => end('end_turn'));
       case 'plan-only':
         tool('write_file', { TargetFile: '/plan.md', Content: '# Artifact answer', ArtifactMetadata: { UserFacing: true } });
         return end('end_turn');
@@ -197,12 +190,6 @@ function acp(): void {
         open = undefined;
         return;
       default:
-        if (keepDenying) {
-          return request('session/request_permission', {
-            toolCall: { toolCallId: 'p2', name: 'run_command', args: { CommandLine: 'ls' } },
-            options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
-          }, () => end('end_turn'));
-        }
         return void setImmediate(() => answer(verb === 'reply' ? first! : 'ok'));
     }
   }

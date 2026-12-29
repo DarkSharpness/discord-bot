@@ -6,7 +6,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ASK_INSTRUCTIONS, type Backend, type Caps, type ContextReport, type LaunchSpec, type LocalSession, type Lookup, type Model, type Profile, type RunRef, type Session, type SessionId, type SessionRef } from '../../core/backend.ts';
+import { type AskSpec, type Backend, type Caps, type ContextReport, type LaunchSpec, type LocalSession, type Lookup, type Model, type Profile, type RunRef, type Session, type SessionId } from '../../core/backend.ts';
 import type { InputId } from '../../core/input.ts';
 import { locked, LOCK_TAKEN } from '../../host/lock.ts';
 import { runToEnd, untestedVersion } from '../../host/process.ts';
@@ -26,12 +26,8 @@ const HOOK = fileURLToPath(new URL('./hook.ts', import.meta.url));
 const KEEPER = fileURLToPath(new URL('../../host/keeper.ts', import.meta.url));
 const ASK_MS = 10 * 60_000;
 
-/** Agy ends a turn silently with empty output whenever a permission prompt is denied in plan mode. */
-const AGY_ASK_INSTRUCTIONS = [
-  ASK_INSTRUCTIONS,
-  'IMPORTANT: In this read-only mode, calling any tool that requires permission (especially run_command, write_file, edit_file, reading files outside the workspace, or ask_question) will be denied and will immediately abort your turn with no answer delivered to the user.',
-  'Never call run_command or any tool that needs approval. Only use the conversation history and approval-free workspace read tools (such as read_file, grep_search, find_by_name, list_dir), and reply directly in plain text.',
-].join('\n');
+/** In plan mode Agy asks before it runs a command, and a refusal ends the turn without a word. [T] */
+const PLAN_ASK_NOTE = 'Use only tools that need no approval, such as read_file, and never run_command: a call that needs approval ends your turn before you can answer. If the answer needs one, say so.';
 
 /** `plan` is a mode of the session, `trusted` a flag of the process. */
 const MODES: Record<Profile, string> = { plan: 'plan', trusted: 'default' };
@@ -101,14 +97,14 @@ export class AgyBackend implements Backend {
     return new AgySession(this.tmux, run);
   }
 
-  async ask({ session, cwd, model, effort }: SessionRef, question: string): Promise<{ text: string; session: SessionId }> {
+  async ask({ session, cwd, model, effort, profile, instructions, note }: AskSpec, question: string): Promise<{ text: string; session: SessionId }> {
     const chosen = splitAgyModel(model, effort);
     let text = '';
     const documents: string[] = [];
     const seenTools = new Set<string>();
     const denied: string[] = [];
     let stderr = '';
-    const child = spawn(this.binary, ACP, { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(this.binary, [...ACP, ...FLAGS[profile]], { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
     child.stderr.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString()).slice(-1000); });
     const rpc = overStdio(child, {
       onNotification: (_, { update }) => {
@@ -119,7 +115,7 @@ export class AgyBackend implements Backend {
           if (doc) documents.push(doc);
         }
       },
-      // Nobody is there, and a side question must not change anything.
+      // Nobody is there to approve it. Agy then ends the turn, usually without a word.
       onRequest: (id, method, params) => {
         const name = String(params?.toolCall?.name ?? method);
         denied.push(name);
@@ -134,30 +130,16 @@ export class AgyBackend implements Backend {
       await rpc.request('initialize', INITIALIZE);
       const { sessionId } = await rpc.request('session/fork', {
         sessionId: session, cwd, mcpServers: [],
-        _meta: { antigravity: { systemPrompt: { append: AGY_ASK_INSTRUCTIONS } } },
+        _meta: { antigravity: { systemPrompt: { append: [instructions, note, ...(profile === 'plan' ? [PLAN_ASK_NOTE] : [])].join('\n') } } },
       });
       if (chosen.model) await rpc.request('session/set_config_option', { sessionId, configId: 'model', value: chosen.model });
       if (chosen.effort) await rpc.request('session/set_config_option', { sessionId, configId: 'thought_level', value: chosen.effort });
-      await rpc.request('session/set_mode', { sessionId, modeId: MODES.plan });
-      let { stopReason } = await rpc.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: question }] });
-      const allDenied = [...denied];
-      if (!text.trim() && !documents.length && denied.length) {
-        // Agy aborts the turn with empty output when a permission request is denied; give it one chance to answer directly.
-        const blocked = [...new Set(denied)].join(', ');
-        denied.length = 0;
-        ({ stopReason } = await rpc.request('session/prompt', {
-          sessionId,
-          prompt: [{
-            type: 'text',
-            text: `Your previous tool call (${blocked}) was denied because /ask is read-only and unattended, which ended the turn without a reply. Answer the user's question directly in plain text using only the conversation history and approval-free workspace read tools; do not call ${blocked} or any tool requiring approval.`,
-          }],
-        }));
-        allDenied.push(...denied);
-      }
+      await rpc.request('session/set_mode', { sessionId, modeId: MODES[profile] });
+      const { stopReason } = await rpc.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: question }] });
       const answer = text.trim() || documents.join('\n\n').trim();
       if (!answer) {
         const why = [
-          allDenied.length && `denied: ${[...new Set(allDenied)].join(', ')}`,
+          denied.length && `denied: ${[...new Set(denied)].join(', ')}`,
           stopReason && `stopReason: ${stopReason}`,
           stderr.trim().split('\n').at(-1),
         ].filter(Boolean).join('; ');

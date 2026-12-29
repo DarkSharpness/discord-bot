@@ -9,6 +9,9 @@ import type { Input } from '../../src/core/input.ts';
 import { newRecord, type AgentRecord, type Display } from '../../src/core/record.ts';
 import { lockHolder } from '../../src/host/lock.ts';
 
+/** What `ask` needs besides the session. */
+export const copied = { profile: 'trusted', instructions: 'You are "tester".', note: 'You are a copy.' } as const;
+
 export const person = { type: 'person', user: 'u1' } as const;
 
 /** Wait until `condition` holds; the test fails if it takes longer than `ms`. */

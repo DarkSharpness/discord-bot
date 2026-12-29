@@ -8,7 +8,7 @@ import { Commands } from '../../src/backends/codex/commands.ts';
 import { CodexBackend, splitModel } from '../../src/backends/codex/codex.ts';
 import { contextReport, readCodexCatalogWindow, readCodexLocalConfig, resolveCodexWindow } from '../../src/backends/codex/protocol.ts';
 import { Tmux } from '../../src/host/tmux.ts';
-import { person, relay, temporary, until, type Relay } from '../support/agent.ts';
+import { copied, person, relay, temporary, until, type Relay } from '../support/agent.ts';
 import { standIn } from '../support/binary.ts';
 import { killCli } from '../support/crash.ts';
 import { contract, type Harness } from './contract.ts';
@@ -165,7 +165,7 @@ describe('Codex: its own features', { concurrency: 4 }, () => {
     assert.deepEqual(await r.agent.context(), { model: 'stand-in', used: 50, total: 1000, categories: [], limits: ['7-day limit: 5% used'] });
     assert.deepEqual(await h.backend.accountLimits!(), ['7-day limit: 5% used']);
     const session = r.agent.record.session!;
-    const answer = await h.backend.ask({ session, cwd: '/' }, 'reply C');
+    const answer = await h.backend.ask({ ...copied, session, cwd: '/' }, 'reply C');
     assert.equal(answer.text, 'C');
     assert.notEqual(answer.session, session);
     assert.deepEqual(await h.backend.models(), [{ value: 'stand-in', label: 'Stand-in — none', efforts: ['low', 'medium', 'high'] }]);
@@ -176,7 +176,7 @@ describe('Codex: its own features', { concurrency: 4 }, () => {
     await fork.agent.post({ id: 'injected', origin: person, text: 'injected', files: [] });
     await reaches(fork, 'injected', 'done');
     assert.equal(fork.texts().at(-1), '["developer: You are a fork."]');
-    assert.match((await h.backend.ask({ session, cwd: '/' }, 'injected')).text, /^\["developer: You are answering a read-only side question/);
+    assert.match((await h.backend.ask({ ...copied, session, cwd: '/' }, 'injected')).text, /^\["developer: You are a copy\."\]$/);
     assert.notEqual(fork.agent.record.session, session);
     await fork.agent.stop();
     fork.agent.detach();

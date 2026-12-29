@@ -12,7 +12,7 @@ import { offer, takePaused } from '../../src/backends/agy/offer.ts';
 import { append, read } from '../../src/host/journal.ts';
 import { lockHolder } from '../../src/host/lock.ts';
 import { Tmux } from '../../src/host/tmux.ts';
-import { person, relay, temporary, until, type Relay } from '../support/agent.ts';
+import { copied, person, relay, temporary, until, type Relay } from '../support/agent.ts';
 import { standIn } from '../support/binary.ts';
 import { killCli } from '../support/crash.ts';
 import { contract, type Harness as ContractHarness } from './contract.ts';
@@ -85,7 +85,7 @@ describe('Agy: its own features', { concurrency: 4 }, () => {
     await r.agent.restart();
     const after = JSON.parse((await say('settings'))[0]!);
     assert.deepEqual({ model: after.model, thought_level: after.thought_level }, { model: 'gemini-4-neon', thought_level: 'low' });
-    const asked = await h.backend.ask({ session: r.agent.record.session!, cwd: '/', model: 'gemini-4-neon-xhigh', effort: 'medium' }, 'settings');
+    const asked = await h.backend.ask({ ...copied, session: r.agent.record.session!, cwd: '/', model: 'gemini-4-neon-xhigh', effort: 'medium' }, 'settings');
     assert.deepEqual({ model: JSON.parse(asked.text).model, thought_level: JSON.parse(asked.text).thought_level }, { model: 'gemini-4-neon', thought_level: 'medium' });
   });
 
@@ -289,7 +289,7 @@ describe('Agy: its own features', { concurrency: 4 }, () => {
     assert.equal(point, 'step-1');
     assert.deepEqual(await r.agent.context(), { used: 50, total: 1000, categories: [], limits: [] });
     const session = r.agent.record.session!;
-    const { text: answer, session: copy } = await h.backend.ask({ session, cwd: '/' }, 'history');
+    const { text: answer, session: copy } = await h.backend.ask({ ...copied, session, cwd: '/' }, 'history');
     assert.equal(answer, 'reply A|history');
     assert.notEqual(copy, session);
     await using tmp = await temporary();
@@ -302,24 +302,19 @@ describe('Agy: its own features', { concurrency: 4 }, () => {
     fork.agent.detach();
   });
 
-  test('/ask sends Agy-specific read-only instructions, recovers from denied permission aborts, and falls back to artifacts', {}, async (r, say, h) => {
+  test('/ask: the copy knows what the original knows and has its permissions', {}, async (r, say, h) => {
     await say('reply A');
-    const session = r.agent.record.session!;
-
-    const settings = JSON.parse((await h.backend.ask({ session, cwd: '/' }, 'settings')).text);
-    assert.match(settings.instructions, /read-only side question \(\/ask\)/);
-    assert.match(settings.instructions, /run_command.*immediately abort your turn/s);
-
-    // Real Agy ends the turn silently with empty text when a permission request is denied; ask() follows up once.
-    const recovered = await h.backend.ask({ session, cwd: '/' }, 'deny-abort');
-    assert.equal(recovered.text, 'ok');
+    const spec = { ...copied, session: r.agent.record.session!, cwd: '/' };
+    const { instructions, mode, flags } = JSON.parse((await h.backend.ask(spec, 'settings')).text);
+    assert.deepEqual({ instructions, mode, flags }, { instructions: 'You are "tester".\nYou are a copy.', mode: 'default', flags: ['--dangerously-skip-permissions'] });
+    const plan = JSON.parse((await h.backend.ask({ ...spec, profile: 'plan' }, 'settings')).text);
+    assert.deepEqual({ mode: plan.mode, flags: plan.flags }, { mode: 'plan', flags: [] });
 
     // UserFacing artifacts count as an answer when no chat text was streamed.
-    const artifact = await h.backend.ask({ session, cwd: '/' }, 'plan-only');
-    assert.equal(artifact.text, '# Artifact answer');
+    assert.equal((await h.backend.ask(spec, 'plan-only')).text, '# Artifact answer');
 
-    // If even recovery yields no output, the error explains what was denied.
-    await assert.rejects(h.backend.ask({ session, cwd: '/' }, 'deny-twice'), /denied: run_command; stopReason: end_turn/);
+    // Real Agy ends the turn without a word when a permission request is denied.
+    await assert.rejects(h.backend.ask({ ...spec, profile: 'plan' }, 'deny-abort'), /denied: run_command; stopReason: end_turn/);
   });
 
   test('the terminal is borrowed: nobody else has the session meanwhile, and the agent remembers it', {}, async (r, say, h, dir) => {

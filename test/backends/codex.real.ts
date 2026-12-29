@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { it } from 'node:test';
 import { CodexBackend } from '../../src/backends/codex/codex.ts';
 import { Tmux } from '../../src/host/tmux.ts';
-import { person, relay, temporary, until } from '../support/agent.ts';
+import { copied, person, relay, temporary, until } from '../support/agent.ts';
 import { killCli, sleeps } from '../support/crash.ts';
 import { contract, type Harness } from './contract.ts';
 
@@ -64,7 +64,7 @@ it('a session made without the relay: resumed, forked at a point, asked, compact
     const fork = await relay(h.backend, other.dir, { cwd: h.cwd, record: { start: { type: 'fork', session, at: point! } } });
     await fork.agent.start();
     const both = 'Which words did I ask you to remember so far? Name them only.';
-    const [forked, asked] = await Promise.all([send(fork, both), h.backend.ask({ session, cwd: h.cwd!, model: 'gpt-6-luna' }, both)]);
+    const [forked, asked] = await Promise.all([send(fork, both), h.backend.ask({ ...copied, session, cwd: h.cwd!, model: 'gpt-6-luna' }, both)]);
     await fork.agent.stop();
     fork.agent.detach();
     assert.match(forked, /ALPHA/);
