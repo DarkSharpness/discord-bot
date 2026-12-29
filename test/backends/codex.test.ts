@@ -238,20 +238,25 @@ it('knows which commands the agent waits for', () => {
 });
 
 it('computes Codex raw context window and autocompact buffer from config and model catalog', async () => {
-  // Configured 400k window scaled to 380k effective (95%) -> 20k autocompact buffer.
+  // Configured 400k window (380k usable): Codex compacts at 90% of it, not at the usable 95%.
   assert.deepEqual(
     resolveCodexWindow(380_000, { modelContextWindow: 400_000, autoCompactTokenLimit: null }, { contextWindow: 272_000, effectivePercent: 95 }),
-    { total: 400_000, buffer: 20_000 },
+    { total: 400_000, buffer: 40_000 },
   );
   // Explicit model_auto_compact_token_limit below effective window widens the buffer.
   assert.deepEqual(
     resolveCodexWindow(380_000, { modelContextWindow: 400_000, autoCompactTokenLimit: 300_000 }, { contextWindow: 272_000, effectivePercent: 95 }),
     { total: 400_000, buffer: 100_000 },
   );
+  // A limit above 90% of the window does not delay compaction.
+  assert.deepEqual(
+    resolveCodexWindow(380_000, { modelContextWindow: 400_000, autoCompactTokenLimit: 390_000 }, { effectivePercent: 95 }),
+    { total: 400_000, buffer: 40_000 },
+  );
   // Unconfigured window falls back to matching model catalog entry.
   assert.deepEqual(
     resolveCodexWindow(258_400, { modelContextWindow: null, autoCompactTokenLimit: null }, { contextWindow: 272_000, effectivePercent: 95 }),
-    { total: 272_000, buffer: 13_600 },
+    { total: 272_000, buffer: 27_200 },
   );
   // Host-file fallback (requireMatch=true) ignores mismatched windows (e.g. stand-in tests).
   assert.deepEqual(
@@ -260,13 +265,13 @@ it('computes Codex raw context window and autocompact buffer from config and mod
   );
   assert.deepEqual(
     resolveCodexWindow(380_000, { modelContextWindow: 400_000 }, { effectivePercent: 95 }, true),
-    { total: 400_000, buffer: 20_000 },
+    { total: 400_000, buffer: 40_000 },
   );
 
   // contextReport attaches Autocompact buffer when resolved.
   assert.deepEqual(
     contextReport('gpt-6.3-astra', { last: { totalTokens: 12_500 }, modelContextWindow: 380_000 }, {}, { modelContextWindow: 400_000 }),
-    { model: 'gpt-6.3-astra', used: 12_500, total: 400_000, categories: [{ name: 'Autocompact buffer', tokens: 20_000 }], limits: [] },
+    { model: 'gpt-6.3-astra', used: 12_500, total: 400_000, categories: [{ name: 'Autocompact buffer', tokens: 40_000 }], limits: [] },
   );
 
   // Local file readers parse top-level TOML keys (ignoring sections) and models_cache.json.

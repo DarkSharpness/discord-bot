@@ -134,7 +134,8 @@ export function readCodexCatalogWindow(model: string | undefined, home = codexHo
  * Resolve Codex's raw context window and autocompact buffer.
  * `thread/tokenUsage/updated` reports `modelContextWindow` already scaled by `effective_context_window_percent`
  * (typically 95%), while `config/read` and `models_cache.json` provide the unscaled window and any explicit
- * `model_auto_compact_token_limit`. When `requireMatch` is true (host-file fallback for pre-restart hosts),
+ * `model_auto_compact_token_limit`. Codex compacts at 90% of the unscaled window, or earlier if that limit is
+ * lower [S 0.180.0, ModelInfo::auto_compact_token_limit]. When `requireMatch` is true (host-file fallback for pre-restart hosts),
  * only accept `configured` if scaling reproduces `effectiveWindow`.
  */
 export function resolveCodexWindow(
@@ -160,9 +161,11 @@ export function resolveCodexWindow(
     configMatched = true;
   }
   const total = rawWindow ?? effectiveWindow;
-  const compactLimit = configMatched && configured?.autoCompactTokenLimit && configured.autoCompactTokenLimit > 0
-    ? Math.min(configured.autoCompactTokenLimit, effectiveWindow)
-    : effectiveWindow;
+  const compactLimit = Math.min(
+    effectiveWindow,
+    ...(rawWindow ? [Math.floor((rawWindow * 9) / 10)] : []),
+    ...(configMatched && configured?.autoCompactTokenLimit ? [configured.autoCompactTokenLimit] : []),
+  );
   const buffer = total > compactLimit ? total - compactLimit : 0;
   return { total, ...(buffer > 0 && { buffer }) };
 }
