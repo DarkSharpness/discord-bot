@@ -422,6 +422,12 @@ describe('spawn_subagent', { concurrency: 4 }, () => {
     delete (w.fleet.backend('fake') as { launch?: unknown }).launch;
     await w.call(a, 'spawn_subagent', { agent: 'fake', task: 'sleep 60000 X' }, 'slow');
     await until(() => w.fleet.get('slow')!.status === 'working', 'its turn');
+    // subagentMs = 0 disables the timeout.
+    const savedLimit = w.limits.subagentMs;
+    w.limits.subagentMs = 0;
+    await w.supervisor.look(Date.now() + 999_999_999);
+    assert.equal(w.fleet.get('slow')!.status, 'working');
+    w.limits.subagentMs = savedLimit;
     await w.supervisor.look(Date.now() + w.limits.subagentMs + 1);
     assert.match((await got(a, 'subagent'))[0]!.text, /did not finish/);
   });

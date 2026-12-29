@@ -37,7 +37,7 @@
   "agentMessageWindowMinutes": 10,
   "maxAgentsPerServer": 12,
   "maxSubagents": 4,
-  "subagentMinutes": 30,
+  "subagentMinutes": 600,
   "maxReplyParts": 4,
   "maxUploadBytes": 10485760,
   "maxSystemPromptChars": 100000,

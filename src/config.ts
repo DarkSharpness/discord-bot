@@ -69,7 +69,7 @@ export interface Config {
   maxAgentsPerServer: number;
   /** spawn_subagent: subagents working at the same time per parent agent. 0 turns the tool off. */
   maxSubagents: number;
-  /** Time limit of one answer of such a subagent, in minutes. */
+  /** Time limit of one run of such a subagent, in minutes (0 = no limit). */
   subagentMinutes: number;
   /** Replies longer than this many Discord messages are sent as a file. */
   maxReplyParts: number;

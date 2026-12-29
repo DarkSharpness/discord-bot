@@ -90,7 +90,8 @@ export class Supervisor {
         else if (fact && isFree(agent)) await this.tell(agent, watched, watch, fact);
       }
       const { owner, run } = agent.record;
-      if (owner && run && now - run.startedAt > this.limits().subagentMs) await agent.stop();
+      const { subagentMs } = this.limits();
+      if (owner && run && subagentMs > 0 && now - run.startedAt > subagentMs) await agent.stop();
     }
   }
 
