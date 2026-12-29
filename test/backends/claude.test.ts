@@ -2,10 +2,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { describe, it } from 'node:test';
+import { ClaudeBackend } from '../../src/backends/claude/claude.ts';
 import { noteOutput, sayOnce } from '../../src/backends/claude/note.ts';
 import { ClaudeSession } from '../../src/backends/claude/session.ts';
 import type { Event, Request } from '../../src/core/backend.ts';
@@ -35,6 +36,26 @@ it('a note goes with the first prompt only, whatever it contains', async () => {
   const run = () => execFileSync('sh', ['-c', sayOnce(file)], { encoding: 'utf8' });
   assert.equal(JSON.parse(run()).hookSpecificOutput.additionalContext, note);
   assert.equal(run(), '');
+});
+
+it('starts with instructions that are too long for a tmux command', async () => {
+  await using tmp = await temporary();
+  const own = new Tmux({ socket: `relay-long-${process.pid}` });
+  const command = join(tmp.dir, 'claude');
+  writeFileSync(command, `#!/bin/sh\nfor a; do printf '%s\\0' "$a"; done > '${tmp.dir}/argv'\nexec sleep 30\n`);
+  chmodSync(command, 0o700);
+  const instructions = '规则。'.repeat(33_000);
+  const run = { id: 'r', dir: join(tmp.dir, 'run'), lock: join(tmp.dir, 'lock'), tmux: 'long' };
+  try {
+    await new ClaudeBackend(own, { command, args: ['--last'] }).launch({
+      run, name: 'tester', cwd: tmp.dir, profile: 'trusted', instructions, mcp: [], directory: join(tmp.dir, 'directory.json'), start: { type: 'new' },
+    });
+    const argv = () => { try { return readFileSync(join(tmp.dir, 'argv'), 'utf8').split('\0'); } catch { return undefined; } };
+    const given = await until(() => argv()?.includes('--last') && argv(), 'the command line');
+    assert.equal(readFileSync(given[given.indexOf('--append-system-prompt-file') + 1]!, 'utf8'), instructions);
+  } finally {
+    await own.kill('long');
+  }
 });
 
 describe('lookup after the process ended', () => {

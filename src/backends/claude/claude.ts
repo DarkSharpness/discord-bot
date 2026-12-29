@@ -49,6 +49,9 @@ export class ClaudeBackend implements Backend {
     const settings = await this.write(run, 'settings.json', { hooks: { ...hooks(spec.directory), ...(spec.note && (await this.noteOnce(run, spec.note))) } });
     const mcp = await this.write(run, 'mcp.json', { mcpServers: Object.fromEntries(spec.mcp.map(({ name, command, args, env }) => [name, { type: 'stdio', command, args, env }])) });
     await this.write(run, 'run.json', { cwd });
+    // In a file: tmux refuses a command line above about 16 kB.
+    const instructions = join(run.dir, 'instructions.md');
+    await writeFile(instructions, spec.instructions, { mode: 0o600 });
     const allowed = spec.mcp.filter((m) => m.autoApprove).map((m) => `mcp__${m.name}`);
     // Claude Code deletes old conversations.
     const lost = spec.start.type === 'resume' && !(await isSaved(spec.start.session)) && !(await isUnusedCopy(spec.start));
@@ -58,7 +61,7 @@ export class ClaudeBackend implements Backend {
       '--settings', settings,
       '--mcp-config', mcp,
       ...(allowed.length ? ['--allowedTools', allowed.join(',')] : []),
-      '--append-system-prompt', spec.instructions,
+      '--append-system-prompt-file', instructions,
       '--name', spec.name,
       '--permission-mode', MODES[spec.profile],
       ...(spec.model ? ['--model', spec.model] : []),

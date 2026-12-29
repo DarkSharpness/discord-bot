@@ -361,7 +361,7 @@ What was said at the terminal is not copied to Discord. Agy itself remembers it.
 - The interactive CLI ignores `--resume-session-at`, so a fork at a point is made by one short turn in print
   mode. [T] It leaves a marker message in the fork.
 - **Instructions.** The system prompt is recorded with the first request and sent as recorded until the conversation
-  is compacted; `--append-system-prompt` at a later launch, or for a fork, has no effect before that. [T] What a fork
+  is compacted; `--append-system-prompt-file` at a later launch, or for a fork, has no effect before that. [T] What a fork
   or a side question has to know at once is added to its first prompt by a `UserPromptSubmit` hook. The cached
   conversation before it stays valid. [T]
 - A fork is saved with its first message. If it is stopped before that, it is made again from the original. [T]
