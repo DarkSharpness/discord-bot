@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { describe, it } from 'node:test';
 import { AgyBackend, parseAgyModels, registerHooks, splitAgyModel } from '../../src/backends/agy/agy.ts';
-import { mcpToolOf, stepFrom } from '../../src/backends/agy/protocol.ts';
+import { autoCompactLimit, mcpToolOf, stepFrom } from '../../src/backends/agy/protocol.ts';
 import type { AgentRecord } from '../../src/core/record.ts';
 import { offer, takePaused } from '../../src/backends/agy/offer.ts';
 import { append, read } from '../../src/host/journal.ts';
@@ -421,6 +421,27 @@ describe('Agy hooks', () => {
     assert.deepEqual(splitAgyModel('gemini-4-neon', 'high'), { model: 'gemini-4-neon', effort: 'high' });
     assert.deepEqual(splitAgyModel('gemini-pro-orchestrator', undefined), { model: 'gemini-pro-orchestrator' });
     assert.deepEqual(splitAgyModel(undefined, 'medium'), { effort: 'medium' });
+  });
+
+  it('maps Agy context ceilings to model auto-compact defaults and honors AGY_CLI_AUTO_COMPACT_OVERRIDE', () => {
+    const raw = 1_048_576;
+    assert.equal(autoCompactLimit('gemini-4-neon', raw, ''), 512_000);
+    assert.equal(autoCompactLimit('gemini-4-neon-xhigh', raw, ''), 512_000);
+    assert.equal(autoCompactLimit('gemini-helium', raw, ''), 512_000);
+    assert.equal(autoCompactLimit('gemini-4-carbon', raw, ''), 512_000);
+    assert.equal(autoCompactLimit('gemini-pro-orchestrator', raw, ''), 512_000);
+    assert.equal(autoCompactLimit('gemini-3.8-flash', raw, ''), 128_000);
+    assert.equal(autoCompactLimit('gemini-3.1-pro-high', raw, ''), 128_000);
+    assert.equal(autoCompactLimit('future-model', raw, ''), raw);
+    assert.equal(autoCompactLimit(undefined, raw, ''), raw);
+    assert.equal(autoCompactLimit('gemini-4-neon', 1000, ''), 1000);
+    assert.equal(autoCompactLimit('gemini-4-neon', raw, '700000'), 700_000);
+    assert.equal(autoCompactLimit('gemini-4-neon', raw, '800K'), 800_000);
+    assert.equal(autoCompactLimit('gemini-4-neon', raw, '0.6M'), 600_000);
+    assert.equal(autoCompactLimit('gemini-4-neon', raw, '80%'), Math.round(raw * 0.8));
+    // Out-of-range or malformed overrides fall back to the model default.
+    assert.equal(autoCompactLimit('gemini-4-neon', raw, '2M'), 512_000);
+    assert.equal(autoCompactLimit('gemini-4-neon', raw, 'bogus'), 512_000);
   });
 
   it('are added to the shared file once, next to the others', async () => {

@@ -393,8 +393,14 @@ if (import.meta.main) {
   });
   try {
     await rpc.request('initialize', INITIALIZE);
-    const { sessionId = config.open.params.sessionId } = await rpc.request(config.open.method, config.open.params);
+    const opened = await rpc.request(config.open.method, config.open.params);
+    const { sessionId = config.open.params.sessionId } = opened;
     for (const [configId, value] of Object.entries(config.options)) await rpc.request('session/set_config_option', { sessionId, configId, value });
+    if (!config.options.model) {
+      const active = (opened.configOptions as Json[] | undefined)?.find((o) => o.id === 'model')?.currentValue
+        ?? (typeof opened.models?.currentModelId === 'string' ? opened.models.currentModelId : undefined);
+      if (typeof active === 'string' && active) config.options.model = active;
+    }
     await rpc.request('session/set_mode', { sessionId, modeId: config.mode });
     host = new AgyHost(rpc, report, dir, sessionId, config, () => agy.killed);
     report({ type: 'ready', session: sessionId });

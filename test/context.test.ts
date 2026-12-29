@@ -26,15 +26,33 @@ test('falls back to total used when backend reports no category breakdown', () =
   const text = renderContext({
     model: 'gemini-4-neon',
     used: 298_800,
-    total: 1_048_576,
+    total: 512_000,
     categories: [],
     limits: [],
   }, 'LEAD-worker');
   const bar = text.split('\n')[1]!.split('  ')[0]!;
   assert.equal([...bar].length, 20);
-  // 298_800 / 1_048_576 = 28.5% -> 6 filled cells, 14 free cells.
-  assert.equal(bar, '🟩'.repeat(6) + '⬜'.repeat(14));
-  assert.match(text, /🟩 used 298\.8k · ⬜ free 749\.8k/);
+  // 298_800 / 512_000 = 58.4% -> 12 filled cells, 8 free cells.
+  assert.equal(bar, '🟩'.repeat(12) + '⬜'.repeat(8));
+  assert.match(text, /\*\*298\.8k\*\* \/ 512k \(58%\)/);
+  assert.match(text, /🟩 used 298\.8k · ⬜ free 213\.2k/);
+  assert.ok(!text.includes('```'));
+});
+
+test('draws used and right-aligned autocompact buffer without breakdown table', () => {
+  const text = renderContext({
+    model: 'gpt-6.3-astra',
+    used: 40_000,
+    total: 400_000,
+    categories: [{ name: 'Autocompact buffer', tokens: 20_000 }],
+    limits: [],
+  }, 'codex-agent');
+  const bar = text.split('\n')[1]!.split('  ')[0]!;
+  assert.equal([...bar].length, 20);
+  // 40k / 400k = 2 green, 20k / 400k = 1 orange at the right edge, 17 free in between.
+  assert.equal(bar, '🟩'.repeat(2) + '⬜'.repeat(17) + '🟧');
+  assert.match(text, /\*\*40k\*\* \/ 400k \(10%\)/);
+  assert.match(text, /🟩 used 40k · ⬜ free 340k · 🟧 autocompact buffer 20k/);
   assert.ok(!text.includes('```'));
 });
 

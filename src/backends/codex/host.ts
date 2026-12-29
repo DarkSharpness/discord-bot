@@ -9,7 +9,7 @@ import { UserError } from '../../core/errors.ts';
 import { keep } from '../../host/keeper.ts';
 import { reporter, serve, type HostedCli, type Report } from '../hosted.ts';
 import type { Json } from '../journal-session.ts';
-import { contextReport, noteItem, replyFrom, requestFrom, stepFrom, subagentLabel, textOf } from './protocol.ts';
+import { contextReport, noteItem, readCodexCatalogWindow, replyFrom, requestFrom, stepFrom, subagentLabel, textOf } from './protocol.ts';
 import type { Rpc } from '../rpc.ts';
 import { Commands } from './commands.ts';
 import { connect, endCommands } from './server.ts';
@@ -128,8 +128,16 @@ class CodexHost implements HostedCli {
 
   async context(): Promise<ContextReport> {
     if (!this.usage) throw new UserError('Codex has not reported its context usage yet: send it a message first.');
-    const { rateLimits } = await this.rpc.request('account/rateLimits/read', {});
-    return contextReport(this.model, this.usage, rateLimits);
+    const [{ rateLimits }, configReply] = await Promise.all([
+      this.rpc.request('account/rateLimits/read', {}),
+      this.rpc.request('config/read', {}).catch(() => undefined),
+    ]);
+    const cfg = configReply?.config;
+    const configured = cfg ? {
+      modelContextWindow: typeof cfg.model_context_window === 'number' ? cfg.model_context_window : null,
+      autoCompactTokenLimit: typeof cfg.model_auto_compact_token_limit === 'number' ? cfg.model_auto_compact_token_limit : null,
+    } : undefined;
+    return contextReport(this.model, this.usage, rateLimits, configured, readCodexCatalogWindow(this.model));
   }
 
   // ---- what the server says ---------------------------------------------------------

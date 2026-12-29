@@ -1,9 +1,12 @@
 // The Codex backend against a stand-in for the `codex` binary.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { Commands } from '../../src/backends/codex/commands.ts';
 import { CodexBackend, splitModel } from '../../src/backends/codex/codex.ts';
+import { contextReport, readCodexCatalogWindow, readCodexLocalConfig, resolveCodexWindow } from '../../src/backends/codex/protocol.ts';
 import { Tmux } from '../../src/host/tmux.ts';
 import { person, relay, temporary, until, type Relay } from '../support/agent.ts';
 import { standIn } from '../support/binary.ts';
@@ -232,4 +235,51 @@ it('knows which commands the agent waits for', () => {
     happens(commands);
     assert.deepEqual(ids(commands), expected, what);
   }
+});
+
+it('computes Codex raw context window and autocompact buffer from config and model catalog', async () => {
+  // Configured 400k window scaled to 380k effective (95%) -> 20k autocompact buffer.
+  assert.deepEqual(
+    resolveCodexWindow(380_000, { modelContextWindow: 400_000, autoCompactTokenLimit: null }, { contextWindow: 272_000, effectivePercent: 95 }),
+    { total: 400_000, buffer: 20_000 },
+  );
+  // Explicit model_auto_compact_token_limit below effective window widens the buffer.
+  assert.deepEqual(
+    resolveCodexWindow(380_000, { modelContextWindow: 400_000, autoCompactTokenLimit: 300_000 }, { contextWindow: 272_000, effectivePercent: 95 }),
+    { total: 400_000, buffer: 100_000 },
+  );
+  // Unconfigured window falls back to matching model catalog entry.
+  assert.deepEqual(
+    resolveCodexWindow(258_400, { modelContextWindow: null, autoCompactTokenLimit: null }, { contextWindow: 272_000, effectivePercent: 95 }),
+    { total: 272_000, buffer: 13_600 },
+  );
+  // Host-file fallback (requireMatch=true) ignores mismatched windows (e.g. stand-in tests).
+  assert.deepEqual(
+    resolveCodexWindow(1000, { modelContextWindow: 400_000, autoCompactTokenLimit: 300_000 }, undefined, true),
+    { total: 1000 },
+  );
+  assert.deepEqual(
+    resolveCodexWindow(380_000, { modelContextWindow: 400_000 }, { effectivePercent: 95 }, true),
+    { total: 400_000, buffer: 20_000 },
+  );
+
+  // contextReport attaches Autocompact buffer when resolved.
+  assert.deepEqual(
+    contextReport('gpt-6.3-astra', { last: { totalTokens: 12_500 }, modelContextWindow: 380_000 }, {}, { modelContextWindow: 400_000 }),
+    { model: 'gpt-6.3-astra', used: 12_500, total: 400_000, categories: [{ name: 'Autocompact buffer', tokens: 20_000 }], limits: [] },
+  );
+
+  // Local file readers parse top-level TOML keys (ignoring sections) and models_cache.json.
+  await using tmp = await temporary();
+  writeFileSync(join(tmp.dir, 'config.toml'), [
+    'model = "gpt-6.3-astra"',
+    'model_context_window = 400000 # comment',
+    '[projects."/foo"]',
+    'model_auto_compact_token_limit = 99999',
+  ].join('\n'));
+  writeFileSync(join(tmp.dir, 'models_cache.json'), JSON.stringify({
+    models: [{ slug: 'gpt-6.3-astra', context_window: 272000, effective_context_window_percent: 95 }],
+  }));
+  assert.deepEqual(readCodexLocalConfig(tmp.dir), { modelContextWindow: 400_000 });
+  assert.deepEqual(readCodexCatalogWindow('gpt-6.3-astra', tmp.dir), { contextWindow: 272_000, effectivePercent: 95 });
 });

@@ -6,7 +6,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ASK_INSTRUCTIONS, type Backend, type Caps, type LaunchSpec, type LocalSession, type Lookup, type Model, type Profile, type RunRef, type Session, type SessionId, type SessionRef } from '../../core/backend.ts';
+import { ASK_INSTRUCTIONS, type Backend, type Caps, type ContextReport, type LaunchSpec, type LocalSession, type Lookup, type Model, type Profile, type RunRef, type Session, type SessionId, type SessionRef } from '../../core/backend.ts';
 import type { InputId } from '../../core/input.ts';
 import { locked, LOCK_TAKEN } from '../../host/lock.ts';
 import { runToEnd, untestedVersion } from '../../host/process.ts';
@@ -17,7 +17,7 @@ import type { Json } from '../journal-session.ts';
 import { finish, overStdio } from '../rpc.ts';
 import type { HostConfig } from './host.ts';
 import { OFFER } from './offer.ts';
-import { ACP, documentFrom, INITIALIZE, replyFrom } from './protocol.ts';
+import { ACP, autoCompactLimit, documentFrom, INITIALIZE, replyFrom } from './protocol.ts';
 import { localAgySessions } from './registry.ts';
 
 const TESTED = ['1.6.4'];
@@ -47,6 +47,11 @@ class AgySession extends HostedSession {
   /** Its history has no ids of ours, so nothing proves what became of this one. */
   protected async lookupInHistory(): Promise<Lookup> {
     return { type: 'unknown' };
+  }
+
+  protected override contextReport(record: Json): ContextReport {
+    const report = super.contextReport(record);
+    return report.total ? { ...report, total: autoCompactLimit(report.model, report.total) } : report;
   }
 }
 

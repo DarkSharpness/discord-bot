@@ -78,3 +78,42 @@ export function replyFrom(method: string, params: Json, answer: Answer | undefin
 export function outcomeOf(stopReason: string): Outcome {
   return stopReason === 'end_turn' ? 'answered' : stopReason === 'cancelled' ? 'interrupted' : 'error';
 }
+
+const AGY_EFFORT_SUFFIX = /-(none|low|medium|high|xhigh|max)$/;
+
+/** Parse `AGY_CLI_AUTO_COMPACT_OVERRIDE` (`700000`, `800K`, `0.5M`, `80%`) the way Agy CLI 1.5.15+ does. */
+function parseAutoCompactOverride(raw: string | undefined, rawSize: number): number | undefined {
+  const value = raw?.trim();
+  if (!value) return undefined;
+  const pct = /^(\d+(?:\.\d+)?)%$/.exec(value);
+  let tokens: number;
+  if (pct) {
+    tokens = Math.round(rawSize * (Number(pct[1]) / 100));
+  } else {
+    const num = /^(\d+(?:\.\d+)?)\s*([km])?$/i.exec(value);
+    if (!num) return undefined;
+    const unit = num[2]?.toLowerCase();
+    tokens = Math.round(Number(num[1]) * (unit === 'm' ? 1e6 : unit === 'k' ? 1e3 : 1));
+  }
+  return tokens > 0 && tokens <= rawSize ? tokens : undefined;
+}
+
+/**
+ * Agy ACP's `usage_update.size` reports the raw model window (1,048,576) rather than its auto-compaction
+ * ceiling. Match Agy CLI's `/context` ceiling: `AGY_CLI_AUTO_COMPACT_OVERRIDE` if valid, otherwise the
+ * model family's server default (512k for Gemini 4 / Helium / Orchestrator, 128k for Gemini 3.x).
+ */
+export function autoCompactLimit(model: string | undefined, rawSize: number, override = process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE): number {
+  if (rawSize <= 0) return rawSize;
+  const overridden = parseAutoCompactOverride(override, rawSize);
+  if (overridden) return overridden;
+  const base = model?.trim().toLowerCase().replace(AGY_EFFORT_SUFFIX, '');
+  if (!base) return rawSize;
+  if (base.startsWith('gemini-4-') || base === 'gemini-helium' || base === 'gemini-pro-orchestrator') {
+    return Math.min(512_000, rawSize);
+  }
+  if (base.startsWith('gemini-3.')) {
+    return Math.min(128_000, rawSize);
+  }
+  return rawSize;
+}

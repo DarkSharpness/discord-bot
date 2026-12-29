@@ -2,7 +2,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ASK_INSTRUCTIONS, type Backend, type Caps, type LaunchSpec, type Lookup, type McpServer, type Model, type Profile, type RunRef, type Session, type SessionId, type SessionRef } from '../../core/backend.ts';
+import { ASK_INSTRUCTIONS, type Backend, type Caps, type ContextReport, type LaunchSpec, type Lookup, type McpServer, type Model, type Profile, type RunRef, type Session, type SessionId, type SessionRef } from '../../core/backend.ts';
 import type { InputId } from '../../core/input.ts';
 import { locked } from '../../host/lock.ts';
 import { untestedVersion } from '../../host/process.ts';
@@ -11,7 +11,7 @@ import type { Tmux } from '../../host/tmux.ts';
 import { HostedSession } from '../hosted-session.ts';
 import type { Json } from '../journal-session.ts';
 import { SOCKET, type HostConfig } from './host.ts';
-import { formatLimits, noteItem } from './protocol.ts';
+import { formatLimits, noteItem, readCodexCatalogWindow, readCodexLocalConfig, resolveCodexWindow } from './protocol.ts';
 import { withServer } from './server.ts';
 
 const TESTED = ['0.180.0'];
@@ -41,6 +41,13 @@ class CodexSession extends HostedSession {
       rpc.request('thread/turns/list', { threadId, itemsView: 'full', sortDirection: 'desc', limit: 5 }));
     const turn = (data as Json[]).find((t) => (t.items as Json[]).some((i) => i.type === 'userMessage' && i.clientId === input));
     return turn ? { type: 'read', turn: turn.id } : { type: 'absent' };
+  }
+
+  protected override contextReport(record: Json): ContextReport {
+    const report = super.contextReport(record);
+    if (!report.total || report.categories.length) return report;
+    const { total, buffer } = resolveCodexWindow(report.total, readCodexLocalConfig(), readCodexCatalogWindow(report.model), true);
+    return buffer ? { ...report, total, categories: [{ name: 'Autocompact buffer', tokens: buffer }] } : report;
   }
 }
 
