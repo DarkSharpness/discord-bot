@@ -67,7 +67,7 @@ export interface Config {
   agentMessageWindowMinutes: number;
   /** Running agents per server above which spawn_agent is refused. */
   maxAgentsPerServer: number;
-  /** spawn_subagent: subagents working at the same time, over all servers. 0 turns the tool off. */
+  /** spawn_subagent: subagents working at the same time per parent agent. 0 turns the tool off. */
   maxSubagents: number;
   /** Time limit of one answer of such a subagent, in minutes. */
   subagentMinutes: number;

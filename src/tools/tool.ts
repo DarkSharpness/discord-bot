@@ -12,7 +12,7 @@ export interface Limits {
   messages: number;
   /** Length of that window; 0: until a person writes. */
   windowMs: number;
-  /** Subagents working at the same time. 0 turns them off. */
+  /** Subagents working at the same time per parent agent. 0 turns them off. */
   subagents: number;
   /** How long a subagent may work on one message. */
   subagentMs: number;
@@ -149,11 +149,14 @@ export const asked = ({ record: { inputs, run } }: Agent): Input | undefined =>
 /** Names may be written like a mention. */
 export const plainName = (name: string): string => name.replace(/^@/, '').trim();
 
-/** Subagents that have a process now. */
-export const workingSubagents = (fleet: Fleet): Agent[] => fleet.all.filter(({ record }) => record.owner && record.run);
+/** Subagents that have a process now, optionally scoped to one parent agent. */
+export const workingSubagents = (fleet: Fleet, owner?: AgentId): Agent[] =>
+  fleet.all.filter(({ record }) => (owner ? record.owner === owner : !!record.owner) && record.run);
 
-export function checkSubagentLimit({ host }: Call): void {
+export function checkSubagentLimit({ by, host }: Call): void {
   const { subagents } = host.limits();
   if (!subagents) throw new UserError('Subagents are turned off on this relay.');
-  if (workingSubagents(host.fleet).length >= subagents) throw new UserError(`${subagents} subagents are working already, which is the limit. Try again when one has answered.`);
+  if (workingSubagents(host.fleet, by.record.id).length >= subagents) {
+    throw new UserError(`${subagents} of your subagents are working already, which is the limit. Try again when one has answered.`);
+  }
 }

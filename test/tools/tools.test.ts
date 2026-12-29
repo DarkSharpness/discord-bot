@@ -240,6 +240,10 @@ describe('spawn_subagent', { concurrency: 4 }, () => {
     w.limits.subagents = 1;
     await w.call(a, 'spawn_subagent', { agent: 'fake', task: 'sleep 60000 X' }, 'call');
     await assert.rejects(w.call(a, 'spawn_subagent', { agent: 'fake', task: 'reply' }), /which is the limit/);
+    // Another parent agent has its own separate subagent quota.
+    await w.call(b, 'spawn_subagent', { agent: 'fake', model: 'other', task: 'reply B_OK' }, 'call-b');
+    assert.equal((await got(b, 'subagent'))[0]!.text, 'B_OK');
+    await until(() => w.fleet.get('call-b')!.status === 'stopped', 'b subagent end');
     await assert.rejects(w.call(b, 'send_message', { to: 'fake-1', message: 'hi' }), /no agent "fake-1"/);
     await until(() => w.fleet.get('call')!.status === 'working', 'its turn');
     await w.call(a, 'stop_agent', { name: 'fake-1' });

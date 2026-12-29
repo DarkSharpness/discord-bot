@@ -83,7 +83,7 @@
 - **停止**：它可以停掉自己开的 agent，或在活干完后停掉自己。有人参与过的子区保留，没人参与过的会自动归档（`autoCloseStoppedMinutes`）。两种都能用 `/resume` 恢复。
 - **subagent**：启动与结束各留一行，带步骤按钮。`/subagents` 看近期的，也能停掉私有的。
 - **指定模型的 subagent**：对它说"用 codex 开个 subagent 审一遍这个改动"，它会开一个**私有** subagent，可指定模型和 effort。答案只交给它，它可以接着追问或停掉。
-  - 档位和它一样。每次回答最长 30 分钟，全局同时最多 4 个（`subagentMinutes`、`maxSubagents`）。
+  - 档位和它一样。每次回答最长 30 分钟，每个父 agent 同时最多 4 个（`subagentMinutes`、`maxSubagents`）。
   - fork 不继承私有 subagent。`/stop` 和 `/restart` 会一并停掉它们。
 
 ### 待办
