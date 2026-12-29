@@ -60,6 +60,8 @@ export interface Run {
   slowNoticed?: boolean;
   /** The input whose delivery the thread was told is slow. */
   stalledInput?: InputId;
+  /** Whether a subagent called send_message during the current turn. */
+  sentMessage?: boolean;
 }
 
 /** Something to show, in order. It leaves the outbox only after it was shown. */

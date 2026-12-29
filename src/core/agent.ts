@@ -537,10 +537,12 @@ export class Agent {
   /** The turn that read these inputs is over. */
   private settleRead(state: InputState, turn?: TurnId): void {
     const { record } = this;
+    const sent = state.type === 'done' && !!record.run?.sentMessage;
+    if (record.run) delete record.run.sentMessage;
     for (const input of record.inputs) {
       if (input.state.type !== 'read' || (turn !== undefined && input.state.turn !== turn)) continue;
       this.setState(input, state);
-      if (record.owner && input.origin.type !== 'agent') (record.unanswered ??= []).push(input.id);
+      if (record.owner && !(input.origin.type === 'agent' && sent)) (record.unanswered ??= []).push(input.id);
     }
   }
 

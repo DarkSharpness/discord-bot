@@ -36,7 +36,9 @@ export const sendMessage: Tool = {
       if (parent && (same(parent.record.name, to) || same(parent.record.id, to) || same('parent', to))) {
         const now = workOf(parent).text;
         const added = await parent.post({ id: call.id, origin: { type: 'subagent', id, name: sender }, text, summary, files: [] });
+        if (by.record.run) by.record.run.sentMessage = true;
         if (added) await by.announce({ type: 'sent', to: parent.record.name, text, summary, receiver: parent.record.id, input: call.id });
+        else if (by.record.run) await by.update(() => {});
         if (parent.status === 'stopped') return `Stored for your parent ${parent.record.name}, which is stopped.`;
         return `Sent to your parent ${parent.record.name}, which was ${now}.`;
       }
@@ -58,7 +60,9 @@ export const sendMessage: Tool = {
       if (!sibling.record.run) checkSubagentLimit(call, owner);
       const working = !!sibling.record.run;
       const added = await sibling.post({ id: call.id, origin: { type: 'agent', id, name: sender, ...(parent && { parent: parent.record.name }) }, text, summary, files: [] });
+      if (by.record.run) by.record.run.sentMessage = true;
       if (added) await by.announce({ type: 'sent', to: sibling.record.name, text, summary, receiver: sibling.record.id, input: call.id });
+      else if (by.record.run) await by.update(() => {});
       return `${sibling.record.name} has your message (${working ? 'it was working and will read it next' : 'starting now'}). Its reply, if it sends one, arrives as a new message.`;
     }
 

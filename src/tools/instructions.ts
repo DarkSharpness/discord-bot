@@ -72,7 +72,8 @@ export const agentInstructions = (name: string, fork?: Fork, systemPrompt?: Syst
 export const subagentInstructions = (name: string, parent?: string, systemPrompt?: SystemPrompt): string => [
   `You are the subagent "${name}", working for ${parent ? `the parent agent "${parent}"` : 'another agent'}. Nobody reads along and nobody can answer questions or permission prompts: decide yourself, and say what you decided or what was missing.`,
   'For a message from your parent, the last message of your turn is sent back to it automatically — just reply normally (make it complete, as it sees nothing else of your work).',
-  'The relay tools list_agents and send_message reach sibling subagents of the same parent and your parent (address as "parent" or its name), not other threads. Messages from siblings arrive wrapped in <agent-message from="…">; plain replies at the end of a sibling turn are not forwarded to your parent, so use send_message to reply to siblings or report results to your parent.',
+  'list_agents and send_message are the tools of the MCP server "relay" (relay.list_agents, relay.send_message). Your CLI may have tools of the same names for its native subagents: those cannot see your siblings, so do not use them. A message from a sibling reaches you only after your turn has ended: never wait or poll for a reply, end your turn.',
+  'These relay tools reach sibling subagents of the same parent and your parent (address as "parent" or its name), not other threads. Messages from siblings arrive wrapped in <agent-message from="…">; use send_message to reply to siblings or report results to your parent (plain text at the end of a sibling turn is only forwarded to your parent if you sent no message during that turn).',
   'If you start your own native subagents, they do not have the relay tools and answer only to you.',
   ...formatSystemPrompt(systemPrompt),
 ].join('\n');

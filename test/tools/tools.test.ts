@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { after, describe, it } from 'node:test';
@@ -134,7 +134,7 @@ describe('spawn_agent, stop_agent, list_agents', { concurrency: 4 }, () => {
       from: 'lead',
     });
     const subProc = [...w.machine.processes.values()].find((p) => p.session === sub.record.session)!;
-    assert.match(subProc.instructions ?? '', /You are the subagent "sub:fake-1", working for the parent agent "lead"[\s\S]*<system-prompt-file path="[^"]*audit\.md">\nCheck invariants\.\n<\/system-prompt-file>\nRead-only auditor\.\n<\/agent-instructions>$/);
+    assert.match(subProc.instructions ?? '', /You are the subagent "sub:fake-1", working for the parent agent "lead"[\s\S]*relay\.list_agents, relay\.send_message[\s\S]*never wait or poll for a reply, end your turn\.[\s\S]*<system-prompt-file path="[^"]*audit\.md">\nCheck invariants\.\n<\/system-prompt-file>\nRead-only auditor\.\n<\/agent-instructions>$/);
   });
 
   test('stops what it started and itself, nobody else', async (w) => {
@@ -323,25 +323,34 @@ describe('spawn_subagent', { concurrency: 4 }, () => {
     await assert.rejects(w.call(coder, 'send_message', { to: 'b-coder', message: 'hi' }), /no sibling subagent "b-coder"/);
     await assert.rejects(w.call(coder, 'send_message', { to: 'reviewer', message: 'hi' }), /Did you mean "sub:reviewer"\?/);
 
-    // Sibling turns do not auto-forward plain turn text to the parent; a subagent can both thank a sibling
-    // and explicitly send_message(to: "parent" | parent name | parent id) in the same turn.
+    // Sibling turns that call send_message do not forward plain turn text to the parent; a subagent can both
+    // thank a sibling and explicitly send_message(to: "parent" | name | id) in the same turn.
     assert.match(await w.call(coder, 'send_message', { to: 'sub:reviewer', message: 'sleep 80 REVIEW_INTERNAL' }), /sub:reviewer has your message/);
     await until(() => reviewer.status === 'working', 'reviewer working on sibling turn');
     await w.call(reviewer, 'send_message', { to: 'sub:coder', message: 'sleep 80 CODER_INTERNAL' });
     await until(() => coder.status === 'working', 'coder working on sibling reply');
-    await w.call(coder, 'send_message', { to: 'sub:reviewer', message: 'reply THANKS_ACK' });
+    // Reviewer finishes its sibling turn silently (no send_message) -> fallback rescues its text to parent (fix A).
+    await w.call(coder, 'send_message', { to: 'sub:reviewer', message: 'reply TEAL_FALLBACK' });
     assert.match(await w.call(coder, 'send_message', { to: 'parent', message: 'FINAL_CONCLUSION' }), /Sent to your parent lead/);
     assert.match(await w.call(coder, 'send_message', { to: 'lead', message: 'BY_NAME' }), /Sent to your parent lead/);
     assert.match(await w.call(coder, 'send_message', { to: a.record.id, message: 'BY_ID' }), /Sent to your parent lead/);
     await until(() => reviewer.status === 'stopped' && coder.status === 'stopped', 'sibling exchange complete');
-    const answers = await got(a, 'subagent', 5);
+    const answers = await got(a, 'subagent', 6);
     assert.deepEqual(answers.map((i) => [i.origin.type === 'subagent' ? i.origin.name : '', i.text]), [
       ['sub:coder', 'C0'],
       ['sub:reviewer', 'R0'],
       ['sub:coder', 'FINAL_CONCLUSION'],
       ['sub:coder', 'BY_NAME'],
       ['sub:coder', 'BY_ID'],
+      ['sub:reviewer', 'TEAL_FALLBACK'],
     ]);
+
+    // Interrupted sibling turn notifies the parent even if it had not sent a message (fix B).
+    await w.call(coder, 'send_message', { to: 'sub:reviewer', message: 'sleep 60000 PARTIAL' });
+    await until(() => reviewer.status === 'working', 'reviewer working before interrupt');
+    await w.call(a, 'stop_agent', { name: 'sub:reviewer' });
+    const afterInterrupt = await got(a, 'subagent', 7);
+    assert.match(afterInterrupt.at(-1)!.text, /sub:reviewer did not finish \(interrupted\)/);
 
     // Sibling wake obeys parent's maxSubagents limit.
     w.limits.subagents = 1;
@@ -352,15 +361,17 @@ describe('spawn_subagent', { concurrency: 4 }, () => {
     await until(() => coder.status === 'stopped', 'coder stopped');
 
     // Sibling messages obey acceptsAgainAt and reset when the parent writes to the target.
-    // reviewer already received 2 sibling messages above since its initial owner task.
+    // reviewer already received 3 sibling messages above since its initial owner task.
     w.limits.subagents = 4;
-    w.limits.messages = 2;
+    w.limits.messages = 3;
     w.limits.windowMs = 0;
-    await assert.rejects(w.call(coder, 'send_message', { to: 'sub:reviewer', message: 'reply M3' }), /once your parent has written to it/);
+    await assert.rejects(w.call(coder, 'send_message', { to: 'sub:reviewer', message: 'reply M4' }), /once your parent has written to it/);
+    w.limits.messages = 1;
     await w.call(a, 'send_message', { to: 'sub:reviewer', message: 'reply OWNER_RESET' });
     await until(() => reviewer.status === 'stopped', 'reviewer reset');
-    assert.match(await w.call(coder, 'send_message', { to: 'sub:reviewer', message: 'reply M3_OK' }), /sub:reviewer has your message/);
-    await until(() => reviewer.status === 'stopped', 'reviewer M3_OK');
+    assert.match(await w.call(coder, 'send_message', { to: 'sub:reviewer', message: 'reply M4_OK' }), /sub:reviewer has your message/);
+    await until(() => reviewer.status === 'stopped', 'reviewer M4_OK');
+    await assert.rejects(w.call(coder, 'send_message', { to: 'sub:reviewer', message: 'reply M5' }), /once your parent has written to it/);
   });
 
   test('Fleet.stop and stop_agent(remove: true) stay clean even when a sibling wakes a halted subagent mid-teardown', async (w) => {
@@ -516,6 +527,42 @@ describe('transport', { concurrency: 4 }, () => {
     const a = await w.agent('a');
     append(callsFile(a.ref!.dir), { id: 'x', tool: 'list_agents', args: {} });
     for (const end = Date.now() + 5000; !(await read(repliesFile(a.ref!.dir))).entries.length; ) assert.ok(Date.now() < end, w.log.join());
+    assert.deepEqual(w.log, []);
+  });
+
+  test('a tool call finishing after the agent is removed or its run dir vanishes does not crash', async (w, dir) => {
+    const a = await w.agent('a');
+    const run = join(dir, 'gone-run');
+    mkdirSync(run);
+    let release!: () => void;
+    let started!: () => void;
+    const inFlight = new Promise<void>((r) => { started = r; });
+    const origReachable = w.host.reachable;
+    w.host.reachable = async (from) => {
+      started();
+      await new Promise<void>((r) => { release = r; });
+      return origReachable(from);
+    };
+    w.calls.follow(a, run);
+    append(callsFile(run), { id: 'c1', tool: 'list_agents', args: {} });
+    await inFlight;
+    rmSync(run, { recursive: true, force: true });
+    // Even without unfollow, append ENOENT is caught and logged rather than crashing with an unhandled rejection.
+    release();
+    await until(() => w.log.some((line) => /reply write failed/.test(line)), 'logged reply failure');
+
+    // With unfollow before the call settles, no write is attempted and nothing is logged.
+    const run2 = join(dir, 'gone-run-2');
+    mkdirSync(run2);
+    w.log.length = 0;
+    const inFlight2 = new Promise<void>((r) => { started = r; });
+    w.calls.follow(a, run2);
+    append(callsFile(run2), { id: 'c2', tool: 'list_agents', args: {} });
+    await inFlight2;
+    w.calls.unfollow(a.record.id);
+    rmSync(run2, { recursive: true, force: true });
+    release();
+    await new Promise((r) => setTimeout(r, 50));
     assert.deepEqual(w.log, []);
   });
 

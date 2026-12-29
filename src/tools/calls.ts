@@ -50,7 +50,9 @@ export class ToolCalls {
     for await (const { record } of follow(callsFile(dir), 0, signal)) {
       if (answered.has(record.id)) continue;
       // Calls may wait for each other's agents, so none holds up the next.
-      void this.run(agent, String(record.id), String(record.tool), record.args as Arguments).then((reply) => append(repliesFile(dir), reply));
+      void this.run(agent, String(record.id), String(record.tool), record.args as Arguments)
+        .then((reply) => { if (!signal.aborted) append(repliesFile(dir), reply); })
+        .catch((error: Error) => this.log(`${agent.record.name}: reply write failed: ${error.message}`));
     }
   }
 
