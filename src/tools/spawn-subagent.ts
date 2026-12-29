@@ -1,4 +1,4 @@
-import { newRecord } from '../core/record.ts';
+import { MAX_SYSTEM_PROMPT, newRecord, parseSystemPrompt } from '../core/record.ts';
 import { checkSubagentLimit, optional, required, type Tool } from './tool.ts';
 
 export const spawnSubagent: Tool = {
@@ -11,7 +11,12 @@ export const spawnSubagent: Tool = {
     'The user sees only that it started and finished; for an agent they can follow and talk to, use spawn_agent.',
   properties: {
     agent: { type: 'string', description: 'Which CLI runs it, as list_agents names them' },
-    task: { type: 'string', description: 'Self-contained instructions, including what to report back' },
+    task: { type: 'string', description: 'Self-contained first message: what it should do and report back' },
+    system_prompt: {
+      type: 'string',
+      maxLength: MAX_SYSTEM_PROMPT,
+      description: 'Persistent instructions appended to the default system prompt and kept across compactions (optional; use for role, rules, or output format — put the work itself in task)',
+    },
     model: { type: 'string', description: 'Model (optional; defaults to that CLI\'s)' },
     effort: { type: 'string', description: 'Reasoning effort, e.g. low, medium, high, xhigh, max (optional)' },
     dir: { type: 'string', description: 'Working directory (optional; yours by default)' },
@@ -20,6 +25,7 @@ export const spawnSubagent: Tool = {
   async run(call, args) {
     const { id, by, host } = call;
     const text = required(args, 'task');
+    const systemPrompt = parseSystemPrompt(optional(args, 'system_prompt'), by.record.name);
     const backend = required(args, 'agent');
     host.fleet.backend(backend);
     const model = optional(args, 'model');
@@ -28,7 +34,7 @@ export const spawnSubagent: Tool = {
     if (!host.fleet.get(id)) checkSubagentLimit(call);
     const owner = by.record.id;
     const subagent = host.fleet.get(id) ?? (await host.fleet.create(newRecord({
-      id, backend, cwd, owner, model, effort: optional(args, 'effort'),
+      id, backend, cwd, owner, model, effort: optional(args, 'effort'), ...(systemPrompt && { systemPrompt }),
       name: freeName(model ?? backend, [...host.fleet.subagentsOf(owner).map((s) => s.record.name), ...(await host.reachable(by)).map((r) => r.name)]),
       profile: by.record.profile,
     })));

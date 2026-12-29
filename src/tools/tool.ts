@@ -5,6 +5,7 @@ import { UserError } from '../core/errors.ts';
 import type { Fleet } from '../core/fleet.ts';
 import type { AgentId } from '../core/input.ts';
 import type { Input } from '../core/input.ts';
+import type { SystemPrompt } from '../core/record.ts';
 
 export interface Limits {
   /** Agent messages an agent accepts within the window. A person writing to it starts a new one. */
@@ -25,6 +26,7 @@ export interface NewAgent {
   dir: string;
   model?: string;
   effort?: string;
+  systemPrompt?: SystemPrompt;
 }
 
 /** What the tools need from the rest of the relay. */

@@ -8,7 +8,7 @@ import { newRecord, type AgentRecord, type Display } from '../../src/core/record
 import { lockHolder } from '../../src/host/lock.ts';
 import { ToolCalls } from '../../src/tools/calls.ts';
 import { TOOL_SETS } from '../../src/tools/index.ts';
-import { agentInstructions, SUBAGENT_INSTRUCTIONS } from '../../src/tools/instructions.ts';
+import { agentInstructions, subagentInstructions } from '../../src/tools/instructions.ts';
 import { notify, Supervisor } from '../../src/tools/notices.ts';
 import type { Limits, ToolHost } from '../../src/tools/tool.ts';
 
@@ -31,7 +31,7 @@ export class World {
       launchContext: (record, run) => {
         this.calls.follow(this.fleet.get(record.id)!, run.dir);
         const [command, ...args] = serverCommand?.(run.dir) ?? [];
-        return { instructions: record.owner ? SUBAGENT_INSTRUCTIONS : agentInstructions(record.name), directory: join(dir, 'directory.json'), mcp: command && !record.owner ? [{ name: 'relay', command, args, env: {}, autoApprove: true }] : [] };
+        return { instructions: record.owner ? subagentInstructions(record.systemPrompt) : agentInstructions(record.name, record.fork, record.systemPrompt), directory: join(dir, 'directory.json'), mcp: command && !record.owner ? [{ name: 'relay', command, args, env: {}, autoApprove: true }] : [] };
       },
       mayStillPost: async () => true,
       show: async (agent, item) => {
@@ -47,7 +47,7 @@ export class World {
       limits: () => this.limits,
       reachable: async (from) => this.fleet.all.filter((a) => a !== from && !a.record.owner).map((agent) => ({ agent, name: agent.record.name })),
       nameFor: (agent) => agent.record.name,
-      createPeer: (by, { id, name, backend, dir: cwd, model }) => this.fleet.create(newRecord({ id, name, backend, cwd, model, profile: by.record.profile, parent: by.record.id })),
+      createPeer: (by, { id, name, backend, dir: cwd, model, systemPrompt }) => this.fleet.create(newRecord({ id, name, backend, cwd, model, ...(systemPrompt && { systemPrompt }), profile: by.record.profile, parent: by.record.id })),
       readable: () => this.fleet.all.map((agent) => ({
         id: agent.record.id, name: agent.record.name, backend: agent.record.backend, cwd: agent.record.cwd,
         ...(agent.record.model && { model: agent.record.model }), ...(agent.record.session && { session: agent.record.session }),

@@ -1351,4 +1351,42 @@ describe('/usage and /prefs timezone', { concurrency: 4 }, () => {
     await d.press(card, 'owner', '🔄 Refresh');
     assert.equal(calls, 2);
   });
+
+  test('/new and spawn_agent persist system_prompt across /fork and /close -> /resume', async (d, dir) => {
+    const { room, agent } = await d.agent('one', {
+      options: { prompt: 'reply HI', system_prompt: 'Always reply in haiku.' },
+    });
+    await shows(room, /HI$/);
+    assert.deepEqual(agent.record.systemPrompt, { text: 'Always reply in haiku.' });
+    assert.match(d.processOf(agent).instructions ?? '', /Additional instructions from the user[\s\S]*Always reply in haiku\.$/);
+    assert.doesNotMatch(d.processOf(agent).instructions ?? '', /<agent-instructions/);
+
+    // /fork inherits system_prompt.
+    await d.use(room, 'ann', 'fork', { name: 'one-fork' });
+    const forked = d.service.threads.all.find((t) => t.agent.record.name === 'one-fork')!;
+    await until(() => forked.agent.status === 'idle', 'fork start');
+    assert.deepEqual(forked.agent.record.systemPrompt, { text: 'Always reply in haiku.' });
+    assert.match(d.processOf(forked.agent).instructions ?? '', /Always reply in haiku\.$/);
+
+    // spawn_agent attaches caller provenance to child system_prompt.
+    await tool(d, agent, 'spawn_agent', {
+      name: 'helper',
+      dir: d.work,
+      task: 'reply READY',
+      system_prompt: 'Only edit tests.',
+    }, 'sp-1');
+    const helper = d.service.threads.all.find((t) => t.agent.record.name === 'helper')!;
+    await until(() => helper.agent.record.said === 'READY', 'helper ready');
+    assert.deepEqual(helper.agent.record.systemPrompt, { text: 'Only edit tests.', from: 'one' });
+    assert.match(d.processOf(helper.agent).instructions ?? '', /<agent-instructions from="one">\nOnly edit tests\.\n<\/agent-instructions>$/);
+
+    // /close -> restart -> /resume restores system_prompt.
+    await d.use(room, 'ann', 'close');
+    const next = await d.restarted(dir);
+    await next.use(next.general, 'ann', 'resume', { agent: agent.record.id });
+    const resumed = next.service.threads.of(agent.record.id)!;
+    await until(() => resumed.agent.status === 'idle', 'resumed start');
+    assert.deepEqual(resumed.agent.record.systemPrompt, { text: 'Always reply in haiku.' });
+    assert.match(next.processOf(resumed.agent).instructions ?? '', /Always reply in haiku\.$/);
+  });
 });

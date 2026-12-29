@@ -4,7 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Profile, SessionId } from '../core/backend.ts';
 import type { AgentId } from '../core/input.ts';
-import type { Fork } from '../core/record.ts';
+import type { Fork, SystemPrompt } from '../core/record.ts';
 import type { Todo } from '../core/todo.ts';
 import { append, read } from '../host/journal.ts';
 import type { Avatar } from './thread.ts';
@@ -34,6 +34,7 @@ export interface ArchivedSession {
   avatar?: Avatar;
   todos?: Todo[];
   fork?: Fork;
+  systemPrompt?: SystemPrompt;
 }
 
 const FILE = 'archive.jsonl';

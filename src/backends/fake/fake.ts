@@ -30,6 +30,7 @@ export class FakeProcess {
   alive = true;
   effort: string | undefined;
   model: string | undefined;
+  instructions: string | undefined;
   turn: Turn | undefined;
   private readonly steered: Input[] = [];
   private listeners = new Set<() => void>();
@@ -261,7 +262,7 @@ export class FakeBackend implements Backend {
     return this.machine.caps;
   }
 
-  async launch({ run, start, model, effort }: LaunchSpec): Promise<Session> {
+  async launch({ run, start, model, effort, instructions }: LaunchSpec): Promise<Session> {
     const { machine } = this;
     const session = start.type === 'resume' ? start.session : randomUUID();
     if (machine.openedBy(session)) throw new UserError('Another process has this session open.');
@@ -269,7 +270,7 @@ export class FakeBackend implements Backend {
     const history = start.type === 'resume' && from ? from : { read: new Map(from?.read), texts: [...(from?.texts ?? [])] };
     machine.histories.set(session, history);
     const process = new FakeProcess(machine, session, history);
-    Object.assign(process, { model, effort });
+    Object.assign(process, { model, effort, instructions });
     machine.processes.set(run.id, process);
     setTimeout(() => process.alive && process.emit({ type: 'ready', session }), machine.startMs);
     return new FakeSession(machine, process);

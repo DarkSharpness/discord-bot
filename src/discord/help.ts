@@ -16,7 +16,7 @@ const LABELS: Record<HelpTopic, string> = {
 
 const PAGES: Record<HelpTopic, (root: string) => string> = {
   start: (root) => `**快速上手**
-1. 在频道里执行 \`/new dir:${root}/项目名\`：开一个子区，里面住着一个 agent（\`claude\` / \`codex\` / \`agy\`）。目录必须在 \`${root}\` 下（不存在会自动创建）；其他目录只有 owner 能用。可选 \`agent\`、\`name\`、\`model\`、\`effort\`、\`mode\`、\`mcps\`、\`prompt\`。
+1. 在频道里执行 \`/new dir:${root}/项目名\`：开一个子区，里面住着一个 agent（\`claude\` / \`codex\` / \`agy\`）。目录必须在 \`${root}\` 下（不存在会自动创建）；其他目录只有 owner 能用。可选 \`agent\`、\`name\`、\`model\`、\`effort\`、\`mode\`、\`mcps\`、\`prompt\`、\`system_prompt\`（持久追加到 system prompt，压缩后仍保留）。
 2. 在子区里 **@bot + 内容** 就是和它说话；回复 relay 发的消息也算。\`/listen on:True\` 可省掉每次 @，\`/prefs listen:True\` 设为个人默认。
 3. 消息上的表情：⏳ 还在等 · 📬 已交给 CLI · 👀 已读到 · ✅ 这一轮完成 · ⏹️ 被打断 · 🗑️ 已撤回 · ❌ 没有送达 · ❓ 不确定是否送达，按提示里的按钮决定，后面的消息会等着。
 4. **撤回**：消息旁边有 ↩️ 时点它（别的 agent 发来的 📨 也行），或删掉自己的消息。**插队**：点 ⏩ 打断当前这一轮，先处理这一条。
@@ -39,7 +39,7 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
   side: () => `**临时提问 / fork**
 • \`/ask 问题\`：由当前对话的副本回答，**不打断**它，也**不进它的上下文**，干活时也能问。加 \`private:true\` 仅自己可见。
 • 答案下面的 **🔀 Continue in a thread**：以这次问答为起点开一个新子区继续聊。
-• \`/fork [name] [prompt] [channel] [native]\`：带着当前对话的全部上下文分出一个新 agent，由你管理，继承 \`model\`、\`effort\`、\`mode\`、\`mcps\`、\`listen\`。
+• \`/fork [name] [prompt] [channel] [native]\`：带着当前对话的全部上下文分出一个新 agent，由你管理，继承 \`model\`、\`effort\`、\`mode\`、\`mcps\`、\`system_prompt\`、\`listen\`。
   - 不选 \`channel\` 就在当前频道下开新子区；可选本服你能发言的频道，私有会话限原频道。仅 owner 可以 fork 到其他服务器。
   - 新 agent 会知道自己是副本：之前没做完的事和批准都属于原 agent。加 \`native:true\` 就不告诉它。
 • 右键（手机长按）agent 某一轮的回复 → 应用 → **🔀 Fork from here**：从那一轮结束处分出新子区，原子区不变。`,

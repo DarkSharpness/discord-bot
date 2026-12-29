@@ -1,7 +1,24 @@
 // What the relay stores about one agent.
 import type { Cursor, Event, Outcome, Profile, Request, SessionId, Start, TurnId } from './backend.ts';
+import { UserError } from './errors.ts';
 import type { AgentId, Input, InputId, InputState, Origin } from './input.ts';
 import type { Todo, TodoStatus } from './todo.ts';
+
+export const MAX_SYSTEM_PROMPT = 16_000;
+
+export interface SystemPrompt {
+  text: string;
+  /** Set when another agent supplied it (spawn_agent / spawn_subagent), not a person. */
+  from?: string;
+}
+
+/** Validate and normalize an optional persistent system prompt. */
+export function parseSystemPrompt(raw: string | undefined, from?: string): SystemPrompt | undefined {
+  const text = raw?.trim();
+  if (!text) return undefined;
+  if (text.length > MAX_SYSTEM_PROMPT) throw new UserError(`system_prompt must be at most ${MAX_SYSTEM_PROMPT} characters.`);
+  return { text, ...(from && { from }) };
+}
 
 /** The agent's current process. Absent while it is stopped. */
 export interface Run {
@@ -72,6 +89,8 @@ export interface AgentRecord {
   start: Start;
   /** Set for a fork that is told so. */
   fork?: Fork;
+  /** Persistent instructions appended to the system prompt at creation time. */
+  systemPrompt?: SystemPrompt;
   session?: SessionId;
   run?: Run;
   /** The untested CLI version its thread was told about. */

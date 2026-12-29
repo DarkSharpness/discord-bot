@@ -2,6 +2,7 @@
 import type { ChatInputCommandInteraction, GuildTextBasedChannel, MessageContextMenuCommandInteraction } from 'discord.js';
 import { UserError } from '../../core/errors.ts';
 import { checkEffort, type Profile } from '../../core/backend.ts';
+import { parseSystemPrompt } from '../../core/record.ts';
 import { renderReply } from '../../format/render.ts';
 import { promptDenial } from '../routing.ts';
 import type { AgentThread } from '../thread.ts';
@@ -38,6 +39,7 @@ export const create: Command = async (c, i) => {
   const profile = profileFor(c, backend, text(i, 'mode'));
   const mcps = chosenMcps(text(i, 'mcps'), Object.keys(c.config.mcps));
   const prompt = text(i, 'prompt');
+  const systemPrompt = parseSystemPrompt(text(i, 'system_prompt'));
   const denial = prompt && promptDenial(prompt, true);
   if (denial) throw new UserError(denial);
   const name = c.threads.freeName(i.guildId, text(i, 'name'), backend);
@@ -50,6 +52,7 @@ export const create: Command = async (c, i) => {
     cwd: await c.folders.forAgent(text(i, 'dir')!, user),
     model,
     effort: effort ?? c.config.agents[backend]?.effort,
+    ...(systemPrompt && { systemPrompt }),
     listen: c.settings.data.userPrefs[user]?.listen,
   });
   await begin(thread, prompt, user);

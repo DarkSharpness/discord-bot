@@ -17,7 +17,7 @@ import type { Tmux } from '../host/tmux.ts';
 import { readUsage, type ReadUsageOptions, type UsageResult } from '../host/usage.ts';
 import { ToolCalls } from '../tools/calls.ts';
 import { TOOL_SETS } from '../tools/index.ts';
-import { agentInstructions, forkNote, SUBAGENT_INSTRUCTIONS } from '../tools/instructions.ts';
+import { agentInstructions, forkNote, subagentInstructions } from '../tools/instructions.ts';
 import { notify, Supervisor, tellClosing } from '../tools/notices.ts';
 import { Access } from './access.ts';
 import { Archive } from './archive.ts';
@@ -171,7 +171,7 @@ export class Service {
 
   private launchContext(record: AgentRecord, run: RunRef): Pick<LaunchSpec, 'instructions' | 'note' | 'mcp' | 'directory'> {
     const directory = this.directoryFile(record.id);
-    if (record.owner) return { instructions: SUBAGENT_INSTRUCTIONS, mcp: [], directory };
+    if (record.owner) return { instructions: subagentInstructions(record.systemPrompt), mcp: [], directory };
     if (record.run) this.calls.follow(this.c.fleet.get(record.id)!, run.dir);
     this.writeDirectories();
     const own = (name: string): McpServer => ({ name, command: process.execPath, args: [TOOL_SERVER, run.dir, name], env: {}, autoApprove: true });
@@ -182,9 +182,9 @@ export class Service {
       this.o.log(`${record.name}: MCP server "${name}" is not configured`);
       return [];
     });
-    const { name, fork, start, inputs } = record;
+    const { name, fork, systemPrompt, start, inputs } = record;
     return {
-      instructions: agentInstructions(name, fork),
+      instructions: agentInstructions(name, fork, systemPrompt),
       ...(fork && start.type === 'fork' && !inputs.some(wasRead) && { note: forkNote(name, fork) }),
       mcp: [own('relay'), ...optional],
       directory,

@@ -16,7 +16,7 @@
 - `mode:` 是权限档位：
   - `trusted`（默认）：Claude 用 `auto` 模式，Codex 和 agy 不再逐条询问权限。
   - `plan`：Claude 和 agy 用自带的计划模式，Codex 用只读沙箱。外部工具和其他 agent 仍可能有写权限。
-- `mcps:` 挂载可选的 MCP 服务器，`prompt:` 是第一条消息。
+- `mcps:` 挂载可选的 MCP 服务器，`prompt:` 是第一条消息，`system_prompt:` 追加到系统提示词末尾（压缩上下文后仍会保留）。
 
 ## 2. 和它说话
 
@@ -65,7 +65,7 @@
 
 - `/ask 问题`：由当前对话的**副本**回答。它不会被打断，这次问答也不进入它的上下文。副本看得到目前为止的对话，但看不到它正在做的那一步。加 `private:true` 只有你看得到。
 - 答案下面的 **🔀 Continue in a thread**：以这次问答为起点开一个新子区。
-- `/fork [name] [prompt] [channel] [native]`：带着当前对话的全部上下文分出一个新 agent，由发起 fork 的人管理，继承 `model`、`effort`、`mode`、`mcps`、`listen` 和头像。新旧子区互相带链接。
+- `/fork [name] [prompt] [channel] [native]`：带着当前对话的全部上下文分出一个新 agent，由发起 fork 的人管理，继承 `model`、`effort`、`mode`、`mcps`、`system_prompt`、`listen` 和头像。新旧子区互相带链接。
   - 新 agent 会知道自己是副本：分出来之前没做完的事、后台任务和批准都属于原 agent。加 `native:true` 就不告诉它，和 CLI 自己的 fork 一样。
 - 右键（手机上长按）它某一轮的回复，选「应用」里的 **🔀 Fork from here**：从那一轮结束的地方分出新 agent，原子区不变。
 

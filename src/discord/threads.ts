@@ -11,7 +11,7 @@ import type { Profile, Start } from '../core/backend.ts';
 import { Document } from '../core/document.ts';
 import { UserError } from '../core/errors.ts';
 import type { Fleet } from '../core/fleet.ts';
-import { newRecord, type Fork } from '../core/record.ts';
+import { newRecord, type Fork, type SystemPrompt } from '../core/record.ts';
 import type { Access } from './access.ts';
 import type { Archive } from './archive.ts';
 import { identityOf } from './avatars.ts';
@@ -38,6 +38,7 @@ export interface NewThread {
   mcps?: string[];
   start?: Start;
   fork?: Fork;
+  systemPrompt?: SystemPrompt;
   /** The conversation it goes on with, if it is no new agent. */
   session?: SessionId;
   todos?: Todo[];
@@ -166,7 +167,7 @@ export class Threads {
   }
 
   private async create(o: NewThread, name: string): Promise<AgentThread> {
-    const { id = randomUUID(), backend, cwd, model, effort, profile, mcps, start, fork, parent, session, todos } = o;
+    const { id = randomUUID(), backend, cwd, model, effort, profile, mcps, start, fork, systemPrompt, parent, session, todos } = o;
     this.fleet.backend(backend);
     const channel = await this.newThread(o, name);
     // The record of the thread first: an agent without one could not be shown.
@@ -175,9 +176,9 @@ export class Threads {
       humanParticipated: !parent || !!session,
     }));
     await document.save();
-    const agent = await this.fleet.create(newRecord({ id, name, backend, cwd, model, effort, profile, parent, ...(mcps && { mcps }), ...(start && { start }), ...(fork && { fork }), ...(session && { session }), ...(todos && { todos }) }));
+    const agent = await this.fleet.create(newRecord({ id, name, backend, cwd, model, effort, profile, parent, ...(mcps && { mcps }), ...(start && { start }), ...(fork && { fork }), ...(systemPrompt && { systemPrompt }), ...(session && { session }), ...(todos && { todos }) }));
     const thread = this.add(agent, document);
-    const facts = [backend, model, effort, profile, mcps?.length && `mcps: ${mcps.join(', ')}`].filter(Boolean).join(' · ');
+    const facts = [backend, model, effort, profile, mcps?.length && `mcps: ${mcps.join(', ')}`, systemPrompt && 'system prompt'].filter(Boolean).join(' · ');
     const talk = o.listen ? '👂 Every message here goes to it (start with `//` to talk without it).' : 'Mention me in this thread to talk to it.';
     await thread.notice([`🚀 **${name}** (${facts}) in ${await this.folders.shown(cwd)}`, ...(o.about ? [`-# ${o.about}`] : []), `${talk} New here? \`/help\``].join('\n'))
       .catch((error: Error) => this.log(`${name}: not announced: ${error.message}`));
@@ -229,6 +230,7 @@ export class Threads {
       privately: !!scope.privateThreadId,
       name: this.freeName(channel.guildId, name, `${agent.name}-fork`),
       backend: agent.backend, cwd: agent.cwd, model: agent.model, effort: agent.effort, profile: agent.profile, mcps: [...agent.mcps],
+      ...(agent.systemPrompt && { systemPrompt: { ...agent.systemPrompt } }),
       avatar: avatar && { ...avatar },
       about: `🔀 Forked from **${agent.name}** (${here ? `<#${source.id}>` : `[there](https://discord.com/channels/${guild}/${source.id})`}). It knows that conversation; the original is not affected.${native ? ' It was not told that it is a fork.' : ''}`,
     });
@@ -238,7 +240,7 @@ export class Threads {
 
   /** Open a closed agent again, in its old thread and with its conversation. It is not started. */
   async reopen(entry: ArchivedSession, user: string): Promise<AgentThread> {
-    const { id, name, guild, threadId, backend, cwd, model, effort, session, fork, parent, manager, listen, avatar, todos } = entry;
+    const { id, name, guild, threadId, backend, cwd, model, effort, session, fork, systemPrompt, parent, manager, listen, avatar, todos } = entry;
     this.fleet.backend(backend);
     const channel = await this.client.channels.fetch(threadId).catch(() => null);
     if (!channel?.isThread() || channel.guildId !== guild) throw new UserError(`The thread of ${name} does not exist any more.`);
@@ -247,7 +249,7 @@ export class Threads {
     await channel.setArchived(false).catch((error: Error) => { throw new UserError(`Discord did not open the thread of ${name} again: ${error.message}`); });
     const taken = this.names(guild).some((other) => other.toLowerCase() === name.toLowerCase());
     const thread = await this.open({
-      id, channel, name: taken ? uniqueName(name, this.names(guild)) : name, backend, cwd, model, effort, session, fork, parent, manager, listen, avatar, todos,
+      id, channel, name: taken ? uniqueName(name, this.names(guild)) : name, backend, cwd, model, effort, session, fork, systemPrompt, parent, manager, listen, avatar, todos,
       profile: entry.profile ?? this.config.agents[backend]?.mode ?? 'trusted',
       mcps: (entry.mcps ?? []).filter((mcp) => mcp in this.config.mcps),
       about: `▶️ Opened again by <@${user}>.${session ? ' It goes on with the conversation above.' : ' It had no conversation yet.'}`,
@@ -291,6 +293,7 @@ export class Threads {
         cwd: record.cwd,
         ...(record.session && { session: record.session }),
         ...(record.fork && { fork: record.fork }),
+        ...(record.systemPrompt && { systemPrompt: record.systemPrompt }),
         ...(record.parent && { parent: record.parent }),
         closedAt: Date.now(),
         profile: record.profile,
