@@ -77,6 +77,7 @@ export class Service {
       launchContext: (record, run) => this.launchContext(record, run),
       mayStillPost: (agent, input) => this.mayStillPost(agent, input),
       show: (agent, item) => this.show(agent, item),
+      onRemove: (id) => this.calls.unfollow(id),
     });
     const access = new Access(client, config);
     const archive = new Archive(config.dataDir);

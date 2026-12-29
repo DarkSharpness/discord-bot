@@ -29,10 +29,12 @@ export const stopAgent: Tool = {
     if (own) {
       const unread = await own.halt();
       const unreadNote = unread
-        ? ` It had not read ${unread === 1 ? 'your last message' : `${unread} of your messages`}, which ${unread === 1 ? 'was' : 'were'} taken back.`
+        ? ` It had not read ${unread === 1 ? 'its last queued message' : `${unread} queued messages`}, which ${unread === 1 ? 'was' : 'were'} taken back.`
         : '';
       if (remove) {
         await Promise.race([own.shown(), new Promise((resolve) => setTimeout(resolve, DRAIN_MS).unref())]);
+        // A sibling may have woken it while draining; halt until stopped with no await before remove().
+        while (own.record.run || own.waiting > 0) await own.halt();
         await host.fleet.remove(own.record.id);
         return `${own.record.name} has been stopped and removed.${unreadNote} Its name is now free.`;
       }

@@ -6,6 +6,7 @@
 import { join } from 'node:path';
 import type { Agent } from '../core/agent.ts';
 import { UserError } from '../core/errors.ts';
+import type { AgentId } from '../core/input.ts';
 import { append, follow } from '../host/journal.ts';
 import { TOOL_SETS } from './index.ts';
 import type { Arguments, ToolHost } from './tool.ts';
@@ -31,6 +32,12 @@ export class ToolCalls {
     const stop = new AbortController();
     this.following.set(agent.record.id, stop);
     void this.answer(agent, dir, stop.signal).catch((error: Error) => this.log(`${agent.record.name}: tool calls failed: ${error.stack}`));
+  }
+
+  /** Stop watching calls of an agent that was removed. */
+  unfollow(id: AgentId): void {
+    this.following.get(id)?.abort();
+    this.following.delete(id);
   }
 
   stop(): void {

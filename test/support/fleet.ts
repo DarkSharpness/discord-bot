@@ -43,6 +43,7 @@ export class World {
         await notify(this.fleet, agent, item);
         this.shown.set(agent.record.id, [...(this.shown.get(agent.record.id) ?? []), structuredClone(item)]);
       },
+      onRemove: (id) => this.calls.unfollow(id),
       showRetryMs: 20,
       lockHolder,
       log,

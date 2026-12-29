@@ -6,8 +6,8 @@ export type AgentId = string;
 
 export type Origin =
   | { type: 'person'; user: string }
-  /** `oneWay`: the receiver cannot write back. */
-  | { type: 'agent'; id: AgentId; name: string; oneWay?: true }
+  /** `oneWay`: the receiver cannot write back. `parent`: set on sibling subagent messages. */
+  | { type: 'agent'; id: AgentId; name: string; oneWay?: true; parent?: string }
   /** To a subagent, from the agent it works for. */
   | { type: 'owner'; id: AgentId; name: string }
   /** The answer of a subagent. */

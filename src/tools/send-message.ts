@@ -34,9 +34,11 @@ export const sendMessage: Tool = {
       if (same(sender, to) || same(id, to)) throw new UserError('You cannot send a message to yourself.');
       const parent = host.fleet.get(owner);
       if (parent && (same(parent.record.name, to) || same(parent.record.id, to) || same('parent', to))) {
-        throw new UserError(
-          `You cannot use send_message to reach your parent agent "${parent.record.name}". Your final reply at the end of your turn is sent to it automatically.`,
-        );
+        const now = workOf(parent).text;
+        const added = await parent.post({ id: call.id, origin: { type: 'subagent', id, name: sender }, text, summary, files: [] });
+        if (added) await by.announce({ type: 'sent', to: parent.record.name, text, summary, receiver: parent.record.id, input: call.id });
+        if (parent.status === 'stopped') return `Stored for your parent ${parent.record.name}, which is stopped.`;
+        return `Sent to your parent ${parent.record.name}, which was ${now}.`;
       }
       const sibling = host.fleet.subagentsOf(owner).find((s) => s !== by && (same(s.record.name, to) || same(s.record.id, to)));
       if (!sibling) {
@@ -55,10 +57,8 @@ export const sendMessage: Tool = {
       }
       if (!sibling.record.run) checkSubagentLimit(call, owner);
       const working = !!sibling.record.run;
-      const added = await sibling.post({ id: call.id, origin: { type: 'agent', id, name: sender }, text, summary, files: [] });
-      if (by.record.run) by.record.run.siblingSent = by.record.run.turn ?? true;
+      const added = await sibling.post({ id: call.id, origin: { type: 'agent', id, name: sender, ...(parent && { parent: parent.record.name }) }, text, summary, files: [] });
       if (added) await by.announce({ type: 'sent', to: sibling.record.name, text, summary, receiver: sibling.record.id, input: call.id });
-      else if (by.record.run) await by.update(() => {});
       return `${sibling.record.name} has your message (${working ? 'it was working and will read it next' : 'starting now'}). Its reply, if it sends one, arrives as a new message.`;
     }
 

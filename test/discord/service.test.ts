@@ -640,8 +640,8 @@ describe('agents among each other', { concurrency: 4 }, () => {
     await shows(room, /sub:fake-1\*\* did not finish/);
   });
 
-  test('sibling subagents get relay-subagent MCP and show compact sibling handoffs in the parent thread', async (d) => {
-    const { room, agent } = await d.agent('one');
+  test('sibling subagents get relay-subagent MCP, report to parent, and close persisted entries after restart', async (d) => {
+    const { room, agent, thread } = await d.agent('one');
     await tool(d, agent, 'spawn_subagent', { agent: 'fake', name: 'alpha', task: 'reply A0' }, 'sa');
     await tool(d, agent, 'spawn_subagent', { agent: 'fake', name: 'beta', task: 'reply B0' }, 'sb');
     await shows(room, /🧩 \*\*sub:alpha\*\* answered/);
@@ -652,14 +652,28 @@ describe('agents among each other', { concurrency: 4 }, () => {
     const betaProc = [...d.machine.processes.values()].find((p) => p.session === beta.record.session)!;
     assert.deepEqual(betaProc.mcp.map((m) => [m.name, m.args.at(-1)]), [['relay', 'relay-subagent']]);
 
-    // Sibling handoff: alpha -> beta -> alpha; beta's intermediate sibling turn ends with "done" (not "answered").
+    // Sibling handoff: alpha -> beta -> alpha -> parent; simulate relay restart losing in-memory subagentSteps
+    // before beta exits so we verify endedAt is still written from persisted record.subagents.
     await tool(d, alpha, 'send_message', { to: 'sub:beta', message: 'sleep 80 B_INTERNAL', summary: 'check diff' });
     await shows(room, /🧩 \*\*sub:alpha\*\* → \*\*sub:beta\*\*: check diff/);
     await until(() => beta.status === 'working', 'beta working');
-    await tool(d, beta, 'send_message', { to: 'sub:alpha', message: 'reply DONE_ALL', summary: 'looks good' });
+    await shows(room, /🧩 \*\*sub:beta\*\* \(fake\) started/);
+    // A second turn-start while the entry is still open (e.g. background wake-up) reuses it without a spurious done.
+    const textBefore = room.text;
+    await thread.showPrivate(beta, { type: 'turn-start', turn: 'bg-followup' });
+    assert.equal(room.text, textBefore);
+    // Drop in-memory step map as a relay restart would.
+    (thread as unknown as { subagentSteps: Map<string, unknown> }).subagentSteps.clear();
+
+    await tool(d, beta, 'send_message', { to: 'sub:alpha', message: 'sleep 200 A_INTERNAL', summary: 'looks good' });
     await shows(room, /🧩 \*\*sub:beta\*\* → \*\*sub:alpha\*\*: looks good/);
+    await until(() => alpha.status === 'working', 'alpha working');
+    await tool(d, alpha, 'send_message', { to: 'parent', message: 'ALL_CLEAR', summary: 'final report' });
     await shows(room, /🧩 \*\*sub:beta\*\* done/);
-    await shows(room, /🧩 \*\*sub:alpha\*\* answered/);
+    await shows(room, /🧩 \*\*sub:alpha\*\* → \*\*one\*\*: final report/);
+    await shows(room, /🧩 \*\*sub:alpha\*\* done/);
+    await until(() => agent.record.inputs.some((i) => i.origin.type === 'subagent' && i.text === 'ALL_CLEAR' && i.state.type === 'done'), 'parent read report');
+    assert.ok(thread.record.subagents.every((s) => s.endedAt !== undefined));
   });
 
   test('the reader reads public threads, active and archived, if it was enabled', async (d, dir) => {
@@ -1032,7 +1046,7 @@ describe('found by using it', { concurrency: 4 }, () => {
     await tool(d, agent, 'send_message', { to: sub!.record.name, message: 'sleep 60000' }, 'm2');
     await until(() => sub!.status === 'working', 'the subagent again');
     await tool(d, agent, 'send_message', { to: sub!.record.name, message: 'reply X' }, 'm3');
-    assert.match(await tool(d, agent, 'stop_agent', { name: sub!.record.name }), /had not read your last message/);
+    assert.match(await tool(d, agent, 'stop_agent', { name: sub!.record.name }), /had not read its last queued message/);
   });
 
   test('whoever watches an agent hears of its end, although its thread closes by itself', async (d) => {

@@ -71,8 +71,8 @@ export const agentInstructions = (name: string, fork?: Fork, systemPrompt?: Syst
 
 export const subagentInstructions = (name: string, parent?: string, systemPrompt?: SystemPrompt): string => [
   `You are the subagent "${name}", working for ${parent ? `the parent agent "${parent}"` : 'another agent'}. Nobody reads along and nobody can answer questions or permission prompts: decide yourself, and say what you decided or what was missing.`,
-  'For a message from your parent, the last message of your turn is sent back to it automatically (do not use send_message to reach your parent). It sees nothing else of your work, so make that message complete.',
-  'The relay tools list_agents and send_message reach sibling subagents of the same parent (not your parent or other threads). Messages from siblings arrive wrapped in <agent-message from="…">; reply to a sibling with send_message. If you finish a sibling turn without calling send_message, your final message is forwarded to your parent.',
+  'For a message from your parent, the last message of your turn is sent back to it automatically — just reply normally (make it complete, as it sees nothing else of your work).',
+  'The relay tools list_agents and send_message reach sibling subagents of the same parent and your parent (address as "parent" or its name), not other threads. Messages from siblings arrive wrapped in <agent-message from="…">; plain replies at the end of a sibling turn are not forwarded to your parent, so use send_message to reply to siblings or report results to your parent.',
   'If you start your own native subagents, they do not have the relay tools and answer only to you.',
   ...formatSystemPrompt(systemPrompt),
 ].join('\n');

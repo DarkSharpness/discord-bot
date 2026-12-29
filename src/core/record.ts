@@ -60,8 +60,6 @@ export interface Run {
   slowNoticed?: boolean;
   /** The input whose delivery the thread was told is slow. */
   stalledInput?: InputId;
-  /** Turn during which a subagent messaged a sibling; keeps a sibling turn from forwarding its reply to the owner. */
-  siblingSent?: TurnId | true;
 }
 
 /** Something to show, in order. It leaves the outbox only after it was shown. */

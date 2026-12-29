@@ -12,7 +12,7 @@ export const listAgents: Tool = {
       const siblings = host.fleet.subagentsOf(by.record.owner).filter((s) => s !== by);
       return [
         `You are: ${by.record.name} [id: ${by.record.id}] (${by.record.backend} · ${by.record.cwd})`,
-        ...(parent ? [`Parent agent: ${parent.record.name} (your final message each turn goes back to it automatically; do not use send_message to reach it).`] : []),
+        ...(parent ? [`Parent agent: ${parent.record.name} [id: ${parent.record.id}] (address as "parent" or "${parent.record.name}"; replies to its messages go back automatically, and you can also send_message to it after sibling exchanges).`] : []),
         '',
         ...(siblings.length ? ['Sibling subagents you can message:', ...siblings.map(subLine)] : ['There are no sibling subagents you can message.']),
       ].join('\n');

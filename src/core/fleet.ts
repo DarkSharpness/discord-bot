@@ -16,6 +16,7 @@ export interface FleetOptions extends Pick<AgentOptions, 'launchContext' | 'lock
   backends: ReadonlyMap<string, Backend>;
   mayStillPost(agent: Agent, input: Input): Promise<boolean>;
   show(agent: Agent, item: Display): Promise<void>;
+  onRemove?(id: AgentId): void;
 }
 
 export class Fleet {
@@ -85,14 +86,24 @@ export class Fleet {
     return agent;
   }
 
+  /** Halt all subagents of `owner` until none is running or has queued messages (siblings may wake each other mid-stop). */
+  private async haltSubagents(owner: AgentId): Promise<void> {
+    for (;;) {
+      const busy = this.subagentsOf(owner).filter((s) => s.record.run || s.waiting > 0);
+      if (!busy.length) return;
+      await Promise.all(busy.map((s) => s.halt()));
+    }
+  }
+
   /** Stop an agent together with its subagents, which work only for it. */
   async stop(agent: Agent): Promise<void> {
-    for (const subagent of this.subagentsOf(agent.record.id)) await subagent.halt();
+    await this.haltSubagents(agent.record.id);
     await agent.stop();
+    await this.haltSubagents(agent.record.id);
   }
 
   async restart(agent: Agent): Promise<void> {
-    for (const subagent of this.subagentsOf(agent.record.id)) await subagent.halt();
+    await this.haltSubagents(agent.record.id);
     await agent.restart();
   }
 
@@ -101,14 +112,15 @@ export class Fleet {
     const agent = this.agents.get(id);
     if (!agent) return;
     if (agent.record.run) throw new UserError(`${agent.record.name} is still running.`);
-    for (const subagent of this.subagentsOf(id)) {
-      await subagent.halt();
-      await this.remove(subagent.record.id);
+    if (this.subagentsOf(id).length) {
+      await this.haltSubagents(id);
+      for (const subagent of this.subagentsOf(id)) await this.remove(subagent.record.id);
     }
     agent.detach();
     // The last write; whatever still runs must not create the directory again.
     const saved = agent.saved();
     this.agents.delete(id);
+    this.o.onRemove?.(id);
     await saved;
     await rm(this.dirOf(id), { recursive: true, force: true });
   }

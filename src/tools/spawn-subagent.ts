@@ -9,7 +9,7 @@ export const spawnSubagent: Tool = {
     'Start a private subagent on a chosen CLI and model. PREFER YOUR NATIVE SUBAGENTS: use this only when the user asks for it, or asks for a CLI or model ' +
     'your own subagents cannot run. Returns its `sub:<name>` address at once; its answer arrives as a new message, so carry on or end your turn, do not poll. ' +
     'It does not see your conversation: write a self-contained task. It works in the same file system as you, with the same permissions. ' +
-    'Sibling subagents you start can message each other with list_agents and send_message (not you or other threads). ' +
+    'Sibling subagents you start can message each other with list_agents and send_message (and report to you as "parent", not other threads). ' +
     'Continue it with send_message to its name, end its work with stop_agent (pass remove: true to discard it and free its name); list_agents shows yours. ' +
     'The user sees only that it started and finished; for an agent they can follow and talk to, use spawn_agent.',
   properties: {

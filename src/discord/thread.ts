@@ -529,11 +529,13 @@ export class AgentThread {
   /** What a private subagent of this agent has to show. */
   async showPrivate(subagent: Agent, item: Display): Promise<void> {
     const { id, name, backend, model } = subagent.record;
+    const isOpen = () => this.record.subagents.some((s) => s.id === id && !s.endedAt);
     switch (item.type) {
       case 'turn-start':
-        if (this.subagentSteps.has(id)) {
-          await this.subagentEnded(id, `🧩 **${name}** done`, this.subagentSteps.get(id));
-          this.subagentSteps.delete(id);
+        // Reuse an open entry across background wake-ups or back-to-back sibling turns; closed by answer or exited.
+        if (isOpen()) {
+          if (!this.subagentSteps.has(id)) this.subagentSteps.set(id, new StepFile(this.stepsDir));
+          return;
         }
         this.subagentSteps.set(id, new StepFile(this.stepsDir));
         return this.subagentStarted(id, `🧩 **${name}** (${[backend, model].filter(Boolean).join(' · ')}) started`, name);
@@ -547,7 +549,7 @@ export class AgentThread {
         return;
       }
       case 'exited':
-        if (this.subagentSteps.has(id)) {
+        if (isOpen()) {
           await this.subagentEnded(id, `🧩 **${name}** done`, this.subagentSteps.get(id));
           this.subagentSteps.delete(id);
         }
