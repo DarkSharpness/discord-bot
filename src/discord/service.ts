@@ -171,10 +171,13 @@ export class Service {
 
   private launchContext(record: AgentRecord, run: RunRef): Pick<LaunchSpec, 'instructions' | 'note' | 'mcp' | 'directory'> {
     const directory = this.directoryFile(record.id);
-    if (record.owner) return { instructions: subagentInstructions(record.systemPrompt), mcp: [], directory };
     if (record.run) this.calls.follow(this.c.fleet.get(record.id)!, run.dir);
     this.writeDirectories();
-    const own = (name: string): McpServer => ({ name, command: process.execPath, args: [TOOL_SERVER, run.dir, name], env: {}, autoApprove: true });
+    const own = (name: string, set = name): McpServer => ({ name, command: process.execPath, args: [TOOL_SERVER, run.dir, set], env: {}, autoApprove: true });
+    if (record.owner) {
+      const parentName = this.c.fleet.get(record.owner)?.record.name;
+      return { instructions: subagentInstructions(record.name, parentName, record.systemPrompt), mcp: [own('relay', 'relay-subagent')], directory };
+    }
     const optional = record.mcps.flatMap((name): McpServer[] => {
       const { builtin, command, args = [], env = {}, autoApprove = false } = this.o.config.mcps[name] ?? {};
       if (builtin && builtin in TOOL_SETS) return [own(builtin)];
@@ -193,7 +196,13 @@ export class Service {
 
   private async mayStillPost(agent: Agent, { origin, text }: Input): Promise<boolean> {
     const thread = this.c.threads.of(agent.record.id);
-    if (!thread) return true; // a subagent, which only its owner can write to
+    if (!thread) {
+      if (origin.type === 'agent') {
+        const sender = this.c.fleet.get(origin.id);
+        return !sender || sender.record.owner === agent.record.owner;
+      }
+      return true;
+    }
     if (origin.type === 'person') return !this.c.access.denial(thread, origin.user, text) && this.c.access.canPost(thread, origin.user);
     const sender = origin.type === 'agent' ? this.c.fleet.get(origin.id) : undefined;
     return !sender || this.host.reachableNow(sender).some((r) => r.agent === agent);

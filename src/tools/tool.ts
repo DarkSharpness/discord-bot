@@ -123,11 +123,30 @@ export function minutes(args: Arguments, key: string, otherwise: number): number
   return value * 60_000;
 }
 
-const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+export function flag(args: Arguments, key: string): boolean {
+  const value = args[key];
+  if (value === undefined) return false;
+  if (typeof value !== 'boolean') throw new UserError(`${key} must be true or false.`);
+  return value;
+}
+
+/** Prefix that keeps private subagent names disjoint from peer agent names (which forbid `:`). */
+export const SUBAGENT_PREFIX = 'sub:';
+/** Explicit subagent bare names: letters, digits, - and _; up to 32 characters. */
+export const SUBAGENT_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/i;
+
+export const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 /** One of the subagents of `by`, by its name or id. */
 export function subagent({ by, host }: Call, target: string): Agent | undefined {
   return host.fleet.subagentsOf(by.record.id).find(({ record }) => same(record.name, target) || same(record.id, target));
+}
+
+/** When `target` omits `sub:`, return a matching subagent in the caller's scope (if any) for an error hint. */
+export function subagentHint({ by, host }: Call, target: string): Agent | undefined {
+  if (!target || target.toLowerCase().startsWith(SUBAGENT_PREFIX)) return undefined;
+  const owner = by.record.owner ?? by.record.id;
+  return host.fleet.subagentsOf(owner).find((s) => s !== by && same(s.record.name, `${SUBAGENT_PREFIX}${target}`));
 }
 
 /** An agent that `by` may write to, by its name or id. */
@@ -153,10 +172,14 @@ export const plainName = (name: string): string => name.replace(/^@/, '').trim()
 export const workingSubagents = (fleet: Fleet, owner?: AgentId): Agent[] =>
   fleet.all.filter(({ record }) => (owner ? record.owner === owner : !!record.owner) && record.run);
 
-export function checkSubagentLimit({ by, host }: Call): void {
+export function checkSubagentLimit({ by, host }: Call, owner = by.record.owner ?? by.record.id): void {
   const { subagents } = host.limits();
   if (!subagents) throw new UserError('Subagents are turned off on this relay.');
-  if (workingSubagents(host.fleet, by.record.id).length >= subagents) {
-    throw new UserError(`${subagents} of your subagents are working already, which is the limit. Try again when one has answered.`);
+  if (workingSubagents(host.fleet, owner).length >= subagents) {
+    throw new UserError(
+      by.record.owner
+        ? `${subagents} sibling subagents are working already, which is the limit. Try again when one has finished.`
+        : `${subagents} of your subagents are working already, which is the limit. Try again when one has answered.`,
+    );
   }
 }

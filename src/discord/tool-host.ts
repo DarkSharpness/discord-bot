@@ -54,6 +54,7 @@ export class DiscordToolHost implements ToolHost {
 
   /** Agents of the same server as far as channels allow, and those the owner linked it to. */
   reachableNow(from: Agent): { agent: Agent; name: string }[] {
+    if (from.record.owner) return [];
     const { threads, access, settings } = this.o;
     const mine = this.threadOf(from);
     if (!access.scope(mine.id).parentId) return [];

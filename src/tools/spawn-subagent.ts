@@ -1,17 +1,24 @@
+import type { Agent } from '../core/agent.ts';
+import { UserError } from '../core/errors.ts';
 import { buildSystemPrompt, newRecord } from '../core/record.ts';
-import { checkSubagentLimit, optional, required, stringList, type Tool } from './tool.ts';
+import { checkSubagentLimit, optional, plainName, required, stringList, SUBAGENT_NAME, SUBAGENT_PREFIX, type Tool } from './tool.ts';
 
 export const spawnSubagent: Tool = {
   name: 'spawn_subagent',
   description:
     'Start a private subagent on a chosen CLI and model. PREFER YOUR NATIVE SUBAGENTS: use this only when the user asks for it, or asks for a CLI or model ' +
-    'your own subagents cannot run. Returns its name at once; its answer arrives as a new message, so carry on or end your turn, do not poll. ' +
+    'your own subagents cannot run. Returns its `sub:<name>` address at once; its answer arrives as a new message, so carry on or end your turn, do not poll. ' +
     'It does not see your conversation: write a self-contained task. It works in the same file system as you, with the same permissions. ' +
-    'Continue it with send_message to its name, end its work with stop_agent; list_agents shows yours. ' +
+    'Sibling subagents you start can message each other with list_agents and send_message (not you or other threads). ' +
+    'Continue it with send_message to its name, end its work with stop_agent (pass remove: true to discard it and free its name); list_agents shows yours. ' +
     'The user sees only that it started and finished; for an agent they can follow and talk to, use spawn_agent.',
   properties: {
     agent: { type: 'string', description: 'Which CLI runs it, as list_agents names them' },
     task: { type: 'string', description: 'Self-contained first message: what it should do and report back' },
+    name: {
+      type: 'string',
+      description: 'Optional short name: letters, digits, - and _ (max 32). Stored and addressed as "sub:<name>" (a leading "sub:" is accepted). Omit for an automatic name.',
+    },
     system_prompt: {
       type: 'string',
       description: 'Persistent instructions appended to the default system prompt and kept across compactions (optional; use for role, rules, or output format — put the work itself in task)',
@@ -34,18 +41,22 @@ export const spawnSubagent: Tool = {
     const backend = required(args, 'agent');
     host.fleet.backend(backend);
     const model = optional(args, 'model');
+    const rawName = optional(args, 'name');
+    const explicit = rawName !== undefined ? parseSubagentName(rawName) : undefined;
     const dir = optional(args, 'dir');
     const cwd = dir ? await host.directory(by, dir) : by.record.cwd;
     const owner = by.record.id;
     let subagent = host.fleet.get(id);
     if (!subagent) {
-      checkSubagentLimit(call);
       const filePaths = stringList(args, 'system_prompt_files');
       const files = filePaths?.length ? await host.readPromptFiles(by, filePaths, cwd) : undefined;
       const systemPrompt = buildSystemPrompt({ text: optional(args, 'system_prompt'), files, from: by.record.name, maxChars: host.limits().systemPromptChars });
+      // Check limit, allocate name, and register in fleet synchronously (no await in between) so parallel spawns cannot collide.
+      checkSubagentLimit(call);
+      const name = reserveSubagentName(explicit, model ?? backend, host.fleet.subagentsOf(owner));
       subagent = await host.fleet.create(newRecord({
         id, backend, cwd, owner, model, effort: optional(args, 'effort'), ...(systemPrompt && { systemPrompt }),
-        name: freeName(model ?? backend, [...host.fleet.subagentsOf(owner).map((s) => s.record.name), ...(await host.reachable(by)).map((r) => r.name)]),
+        name,
         profile: by.record.profile,
       }));
     }
@@ -54,7 +65,28 @@ export const spawnSubagent: Tool = {
   },
 };
 
-function freeName(base: string, taken: readonly string[]): string {
-  const clean = base.toLowerCase().replace(/[^a-z0-9.-]+/g, '-').replace(/^-+|-+$/g, '');
-  for (let n = 1; ; n++) if (!taken.includes(`${clean}-${n}`)) return `${clean}-${n}`;
+function parseSubagentName(raw: string): string {
+  const bare = plainName(raw).replace(/^sub:/i, '');
+  if (!SUBAGENT_NAME.test(bare)) {
+    throw new UserError('Subagent name must be 1-32 characters: letters, digits, - and _, starting with a letter or digit.');
+  }
+  return `${SUBAGENT_PREFIX}${bare}`;
+}
+
+function reserveSubagentName(explicit: string | undefined, base: string, existing: readonly Agent[]): string {
+  const taken = new Map(existing.map((s) => [s.record.name.toLowerCase(), s.record.name]));
+  if (explicit !== undefined) {
+    const conflict = taken.get(explicit.toLowerCase());
+    if (conflict) {
+      throw new UserError(
+        `Subagent "${conflict}" already exists. Use send_message to continue it, stop_agent with remove: true to discard it and reuse the name, or choose another name.`,
+      );
+    }
+    return explicit;
+  }
+  const clean = base.toLowerCase().replace(/[^a-z0-9.-]+/g, '-').replace(/^-+|-+$/g, '') || 'agent';
+  for (let n = 1; ; n++) {
+    const candidate = `${SUBAGENT_PREFIX}${clean}-${n}`;
+    if (!taken.has(candidate)) return candidate;
+  }
 }

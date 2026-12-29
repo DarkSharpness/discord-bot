@@ -7,7 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { promptText } from '../../core/envelope.ts';
 import { UserError } from '../../core/errors.ts';
-import type { Answer, AskSpec, Backend, Caps, ContextReport, Cursor, Event, LaunchSpec, Lookup, Outcome, RunRef, Session, SessionId, When } from '../../core/backend.ts';
+import type { Answer, AskSpec, Backend, Caps, ContextReport, Cursor, Event, LaunchSpec, Lookup, McpServer, Outcome, RunRef, Session, SessionId, When } from '../../core/backend.ts';
 import type { Input, InputId } from '../../core/input.ts';
 
 interface Turn {
@@ -31,6 +31,7 @@ export class FakeProcess {
   effort: string | undefined;
   model: string | undefined;
   instructions: string | undefined;
+  mcp: McpServer[] = [];
   turn: Turn | undefined;
   private readonly steered: Input[] = [];
   private listeners = new Set<() => void>();
@@ -262,7 +263,7 @@ export class FakeBackend implements Backend {
     return this.machine.caps;
   }
 
-  async launch({ run, start, model, effort, instructions }: LaunchSpec): Promise<Session> {
+  async launch({ run, start, model, effort, instructions, mcp }: LaunchSpec): Promise<Session> {
     const { machine } = this;
     const session = start.type === 'resume' ? start.session : randomUUID();
     if (machine.openedBy(session)) throw new UserError('Another process has this session open.');
@@ -270,7 +271,7 @@ export class FakeBackend implements Backend {
     const history = start.type === 'resume' && from ? from : { read: new Map(from?.read), texts: [...(from?.texts ?? [])] };
     machine.histories.set(session, history);
     const process = new FakeProcess(machine, session, history);
-    Object.assign(process, { model, effort, instructions });
+    Object.assign(process, { model, effort, instructions, mcp });
     machine.processes.set(run.id, process);
     setTimeout(() => process.alive && process.emit({ type: 'ready', session }), machine.startMs);
     return new FakeSession(machine, process);

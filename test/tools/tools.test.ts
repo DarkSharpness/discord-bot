@@ -134,7 +134,7 @@ describe('spawn_agent, stop_agent, list_agents', { concurrency: 4 }, () => {
       from: 'lead',
     });
     const subProc = [...w.machine.processes.values()].find((p) => p.session === sub.record.session)!;
-    assert.match(subProc.instructions ?? '', /You work as a subagent[\s\S]*<system-prompt-file path="[^"]*audit\.md">\nCheck invariants\.\n<\/system-prompt-file>\nRead-only auditor\.\n<\/agent-instructions>$/);
+    assert.match(subProc.instructions ?? '', /You are the subagent "sub:fake-1", working for the parent agent "lead"[\s\S]*<system-prompt-file path="[^"]*audit\.md">\nCheck invariants\.\n<\/system-prompt-file>\nRead-only auditor\.\n<\/agent-instructions>$/);
   });
 
   test('stops what it started and itself, nobody else', async (w) => {
@@ -221,18 +221,18 @@ describe('todo_add, todo_list, todo_update', { concurrency: 4 }, () => {
 describe('spawn_subagent', { concurrency: 4 }, () => {
   test('answers each message once and has no process in between', async (w) => {
     const a = await w.agent('a');
-    assert.match(await w.call(a, 'spawn_subagent', { agent: 'fake', model: 'Some Model', task: 'reply ONE' }, 'call'), /Started some-model-1/);
+    assert.match(await w.call(a, 'spawn_subagent', { agent: 'fake', model: 'Some Model', task: 'reply ONE' }, 'call'), /Started sub:some-model-1/);
     await w.call(a, 'spawn_subagent', { agent: 'fake', model: 'Some Model', task: 'reply ONE' }, 'call');
     assert.equal((await got(a, 'subagent'))[0]!.text, 'ONE');
     const subagent = w.fleet.get('call')!;
     await until(() => subagent.status === 'stopped', 'the end of its process');
     const session = subagent.record.session;
     // Both at once: each has a turn and an answer of its own.
-    await Promise.all(['TWO', 'THREE'].map((word) => w.call(a, 'send_message', { to: 'some-model-1', message: `sleep 50 ${word}` })));
+    await Promise.all(['TWO', 'THREE'].map((word) => w.call(a, 'send_message', { to: 'sub:some-model-1', message: `sleep 50 ${word}` })));
     assert.deepEqual((await got(a, 'subagent', 3)).map((i) => i.text), ['ONE', 'TWO', 'THREE']);
     await until(() => subagent.status === 'stopped', 'the end of its process');
     assert.equal(subagent.record.session, session);
-    assert.match(await w.call(a, 'list_agents'), /Your subagents:\nsome-model-1 · waiting for a message/);
+    assert.match(await w.call(a, 'list_agents'), /Your subagents:\nsub:some-model-1 \[id: call\] · fake · waiting for a message · \//);
   });
 
   test('is told apart from a peer, limited in number, and says when it was cut short', async (w) => {
@@ -244,10 +244,120 @@ describe('spawn_subagent', { concurrency: 4 }, () => {
     await w.call(b, 'spawn_subagent', { agent: 'fake', model: 'other', task: 'reply B_OK' }, 'call-b');
     assert.equal((await got(b, 'subagent'))[0]!.text, 'B_OK');
     await until(() => w.fleet.get('call-b')!.status === 'stopped', 'b subagent end');
-    await assert.rejects(w.call(b, 'send_message', { to: 'fake-1', message: 'hi' }), /no agent "fake-1"/);
+    await assert.rejects(w.call(b, 'send_message', { to: 'sub:fake-1', message: 'hi' }), /no agent "sub:fake-1"/);
     await until(() => w.fleet.get('call')!.status === 'working', 'its turn');
-    await w.call(a, 'stop_agent', { name: 'fake-1' });
-    assert.match((await got(a, 'subagent'))[0]!.text, /fake-1 did not finish \(interrupted\)/);
+    await w.call(a, 'stop_agent', { name: 'sub:fake-1' });
+    assert.match((await got(a, 'subagent'))[0]!.text, /sub:fake-1 did not finish \(interrupted\)/);
+  });
+
+  test('supports explicit sub: names, Plan A collisions, parallel auto-names, and bare-name hints', async (w) => {
+    const [a, peerReviewer] = [await w.agent('a'), await w.agent('reviewer')];
+    // Explicit name accepts bare or "sub:" prefixed form.
+    assert.match(await w.call(a, 'spawn_subagent', { agent: 'fake', name: 'reviewer', task: 'reply R1' }, 'r1'), /Started sub:reviewer/);
+    assert.match(await w.call(a, 'spawn_subagent', { agent: 'fake', name: 'sub:fake-1', task: 'reply F1' }, 'f1'), /Started sub:fake-1/);
+    assert.equal((await got(a, 'subagent', 2)).length, 2);
+    // Plan A: duplicate explicit name (case-insensitive) is rejected with remove hint.
+    await assert.rejects(w.call(a, 'spawn_subagent', { agent: 'fake', name: 'Reviewer', task: 'reply' }), /Subagent "sub:reviewer" already exists[\s\S]*remove: true/);
+    await assert.rejects(w.call(a, 'spawn_subagent', { agent: 'fake', name: 'sub:reviewer', task: 'reply' }), /Subagent "sub:reviewer" already exists/);
+    // Invalid explicit names are rejected.
+    for (const bad of ['sub:', 'a:b', 'a/b', '-bad', 'x'.repeat(33)]) {
+      await assert.rejects(w.call(a, 'spawn_subagent', { agent: 'fake', name: bad, task: 'reply' }), /1-32 characters/);
+    }
+    // Auto-naming skips sub:fake-1 and handles parallel spawns without colliding.
+    const [p1, p2] = await Promise.all([
+      w.call(a, 'spawn_subagent', { agent: 'fake', task: 'reply A1' }, 'p1'),
+      w.call(a, 'spawn_subagent', { agent: 'fake', task: 'reply A2' }, 'p2'),
+    ]);
+    assert.deepEqual([p1, p2].map((s) => s.match(/Started (sub:\S+)\./)![1]).sort(), ['sub:fake-2', 'sub:fake-3']);
+    // Bare name "reviewer" still routes to the peer agent, never shadowed by sub:reviewer.
+    await w.call(a, 'send_message', { to: 'reviewer', message: 'reply PEER' });
+    assert.equal((await got(peerReviewer, 'agent'))[0]!.text, 'reply PEER');
+    // When no peer matches bare name, send_message and stop_agent hint at the sub: name.
+    await assert.rejects(w.call(a, 'send_message', { to: 'fake-1', message: 'hi' }), /Did you mean your subagent "sub:fake-1"\?/);
+    await assert.rejects(w.call(a, 'stop_agent', { name: 'fake-1' }), /Did you mean your subagent "sub:fake-1"\?/);
+  });
+
+  test('stop_agent with remove: true discards a subagent and frees its name, and rejects peers/self', async (w) => {
+    const a = await w.agent('a');
+    await w.call(a, 'spawn_agent', { name: 'child', dir: '/', task: 'sleep 60000' }, 'child');
+    await assert.rejects(w.call(a, 'stop_agent', { remove: true }), /only applies to subagents/);
+    await assert.rejects(w.call(a, 'stop_agent', { name: 'child', remove: true }), /only applies to subagents/);
+
+    await w.call(a, 'spawn_subagent', { agent: 'fake', name: 'worker', task: 'sleep 60000' }, 's1');
+    await until(() => w.fleet.get('s1')!.status === 'working', 'running subagent');
+    await w.call(a, 'send_message', { to: 'sub:worker', message: 'reply NEXT' });
+    const removed = await w.call(a, 'stop_agent', { name: 'sub:worker', remove: true });
+    assert.match(removed, /sub:worker has been stopped and removed\. It had not read your last message, which was taken back\. Its name is now free\./);
+    assert.equal(w.fleet.get('s1'), undefined);
+    assert.doesNotMatch(await w.call(a, 'list_agents'), /sub:worker/);
+    // The freed name can now be reused for a fresh subagent.
+    assert.match(await w.call(a, 'spawn_subagent', { agent: 'fake', name: 'worker', task: 'reply FRESH' }, 's2'), /Started sub:worker/);
+    assert.equal((await got(a, 'subagent', 2)).at(-1)!.text, 'FRESH');
+    await until(() => w.fleet.get('s2')!.status === 'stopped', 'fresh subagent end');
+    // Removing an already-stopped subagent works cleanly too.
+    assert.match(await w.call(a, 'stop_agent', { name: 'sub:worker', remove: true }), /stopped and removed/);
+    assert.equal(w.fleet.get('s2'), undefined);
+  });
+
+  test('sibling subagents see and message only each other, without spamming the parent on sibling replies', async (w) => {
+    const [a, b] = [await w.agent('lead'), await w.agent('other')];
+    await w.call(a, 'spawn_subagent', { agent: 'fake', name: 'coder', task: 'reply C0' }, 's-coder');
+    await w.call(a, 'spawn_subagent', { agent: 'fake', name: 'reviewer', task: 'reply R0' }, 's-rev');
+    await w.call(b, 'spawn_subagent', { agent: 'fake', name: 'coder', task: 'reply B0' }, 'b-coder');
+    assert.equal((await got(a, 'subagent', 2)).length, 2);
+    assert.equal((await got(b, 'subagent', 1)).length, 1);
+    const [coder, reviewer] = [w.fleet.get('s-coder')!, w.fleet.get('s-rev')!];
+    await until(() => coder.status === 'stopped' && reviewer.status === 'stopped', 'both stopped');
+
+    // list_agents for a subagent shows itself, its parent note, and only its own siblings.
+    const listed = await w.call(coder, 'list_agents');
+    assert.match(listed, /You are: sub:coder \[id: s-coder\]/);
+    assert.match(listed, /Parent agent: lead \(your final message each turn goes back to it automatically/);
+    assert.match(listed, /Sibling subagents you can message:\nsub:reviewer \[id: s-rev\]/);
+    assert.doesNotMatch(listed, /\bother\b|b-coder/);
+
+    // Disallowed targets: self, parent (by name, id, or "parent"), peers, other parents' subagents.
+    await assert.rejects(w.call(coder, 'send_message', { to: 'sub:coder', message: 'hi' }), /to yourself/);
+    await assert.rejects(w.call(coder, 'send_message', { to: 'lead', message: 'hi' }), /cannot use send_message to reach your parent/);
+    await assert.rejects(w.call(coder, 'send_message', { to: a.record.id, message: 'hi' }), /cannot use send_message to reach your parent/);
+    await assert.rejects(w.call(coder, 'send_message', { to: 'parent', message: 'hi' }), /cannot use send_message to reach your parent/);
+    await assert.rejects(w.call(coder, 'send_message', { to: 'other', message: 'hi' }), /no sibling subagent "other"/);
+    await assert.rejects(w.call(coder, 'send_message', { to: 'b-coder', message: 'hi' }), /no sibling subagent "b-coder"/);
+    await assert.rejects(w.call(coder, 'send_message', { to: 'reviewer', message: 'hi' }), /Did you mean "sub:reviewer"\?/);
+
+    // Sibling turn where reviewer replies to coder: reviewer's turn text is NOT forwarded to parent,
+    // while coder's concluding turn (no sibling send_message) IS forwarded to parent.
+    assert.match(await w.call(coder, 'send_message', { to: 'sub:reviewer', message: 'sleep 80 REVIEW_INTERNAL' }), /sub:reviewer has your message/);
+    await until(() => reviewer.status === 'working', 'reviewer working on sibling turn');
+    // While reviewer is in its turn, it calls send_message back to coder.
+    await w.call(reviewer, 'send_message', { to: 'sub:coder', message: 'reply FINAL_CONCLUSION' });
+    await until(() => reviewer.status === 'stopped' && coder.status === 'stopped', 'sibling exchange complete');
+    const answers = await got(a, 'subagent', 3);
+    assert.deepEqual(answers.map((i) => [i.origin.type === 'subagent' ? i.origin.name : '', i.text]), [
+      ['sub:coder', 'C0'],
+      ['sub:reviewer', 'R0'],
+      ['sub:coder', 'FINAL_CONCLUSION'],
+    ]);
+
+    // Sibling wake obeys parent's maxSubagents limit.
+    w.limits.subagents = 1;
+    await w.call(a, 'send_message', { to: 'sub:coder', message: 'sleep 60000' });
+    await until(() => coder.status === 'working', 'coder running');
+    await assert.rejects(w.call(coder, 'send_message', { to: 'sub:reviewer', message: 'reply NO' }), /which is the limit/);
+    await w.call(a, 'stop_agent', { name: 'sub:coder' });
+    await until(() => coder.status === 'stopped', 'coder stopped');
+
+    // Sibling messages obey acceptsAgainAt and reset when the parent writes to the target.
+    // reviewer already received 1 sibling message above since its initial owner task.
+    w.limits.subagents = 4;
+    w.limits.messages = 1;
+    w.limits.windowMs = 0;
+    await assert.rejects(w.call(coder, 'send_message', { to: 'sub:reviewer', message: 'reply M2' }), /once your parent has written to it/);
+    await w.call(a, 'send_message', { to: 'sub:reviewer', message: 'reply OWNER_RESET' });
+    await until(() => reviewer.status === 'stopped', 'reviewer reset');
+    assert.match(await w.call(coder, 'send_message', { to: 'sub:reviewer', message: 'reply M2_OK' }), /sub:reviewer has your message/);
+    await until(() => reviewer.status === 'stopped', 'reviewer M2_OK');
+    await assert.rejects(w.call(coder, 'send_message', { to: 'sub:reviewer', message: 'reply M3' }), /once your parent has written to it/);
   });
 
   test('a start that fails is reported, and its time is limited', async (w) => {
@@ -451,5 +561,15 @@ describe('transport', { concurrency: 4 }, () => {
     const subRead = (await readerServer.ask(2, 'tools/call', { name: 'list_readable_sessions', arguments: {}, _meta: { 'x/parent': 'root-1', 'x/id': 'sub-1', 'x/root': 'root-1' } })).result;
     assert.equal(subRead.isError, undefined);
     readerServer.proc.stdin.end();
+
+    // Subagent relay set exposes only list_agents and send_message, refuses other tools, and still blocks native subagents.
+    const subServer = open('relay-subagent');
+    const subTools = (await subServer.ask(1, 'tools/list')).result.tools as { name: string }[];
+    assert.deepEqual(subTools.map((t) => t.name), ['list_agents', 'send_message']);
+    const unlisted = (await subServer.ask(2, 'tools/call', { name: 'spawn_agent', arguments: {}, _meta: { 'x/id': 'root-1', 'x/root': 'root-1' } })).result;
+    assert.ok(unlisted.isError && /Unknown tool spawn_agent/.test(unlisted.content[0].text));
+    const nativeSub = (await subServer.ask(3, 'tools/call', { name: 'list_agents', arguments: {}, _meta: { 'x/parent': 'root-1', 'x/id': 'sub-1', 'x/root': 'root-1' } })).result;
+    assert.ok(nativeSub.isError && /not to its native subagents/.test(nativeSub.content[0].text));
+    subServer.proc.stdin.end();
   });
 });

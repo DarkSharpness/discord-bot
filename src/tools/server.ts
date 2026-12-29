@@ -85,6 +85,9 @@ async function handle(method: string, params: Record<string, any>): Promise<obje
       if (MAIN_AGENT_ONLY.has(set) && isSubagentCall(params._meta, subagentMeta)) {
         return { content: [{ type: 'text', text: SUBAGENT_REFUSAL }], isError: true };
       }
+      if (!TOOL_SETS[set]!.some((t) => t.name === params.name)) {
+        return { content: [{ type: 'text', text: `Unknown tool ${params.name}.` }], isError: true };
+      }
       const { ok, text } = await call(params.name, params.arguments ?? {});
       return { content: [{ type: 'text', text }], ...(!ok && { isError: true }) };
     }

@@ -627,17 +627,39 @@ describe('agents among each other', { concurrency: 4 }, () => {
   test('a subagent shows its start, its end and its steps, not its answer', async (d) => {
     const { room, agent } = await d.agent('one');
     await tool(d, agent, 'spawn_subagent', { agent: 'fake', task: 'sleep 30 RESULT' }, 'sub');
-    await shows(room, /🧩 \*\*fake-1\*\* \(fake\) started/);
-    const end = await shows(room, /🧩 \*\*fake-1\*\* answered · 1 command/);
+    await shows(room, /🧩 \*\*sub:fake-1\*\* \(fake\) started/);
+    const end = await shows(room, /🧩 \*\*sub:fake-1\*\* answered · 1 command/);
     assert.deepEqual(Object.keys(end.controls), ['Show step']);
     await until(() => agent.record.inputs.find((i) => i.origin.type === 'subagent')?.state.type === 'done', 'the answer');
     assert.doesNotMatch(room.text, /RESULT/);
-    await tool(d, agent, 'send_message', { to: 'fake-1', message: 'sleep 60000' }, 'more');
+    await tool(d, agent, 'send_message', { to: 'sub:fake-1', message: 'sleep 60000' }, 'more');
     await until(() => d.service['c'].fleet.get('sub')!.status === 'working', 'its turn');
     const card = await d.use(room, 'ann', 'subagents');
     const { stop } = Object.fromEntries((card.payloads[0].components[0].toJSON().components as { label: string; custom_id: string }[]).map((b) => [b.label.split(' ')[0]!.toLowerCase(), b.custom_id]));
     await d.press(end, 'ann', stop!);
-    await shows(room, /fake-1\*\* did not finish/);
+    await shows(room, /sub:fake-1\*\* did not finish/);
+  });
+
+  test('sibling subagents get relay-subagent MCP and show compact sibling handoffs in the parent thread', async (d) => {
+    const { room, agent } = await d.agent('one');
+    await tool(d, agent, 'spawn_subagent', { agent: 'fake', name: 'alpha', task: 'reply A0' }, 'sa');
+    await tool(d, agent, 'spawn_subagent', { agent: 'fake', name: 'beta', task: 'reply B0' }, 'sb');
+    await shows(room, /🧩 \*\*sub:alpha\*\* answered/);
+    await shows(room, /🧩 \*\*sub:beta\*\* answered/);
+    const [alpha, beta] = [d.service['c'].fleet.get('sa')!, d.service['c'].fleet.get('sb')!];
+    await until(() => alpha.status === 'stopped' && beta.status === 'stopped', 'both stopped');
+    // Verify launchContext gave subagents the relay-subagent MCP set.
+    const betaProc = [...d.machine.processes.values()].find((p) => p.session === beta.record.session)!;
+    assert.deepEqual(betaProc.mcp.map((m) => [m.name, m.args.at(-1)]), [['relay', 'relay-subagent']]);
+
+    // Sibling handoff: alpha -> beta -> alpha; beta's intermediate sibling turn ends with "done" (not "answered").
+    await tool(d, alpha, 'send_message', { to: 'sub:beta', message: 'sleep 80 B_INTERNAL', summary: 'check diff' });
+    await shows(room, /🧩 \*\*sub:alpha\*\* → \*\*sub:beta\*\*: check diff/);
+    await until(() => beta.status === 'working', 'beta working');
+    await tool(d, beta, 'send_message', { to: 'sub:alpha', message: 'reply DONE_ALL', summary: 'looks good' });
+    await shows(room, /🧩 \*\*sub:beta\*\* → \*\*sub:alpha\*\*: looks good/);
+    await shows(room, /🧩 \*\*sub:beta\*\* done/);
+    await shows(room, /🧩 \*\*sub:alpha\*\* answered/);
   });
 
   test('the reader reads public threads, active and archived, if it was enabled', async (d, dir) => {

@@ -32,7 +32,11 @@ export class World {
       launchContext: (record, run) => {
         this.calls.follow(this.fleet.get(record.id)!, run.dir);
         const [command, ...args] = serverCommand?.(run.dir) ?? [];
-        return { instructions: record.owner ? subagentInstructions(record.systemPrompt) : agentInstructions(record.name, record.fork, record.systemPrompt), directory: join(dir, 'directory.json'), mcp: command && !record.owner ? [{ name: 'relay', command, args, env: {}, autoApprove: true }] : [] };
+        const instructions = record.owner
+          ? subagentInstructions(record.name, this.fleet.get(record.owner)?.record.name, record.systemPrompt)
+          : agentInstructions(record.name, record.fork, record.systemPrompt);
+        const mcpArgs = record.owner ? [...args.slice(0, -1), 'relay-subagent'] : args;
+        return { instructions, directory: join(dir, 'directory.json'), mcp: command ? [{ name: 'relay', command, args: mcpArgs, env: {}, autoApprove: true }] : [] };
       },
       mayStillPost: async () => true,
       show: async (agent, item) => {
@@ -74,7 +78,10 @@ export class World {
 
   /** Carry out one tool call, as the relay does. */
   call(by: Agent, tool: string, args: Record<string, unknown> = {}, id: string = randomUUID()): Promise<string> {
-    return TOOL_SETS.relay!.find((t) => t.name === tool)!.run({ id, by, host: this.host }, args);
+    const set = by.record.owner ? 'relay-subagent' : 'relay';
+    const found = TOOL_SETS[set]!.find((t) => t.name === tool);
+    if (!found) return Promise.reject(new Error(`Unknown tool ${tool} in ${set}.`));
+    return found.run({ id, by, host: this.host }, args);
   }
 
   close(): void {

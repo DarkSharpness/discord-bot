@@ -531,15 +531,27 @@ export class AgentThread {
     const { id, name, backend, model } = subagent.record;
     switch (item.type) {
       case 'turn-start':
+        if (this.subagentSteps.has(id)) {
+          await this.subagentEnded(id, `🧩 **${name}** done`, this.subagentSteps.get(id));
+          this.subagentSteps.delete(id);
+        }
         this.subagentSteps.set(id, new StepFile(this.stepsDir));
         return this.subagentStarted(id, `🧩 **${name}** (${[backend, model].filter(Boolean).join(' · ')}) started`, name);
       case 'tool': return this.subagentSteps.get(id)?.add(item.step);
+      case 'sent':
+        return void (await this.notice(`-# 🧩 **${name}** → **${item.to}**${item.summary ? `: ${discreet(item.summary)}` : ''}`));
       case 'answer': {
         const how = item.outcome === 'answered' ? 'answered' : `did not finish (${discreet(item.error ?? item.outcome)})`;
         await this.subagentEnded(id, `🧩 **${name}** ${how}`, this.subagentSteps.get(id));
         this.subagentSteps.delete(id);
         return;
       }
+      case 'exited':
+        if (this.subagentSteps.has(id)) {
+          await this.subagentEnded(id, `🧩 **${name}** done`, this.subagentSteps.get(id));
+          this.subagentSteps.delete(id);
+        }
+        return;
       case 'input':
         if (item.state.type === 'failed') await this.notice(`-# 🧩 **${name}** did not get its message: ${discreet(item.state.reason)}`);
     }

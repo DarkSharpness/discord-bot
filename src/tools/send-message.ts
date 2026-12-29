@@ -1,12 +1,12 @@
 import { UserError } from '../core/errors.ts';
 import type { Input } from '../core/input.ts';
 import { workOf } from './describe.ts';
-import { checkSubagentLimit, optional, peer, plainName, required, subagent, type Limits, type Tool } from './tool.ts';
+import { checkSubagentLimit, optional, peer, plainName, required, same, subagent, subagentHint, type Limits, type Tool } from './tool.ts';
 
-/** When an agent accepts messages from agents again; undefined: now. Infinity: once a person writes to it. */
+/** When an agent accepts messages from agents again; undefined: now. Infinity: once a person (or owner) writes to it. */
 export function acceptsAgainAt(inputs: readonly Input[], now: number, { messages, windowMs }: Pick<Limits, 'messages' | 'windowMs'>): number | undefined {
-  const lastPerson = inputs.findLastIndex((i) => i.origin.type === 'person');
-  const recent = inputs.slice(lastPerson + 1).filter((i) => i.origin.type === 'agent' && (!windowMs || i.at > now - windowMs));
+  const lastReset = inputs.findLastIndex((i) => i.origin.type === 'person' || i.origin.type === 'owner');
+  const recent = inputs.slice(lastReset + 1).filter((i) => i.origin.type === 'agent' && (!windowMs || i.at > now - windowMs));
   if (recent.length < messages) return undefined;
   return windowMs ? recent.at(-messages)!.at + windowMs : Infinity;
 }
@@ -28,7 +28,39 @@ export const sendMessage: Tool = {
     const to = plainName(required(args, 'to'));
     const text = required(args, 'message');
     const summary = optional(args, 'summary');
-    const { id, name: sender } = by.record;
+    const { id, name: sender, owner } = by.record;
+
+    if (owner) {
+      if (same(sender, to) || same(id, to)) throw new UserError('You cannot send a message to yourself.');
+      const parent = host.fleet.get(owner);
+      if (parent && (same(parent.record.name, to) || same(parent.record.id, to) || same('parent', to))) {
+        throw new UserError(
+          `You cannot use send_message to reach your parent agent "${parent.record.name}". Your final reply at the end of your turn is sent to it automatically.`,
+        );
+      }
+      const sibling = host.fleet.subagentsOf(owner).find((s) => s !== by && (same(s.record.name, to) || same(s.record.id, to)));
+      if (!sibling) {
+        const hint = subagentHint(call, to);
+        throw new UserError(
+          `There is no sibling subagent "${to}" that you can message. See list_agents.${hint ? ` Did you mean "${hint.record.name}"?` : ''}`,
+        );
+      }
+      const limits = host.limits();
+      const again = sibling.record.inputs.some((i) => i.id === call.id) ? undefined : acceptsAgainAt(sibling.record.inputs, Date.now(), limits);
+      if (again !== undefined) {
+        const when = again === Infinity ? 'once your parent has written to it' : `in ${Math.max(1, Math.ceil((again - Date.now()) / 60_000))} min`;
+        throw new UserError(
+          `${sibling.record.name} has received ${limits.messages} messages from agents and accepts no more for now. The message was not sent. Try again ${when}, or put what you have to say into one message.`,
+        );
+      }
+      if (!sibling.record.run) checkSubagentLimit(call, owner);
+      const working = !!sibling.record.run;
+      const added = await sibling.post({ id: call.id, origin: { type: 'agent', id, name: sender }, text, summary, files: [] });
+      if (by.record.run) by.record.run.siblingSent = by.record.run.turn ?? true;
+      if (added) await by.announce({ type: 'sent', to: sibling.record.name, text, summary, receiver: sibling.record.id, input: call.id });
+      else if (by.record.run) await by.update(() => {});
+      return `${sibling.record.name} has your message (${working ? 'it was working and will read it next' : 'starting now'}). Its reply, if it sends one, arrives as a new message.`;
+    }
 
     const own = subagent(call, to);
     if (own) {
@@ -38,7 +70,12 @@ export const sendMessage: Tool = {
     }
 
     const found = await peer(call, to);
-    if (!found) throw new UserError(`There is no agent "${to}" that you can message. See list_agents.`);
+    if (!found) {
+      const hint = subagentHint(call, to);
+      throw new UserError(
+        `There is no agent "${to}" that you can message. See list_agents.${hint ? ` Did you mean your subagent "${hint.record.name}"?` : ''}`,
+      );
+    }
     const { agent, name } = found;
     const limits = host.limits();
     const again = agent.record.inputs.some((i) => i.id === call.id) ? undefined : acceptsAgainAt(agent.record.inputs, Date.now(), limits);

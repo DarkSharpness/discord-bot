@@ -11,8 +11,9 @@ import { watchAgent } from './watch-agent.ts';
 /** The tools of each MCP server the relay offers. */
 export const TOOL_SETS: Record<string, Tool[]> = {
   relay: [listAgents, sendMessage, spawnAgent, watchAgent, spawnSubagent, stopAgent, todoAdd, todoList, todoUpdate],
+  'relay-subagent': [listAgents, sendMessage],
   [READER]: [listReadableSessions, readSession],
 };
 
-/** Tool sets that belong only to the thread's own agent; native subagents are refused. */
-export const MAIN_AGENT_ONLY = new Set(['relay']);
+/** Tool sets that belong only to the session's own agent; native subagents are refused. */
+export const MAIN_AGENT_ONLY = new Set(['relay', 'relay-subagent']);
