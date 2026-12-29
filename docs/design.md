@@ -206,6 +206,14 @@ Queued ──> Sending ──> Read ──> Done
 What the thread shows: ⏳ with ↩️ as long as it can be recalled, and ⏩ during a turn, 📬 handed over, 👀 read, ✅ done, ⏹️ interrupted, 🗑️ recalled, ❌ failed,
 ❓ unknown.
 
+Discord takes one request for each emoji and lets only a few through, so a change is visible while it happens
+(`discord/reactions.ts`):
+
+- What an idle agent should read at once has no emoji until it is read, or until 3 s have passed. The same goes for 📬.
+- Buttons that do nothing any more go first, then the new state comes, then the old one goes.
+- Nothing waits for emojis. The state is looked at before every request, so what is out of date is skipped, and the
+  messages whose emojis are still being changed are stored for the time after a restart.
+
 ### 5.3 Receipts
 
 | | Our ID travels as | Read when | Lookup after a crash |

@@ -287,7 +287,7 @@ export class Threads {
       thread.closing = true;
       await this.fleet.stop(thread.agent);
       // A message that comes after the archiving would open the thread again.
-      await Promise.race([thread.agent.shown(), new Promise((resolve) => setTimeout(resolve, SHOWN_MS).unref())]);
+      await Promise.race([thread.agent.shown().then(() => thread.reactions.done()), new Promise((resolve) => setTimeout(resolve, SHOWN_MS).unref())]);
       await this.archive.add({
         id,
         name: record.name,

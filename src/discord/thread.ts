@@ -5,7 +5,7 @@ import type { Config } from '../config.ts';
 import type { Agent } from '../core/agent.ts';
 import type { Outcome, Point, SessionId } from '../core/backend.ts';
 import type { Document } from '../core/document.ts';
-import { isWaiting, type Input, type InputId, type InputState } from '../core/input.ts';
+import { isSettled, isWaiting, type Input, type InputId, type InputState } from '../core/input.ts';
 import type { Display } from '../core/record.ts';
 import { pendingTodos } from '../core/todo.ts';
 import { countSteps } from '../format/activity.ts';
@@ -13,6 +13,7 @@ import { illustrate } from '../format/illustrate.ts';
 import { renderReply, type RenderOptions } from '../format/render.ts';
 import { Activity, StepFile, type QuietLine } from './activity.ts';
 import { isHopeless, isRefused, type Chat } from './chat.ts';
+import { Reactions } from './reactions.ts';
 import { withinRoots } from './files.ts';
 import { fold, isLong, sourceButton } from './folded.ts';
 import { withoutLinks, type Copy, type Links } from './links.ts';
@@ -58,6 +59,8 @@ export interface ThreadRecord {
   /** Says for how long the agent has been silent. */
   quiet?: QuietLine;
   subagents: SubagentRun[];
+  /** Messages whose emojis were still being changed. */
+  reacting?: string[];
   /** Whether a human created or interacted with this thread. */
   humanParticipated?: boolean;
   /** When the agent cleanly stopped (and became eligible for auto-close). */
@@ -87,19 +90,6 @@ export interface ThreadOptions {
 interface Part extends Post {
   text?: () => Promise<Post[]>;
 }
-
-/** ↩️ takes it back; ⏩ puts it before the running turn. */
-const WAITING = ['⏳', '↩️'];
-const HURRY = '⏩';
-const REACTION: Record<Exclude<InputState['type'], 'queued'>, string[]> = {
-  sending: ['📬'],
-  read: ['👀'],
-  done: ['✅'],
-  interrupted: ['⏹️'],
-  recalled: ['🗑️'],
-  failed: ['❌'],
-  unknown: ['❓'],
-};
 
 const TODO: Record<Extract<Display, { type: 'todo' }>['what'], (id: number) => string> = {
   added: (id) => `📌 Todo #${id}`,
@@ -134,7 +124,9 @@ export class AgentThread {
   closing = false;
   private compacting: string | undefined;
   private typing: NodeJS.Timeout | undefined;
-  private readonly reactions = new Map<string, string>();
+  readonly reactions: Reactions;
+  /** Messages whose emojis the last relay process left unfinished. */
+  private readonly unfinished: readonly string[];
   /** The steps of private subagents that are working now. */
   private readonly subagentSteps = new Map<string, StepFile>();
   /** Messages from people are taken one after the other, although attachments take time. */
@@ -149,6 +141,18 @@ export class AgentThread {
     const post = (post: Post) => this.post(post);
     const edit = (message: string, post: Post) => options.chat.edit(message, post);
     this.requests = new Requests({ agent: this.agent, open: this.record.requests, post, edit, dir: this.messagesDir, link: (message) => this.link(message), save: () => this.save() });
+    this.unfinished = this.record.reacting ?? [];
+    this.reactions = new Reactions({
+      chat: options.chat,
+      soon: (input) => this.isReadSoon(input),
+      canHurry: () => this.agent.canHurry,
+      open: (refs) => {
+        if (refs.length) this.record.reacting = refs;
+        else delete this.record.reacting;
+        void this.save().catch(() => {}); // saved again with the next change
+      },
+      log: (message) => options.log(`${this.agent.record.name}: ${message}`),
+    });
     this.activity = new Activity({
       dir: this.stepsDir,
       mode: () => options.config.showTools,
@@ -298,6 +302,7 @@ export class AgentThread {
 
   /** Called once when the relay has started. */
   async tidy(): Promise<void> {
+    for (const input of this.agent.record.inputs) if (input.ref && this.unfinished.includes(input.ref)) this.reactions.update(input);
     if (this.record.quiet) await this.activity.tidy(this.record.quiet);
   }
 
@@ -349,10 +354,10 @@ export class AgentThread {
       case 'turn-start':
         delete record.stoppedAt;
         record.turn = [];
-        return this.reactToWaiting();
+        return this.updateWaiting();
       case 'turn-end':
         await this.endTurn(item);
-        return this.reactToWaiting();
+        return this.updateWaiting();
       case 'request': {
         if (item.request.type === 'plan') await this.say(await this.render(item.request.plan, { embeds: false }), await this.o.identity(this.agent));
         await this.activity.close();
@@ -404,13 +409,13 @@ export class AgentThread {
           if (this.autoCloseDelayMs() === 0) {
             const left = pendingTodos(this.agent).map((t) => `- ${t.text}`);
             await this.notice(cutLines([`⏹️ **${name}** stopped and archived. /resume brings it back.`, ...(left.length ? ['Still to do were:', ...left] : [])]), { components: resumeButton() });
-            return this.reactToWaiting();
+            return this.updateWaiting();
           }
         } else {
           delete record.stoppedAt;
         }
         await this.showExit(item.code);
-        return this.reactToWaiting();
+        return this.updateWaiting();
       case 'answer': return; // only subagents have it, and they have no thread
     }
   }
@@ -477,7 +482,7 @@ export class AgentThread {
       const ref = await this.postInput(input);
       await this.agent.update(() => { input.ref = ref; });
     }
-    await this.react(input);
+    this.reactions.update(input);
     const link = this.link(input.ref!);
     if (state.type === 'failed') await this.notice(`❌ [This message](${link}) was not delivered: ${discreet(state.reason)}`);
     if (state.type === 'unknown') {
@@ -489,19 +494,16 @@ export class AgentThread {
     }
   }
 
-  /** Whether a message can be hurried changes with the turns. */
-  private async reactToWaiting(): Promise<void> {
-    for (const input of this.agent.record.inputs) if (input.ref && isWaiting(input)) await this.react(input);
+  /** Whether a message can be hurried, or is read soon, changes with the turns. */
+  private updateWaiting(): void {
+    for (const input of this.agent.record.inputs) if (input.ref && isWaiting(input)) this.reactions.update(input);
   }
 
-  /** The state now, which may be newer than the item. */
-  private async react(input: Input): Promise<void> {
-    const { ref, state } = input;
-    const emojis = isWaiting(input) || state.type === 'queued' ? [...WAITING, ...(this.agent.canHurry ? [HURRY] : [])] : REACTION[state.type];
-    if (this.reactions.get(ref!) === emojis.join()) return;
-    this.reactions.set(ref!, emojis.join());
-    // The message may have been deleted, and nothing depends on a reaction.
-    await this.o.chat.react(ref!, emojis).catch((error: Error) => this.o.log(`${this.agent.record.name}: no reaction: ${error.message}`));
+  /** Whether nothing is in its way. If something comes up after all, its emojis only come later. */
+  private isReadSoon({ id, state }: Input): boolean {
+    if (state.type === 'sending') return !state.held;
+    const { status, record: { inputs } } = this.agent;
+    return state.type === 'queued' && status === 'idle' && inputs.slice(0, inputs.findIndex((i) => i.id === id)).every(isSettled);
   }
 
   /** Inputs that did not come from a message here are shown first. */
@@ -569,6 +571,7 @@ export class AgentThread {
   }
 
   detach(): void {
+    this.reactions.stop();
     clearInterval(this.typing);
   }
 

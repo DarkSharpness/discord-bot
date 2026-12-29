@@ -10,8 +10,10 @@ export interface Chat {
   remove(message: string): Promise<void>;
   /** Change a piece of a message's text. */
   replace(message: string, old: string, by: string): Promise<void>;
-  /** Make these the relay's only reactions on a message. */
-  react(message: string, emojis: string[]): Promise<void>;
+  /** The relay's own reactions on a message. */
+  reactions(message: string): Promise<string[]>;
+  react(message: string, emoji: string): Promise<void>;
+  unreact(message: string, emoji: string): Promise<void>;
   typing(): Promise<void>;
   /** What the relay posted after this message. */
   after(message: string): Promise<{ id: string; content: string }[]>;
@@ -64,11 +66,17 @@ export class DiscordChat implements Chat {
     await this.poster.edit(await this.thread(), message, message.content.replace(old, by));
   }
 
-  async react(id: string, emojis: string[]): Promise<void> {
-    const message = await this.message(id);
-    const mine = message.reactions.cache.filter((r) => r.me);
-    for (const emoji of emojis) if (!mine.some((r) => r.emoji.name === emoji)) await message.react(emoji);
-    for (const reaction of mine.values()) if (!emojis.includes(reaction.emoji.name!)) await reaction.users.remove(this.client.user!.id);
+  async reactions(id: string): Promise<string[]> {
+    return [...(await this.message(id)).reactions.cache.filter((r) => r.me).values()].map((r) => r.emoji.name!);
+  }
+
+  async react(id: string, emoji: string): Promise<void> {
+    await (await this.message(id)).react(emoji);
+  }
+
+  async unreact(id: string, emoji: string): Promise<void> {
+    const reaction = (await this.message(id)).reactions.cache.find((r) => r.emoji.name === emoji);
+    await reaction?.users.remove(this.client.user!.id);
   }
 
   async typing(): Promise<void> {

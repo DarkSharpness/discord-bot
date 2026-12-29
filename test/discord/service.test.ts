@@ -75,6 +75,18 @@ describe('a conversation', { concurrency: 4 }, () => {
     assert.equal(agent.status === 'stopped', false);
   });
 
+  test('emojis hold nothing up, and what a restart cuts short is put right', async (d, dir) => {
+    const { room, agent } = await d.agent('one');
+    const message = d.say(room, 'ann', '<@bot> sleep 50 HELLO');
+    message.react = () => new Promise(() => {}); // Discord takes its time
+    await shows(room, /HELLO$/);
+    await until(() => agent.record.inputs.at(-1)!.state.type === 'done', 'the end of the turn');
+    assert.deepEqual([...message.emojis], []);
+    delete (message as Partial<FakeMessage>).react;
+    await d.restarted(dir);
+    await reacts(message, '✅');
+  });
+
   test('an unknown delivery is decided with a button', async (d) => {
     const { room } = await d.agent('one');
     d.machine.forgetful = true;
