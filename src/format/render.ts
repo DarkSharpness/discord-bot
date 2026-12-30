@@ -1,7 +1,7 @@
 import { realpath, stat } from 'node:fs/promises';
 import { basename, isAbsolute, resolve } from 'node:path';
 import { isSvg, svgToPng } from './images.ts';
-import { convertFileLinks, convertTables, decodeLocalPath, splitMessage } from './markdown.ts';
+import { convertFileLinks, convertTables, decodeLocalPath, dedentFences, splitMessage } from './markdown.ts';
 
 export interface OutFile {
   /** Local path or in-memory content. */
@@ -79,7 +79,7 @@ export async function extractEmbeds(
 /** Render an agent reply into Discord messages, attaching the full text when it is long. */
 export async function renderReply(text: string, o: RenderOptions): Promise<OutMessage[]> {
   const embedded = await extractEmbeds(text, o.cwd, o.maxUploadBytes, o.allowEmbed);
-  const discord = (text: string) => convertFileLinks(convertTables(text), o.cwd);
+  const discord = (text: string) => dedentFences(convertFileLinks(convertTables(text), o.cwd));
   const headed = (body: string) => (o.header ? `${o.header}\n${body}` : body);
   const parts = o.illustrate ? await o.illustrate(embedded.text) : [{ text: embedded.text } as Section];
 

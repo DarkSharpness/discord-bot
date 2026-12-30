@@ -3,7 +3,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { convertFileLinks, convertTables, displayWidth, splitMessage } from '../src/format/markdown.ts';
+import { convertFileLinks, convertTables, dedentFences, displayWidth, splitMessage } from '../src/format/markdown.ts';
 import { renderReply } from '../src/format/render.ts';
 
 test('short text is one message', () => {
@@ -64,6 +64,44 @@ test('tables accept GFM short alignment separators and require matching column c
 test('tables inside code fences are left alone', () => {
   const text = '```\n| a | b |\n|---|---|\n| 1 | 2 |\n```';
   assert.equal(convertTables(text), text);
+});
+
+test('indented fenced code blocks are dedented to column 0 for Discord while keeping inner indentation', async () => {
+  const input = [
+    '2. **Rule page**',
+    '   - Example:',
+    '     ```markdown',
+    '     # M77',
+    '       nested line',
+    '',
+    '     | a | b |',
+    '     |---|---|',
+    '     | 1 | 2 |',
+    '     ```',
+    '   - After with `###` code.',
+  ].join('\n');
+  const expected = [
+    '2. **Rule page**',
+    '   - Example:',
+    '```markdown',
+    '# M77',
+    '  nested line',
+    '',
+    '| a | b |',
+    '|---|---|',
+    '| 1 | 2 |',
+    '```',
+    '   - After with `###` code.',
+  ].join('\n');
+  assert.equal(dedentFences(input), expected);
+
+  // Nested 4-backtick block keeps inner 3-backtick fences intact.
+  const nested = '   ````md\n   ```ts\n     const x = 1;\n   ```\n   ````';
+  assert.equal(dedentFences(nested), '````md\n```ts\n  const x = 1;\n```\n````');
+
+  // Through renderReply: Discord message has column-0 fence and raw inner table, while reply.md keeps original text on overflow.
+  const [rendered] = await renderReply(input, { cwd: '/', maxParts: 4, maxUploadBytes: 1000 });
+  assert.equal(rendered!.content, expected);
 });
 
 test('file links become inline code relative to cwd', () => {

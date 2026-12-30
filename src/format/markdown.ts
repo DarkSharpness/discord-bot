@@ -8,6 +8,39 @@ interface Fence {
   open: string;
 }
 
+/**
+ * Workaround for a Discord client deficiency: Discord's Markdown parser does not
+ * recognise fenced code blocks with leading spaces (e.g. nested inside list
+ * items). It merges the opening fence inline with the preceding list text and
+ * then pairs a trailing backtick of the closing fence with the next inline code
+ * span, inverting backticks for the rest of the message.
+ *
+ * Move indented fences to column 0 and strip up to the opening fence's indent
+ * from lines inside the block (preserving relative indentation). Safe to revert
+ * if Discord ever fixes indented fenced code blocks.
+ */
+export function dedentFences(text: string): string {
+  const out: string[] = [];
+  let fence: { marker: string; indent: number } | null = null;
+  for (const line of text.split('\n')) {
+    const m = line.match(/^([ \t]*)(`{3,}|~{3,})(.*)$/);
+    if (m && !fence) {
+      fence = { marker: m[2]!, indent: m[1]!.length };
+      out.push(m[2]! + m[3]!);
+    } else if (m && fence && m[2]![0] === fence.marker[0] && m[2]!.length >= fence.marker.length && !m[3]!.trim()) {
+      fence = null;
+      out.push(m[2]!);
+    } else if (fence?.indent) {
+      let i = 0;
+      while (i < fence.indent && (line[i] === ' ' || line[i] === '\t')) i++;
+      out.push(line.slice(i));
+    } else {
+      out.push(line);
+    }
+  }
+  return out.join('\n');
+}
+
 /** Walk lines, reporting whether each one is inside a fenced code block. */
 export function* fencedLines(text: string): Generator<{ line: string; fenced: boolean }> {
   let fence: Fence | null = null;
