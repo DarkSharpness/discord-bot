@@ -53,7 +53,7 @@ export class World {
       limits: () => this.limits,
       reachable: async (from) => this.fleet.all.filter((a) => a !== from && !a.record.owner).map((agent) => ({ agent, name: agent.record.name })),
       nameFor: (agent) => agent.record.name,
-      createPeer: (by, { id, name, backend, dir: cwd, model, systemPrompt }) => this.fleet.create(newRecord({ id, name, backend, cwd, model, ...(systemPrompt && { systemPrompt }), profile: by.record.profile, parent: by.record.id })),
+      createPeer: (by, { id, name, backend, dir: cwd, model, mcps, systemPrompt }) => this.fleet.create(newRecord({ id, name, backend, cwd, model, ...(mcps?.length && { mcps }), ...(systemPrompt && { systemPrompt }), profile: by.record.profile, parent: by.record.id })),
       readable: () => this.fleet.all.map((agent) => ({
         id: agent.record.id, name: agent.record.name, backend: agent.record.backend, cwd: agent.record.cwd,
         ...(agent.record.model && { model: agent.record.model }), ...(agent.record.session && { session: agent.record.session }),
@@ -79,9 +79,9 @@ export class World {
 
   /** Carry out one tool call, as the relay does. */
   call(by: Agent, tool: string, args: Record<string, unknown> = {}, id: string = randomUUID()): Promise<string> {
-    const set = by.record.owner ? 'relay-subagent' : 'relay';
-    const found = TOOL_SETS[set]!.find((t) => t.name === tool);
-    if (!found) return Promise.reject(new Error(`Unknown tool ${tool} in ${set}.`));
+    const sets = [by.record.owner ? 'relay-subagent' : 'relay', ...by.record.mcps.filter((m) => m in TOOL_SETS)];
+    const found = sets.flatMap((set) => TOOL_SETS[set]!).find((t) => t.name === tool);
+    if (!found) return Promise.reject(new Error(`Unknown tool ${tool} in ${sets.join(', ')}.`));
     return found.run({ id, by, host: this.host }, args);
   }
 

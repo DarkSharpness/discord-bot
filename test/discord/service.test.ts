@@ -713,6 +713,46 @@ describe('agents among each other', { concurrency: 4 }, () => {
     assert.equal(plain.room.archived, true);
   });
 
+  test('spawn_agent and spawn_subagent only receive optional MCPs when explicitly opted in, and subagents resolve owner guild', async (d) => {
+    const hidden = new FakeChannel(d.guild, 'hidden', ['ann']);
+    const [{ agent: lead }, plain, priv] = [
+      await d.agent('lead', { options: { mcps: 'discord-reader' } }),
+      await d.agent('two', { options: { prompt: 'reply HELLO' } }),
+      await d.agent('three', { channel: hidden, options: { prompt: 'reply SECRET' } }),
+    ];
+    await shows(plain.room, /^\*\*two\*\*\nHELLO$/);
+    await shows(priv.room, /^\*\*three\*\*\nSECRET$/);
+
+    // Without mcps: neither spawned peer nor subagent gets discord-reader.
+    await tool(d, lead, 'spawn_agent', { name: 'p-plain', dir: d.work, task: 'reply P0' }, 'p-plain');
+    await tool(d, lead, 'spawn_subagent', { agent: 'fake', name: 's-plain', task: 'reply S0' }, 's-plain');
+    const pPlain = d.service.threads.of('p-plain')!.agent;
+    const sPlain = d.service['c'].fleet.get('s-plain')!;
+    await until(() => sPlain.status === 'stopped', 's-plain stopped');
+    assert.deepEqual(d.processOf(pPlain).mcp.map((m) => m.name), ['relay']);
+    const sPlainProc = [...d.machine.processes.values()].find((p) => p.session === sPlain.record.session)!;
+    assert.deepEqual(sPlainProc.mcp.map((m) => [m.name, m.args.at(-1)]), [['relay', 'relay-subagent']]);
+    await assert.rejects(tool(d, pPlain, 'list_readable_sessions'), /not enabled for you/);
+    await assert.rejects(tool(d, sPlain, 'list_readable_sessions'), /not enabled for you/);
+
+    // With explicit mcps: ['discord-reader'], both mount discord-reader and respect public/private server scope.
+    await tool(d, lead, 'spawn_agent', { name: 'p-read', dir: d.work, task: 'reply P1', mcps: ['discord-reader'] }, 'p-read');
+    await tool(d, lead, 'spawn_subagent', { agent: 'fake', name: 's-read', task: 'reply S1', mcps: ['discord-reader'] }, 's-read');
+    const pRead = d.service.threads.of('p-read')!.agent;
+    const sRead = d.service['c'].fleet.get('s-read')!;
+    await until(() => sRead.status === 'stopped', 's-read stopped');
+    assert.deepEqual(d.processOf(pRead).mcp.map((m) => [m.name, m.args.at(-1)]), [['relay', 'relay'], ['discord-reader', 'discord-reader']]);
+    const sReadProc = [...d.machine.processes.values()].find((p) => p.session === sRead.record.session)!;
+    assert.deepEqual(sReadProc.mcp.map((m) => [m.name, m.args.at(-1)]), [['relay', 'relay-subagent'], ['discord-reader', 'discord-reader']]);
+
+    const subList = await tool(d, sRead, 'list_readable_sessions');
+    assert.match(subList, /\btwo\b/);
+    assert.doesNotMatch(subList, /\bthree\b/);
+    assert.match(await tool(d, sRead, 'read_session', { target: 'two' }), /bot: \*\*two\*\*\nHELLO/);
+    await assert.rejects(tool(d, sRead, 'read_session', { target: 'three' }), /no public agent thread/);
+    assert.match(await tool(d, pRead, 'read_session', { target: 'two' }), /bot: \*\*two\*\*\nHELLO/);
+  });
+
   test('unattended spawned threads auto-close on clean stop while human-participated, crashed, waiting, or restarting ones stay', async (d, dir) => {
     const { agent: lead } = await d.agent('lead', { options: { mcps: 'discord-reader' } });
     // 1. Default config (unattended: 0, human: null): unattended worker auto-closes after posting its final reply and stays readable in archive.

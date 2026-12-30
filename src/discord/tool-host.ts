@@ -52,6 +52,13 @@ export class DiscordToolHost implements ToolHost {
     return thread;
   }
 
+  /** For a subagent, resolve the Discord thread of its owner agent (for same-server guild scope). */
+  private ownerThreadOf(agent: Agent): AgentThread {
+    const host = agent.record.owner ? this.fleet.get(agent.record.owner) : agent;
+    if (!host) throw new UserError(`${agent.record.name} has no thread.`);
+    return this.threadOf(host);
+  }
+
   /** Agents of the same server as far as channels allow, and those the owner linked it to. */
   reachableNow(from: Agent): { agent: Agent; name: string }[] {
     if (from.record.owner) return [];
@@ -80,7 +87,7 @@ export class DiscordToolHost implements ToolHost {
 
   readable(by: Agent, options: { archived?: boolean } = {}): ReadableSession[] {
     const { threads, access, archive } = this.o;
-    const { guild } = this.threadOf(by).record;
+    const { guild } = this.ownerThreadOf(by).record;
     const active: ReadableSession[] = threads.inGuild(guild)
       .filter((t) => access.isPublic(t))
       .map((t) => {
@@ -102,7 +109,7 @@ export class DiscordToolHost implements ToolHost {
 
   async messages(by: Agent, sessionId: AgentId, limit: number, before?: string): Promise<ThreadMessage[]> {
     const { threads, access, archive, client } = this.o;
-    const { guild } = this.threadOf(by).record;
+    const { guild } = this.ownerThreadOf(by).record;
     const active = threads.of(sessionId);
     if (active) {
       if (active.record.guild !== guild || !access.isPublic(active)) throw new UserError(`There is no public agent thread "${sessionId}" in this server.`);
@@ -162,7 +169,7 @@ export class DiscordToolHost implements ToolHost {
     return this.o.folders.readPromptFiles(paths, base, present ? user : undefined, [by.record.cwd, base]);
   }
 
-  async createPeer(by: Agent, { id, name, backend, dir, model, effort, systemPrompt }: NewAgent): Promise<Agent> {
+  async createPeer(by: Agent, { id, name, backend, dir, model, effort, mcps, systemPrompt }: NewAgent): Promise<Agent> {
     const { threads, access, config, client, settings } = this.o;
     const known = this.fleet.get(id);
     if (known) return known;
@@ -174,12 +181,14 @@ export class DiscordToolHost implements ToolHost {
     if (!access.isAllowed(user, guild) || !access.scope(mine.id).parentId || !(await access.canView(mine, user))) throw new UserError('The person you work for may not start agents here.');
     const cwd = await this.directory(by, dir);
     const thread = await client.channels.fetch(mine.id);
+    const enabledMcps = (mcps ?? []).filter((m) => m in config.mcps);
     const peer = await threads.open({
       id, name, backend, cwd, user,
       channel: await threads.parentOf(mine),
       privately: thread?.type === ChannelType.PrivateThread,
       model: await modelFor(this.fleet, config, backend, model ?? (backend === by.record.backend ? by.record.model : undefined)),
       effort: effort ?? (backend === by.record.backend ? by.record.effort : config.agents[backend]?.effort),
+      ...(enabledMcps.length && { mcps: enabledMcps }),
       ...(systemPrompt && { systemPrompt }),
       profile: by.record.profile,
       parent: by.record.id,

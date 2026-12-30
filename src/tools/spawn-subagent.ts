@@ -1,7 +1,7 @@
 import type { Agent } from '../core/agent.ts';
 import { UserError } from '../core/errors.ts';
 import { buildSystemPrompt, newRecord } from '../core/record.ts';
-import { checkSubagentLimit, optional, plainName, required, stringList, SUBAGENT_NAME, SUBAGENT_PREFIX, type Tool } from './tool.ts';
+import { checkSubagentLimit, optional, plainName, required, selectMcps, stringList, SUBAGENT_NAME, SUBAGENT_PREFIX, type Tool } from './tool.ts';
 
 export const spawnSubagent: Tool = {
   name: 'spawn_subagent',
@@ -33,6 +33,11 @@ export const spawnSubagent: Tool = {
     model: { type: 'string', description: 'Model (optional; defaults to that CLI\'s)' },
     effort: { type: 'string', description: 'Reasoning effort, e.g. low, medium, high, xhigh, max (optional)' },
     dir: { type: 'string', description: 'Working directory (optional; yours by default)' },
+    mcps: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Optional relay MCP servers to enable for it (default none; must be a subset of the optional MCPs enabled on your own session, as shown by list_agents)',
+    },
   },
   required: ['agent', 'task'],
   async run(call, args) {
@@ -43,6 +48,7 @@ export const spawnSubagent: Tool = {
     const model = optional(args, 'model');
     const rawName = optional(args, 'name');
     const explicit = rawName !== undefined ? parseSubagentName(rawName) : undefined;
+    const mcps = selectMcps(by, args);
     const dir = optional(args, 'dir');
     const cwd = dir ? await host.directory(by, dir) : by.record.cwd;
     const owner = by.record.id;
@@ -55,7 +61,7 @@ export const spawnSubagent: Tool = {
       checkSubagentLimit(call);
       const name = reserveSubagentName(explicit, model ?? backend, host.fleet.subagentsOf(owner));
       subagent = await host.fleet.create(newRecord({
-        id, backend, cwd, owner, model, effort: optional(args, 'effort'), ...(systemPrompt && { systemPrompt }),
+        id, backend, cwd, owner, model, effort: optional(args, 'effort'), ...(mcps.length && { mcps }), ...(systemPrompt && { systemPrompt }),
         name,
         profile: by.record.profile,
       }));

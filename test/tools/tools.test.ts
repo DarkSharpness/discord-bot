@@ -137,6 +137,36 @@ describe('spawn_agent, stop_agent, list_agents', { concurrency: 4 }, () => {
     assert.match(subProc.instructions ?? '', /You are the subagent "sub:fake-1", working for the parent agent "lead"[\s\S]*relay\.list_agents, relay\.send_message[\s\S]*never wait or poll for a reply, end your turn\.[\s\S]*Message a sibling only if your parent told you to, or to answer its question\. Keep messages and reports short, with no thanks or acknowledgements\.[\s\S]*<system-prompt-file path="[^"]*audit\.md">\nCheck invariants\.\n<\/system-prompt-file>\nRead-only auditor\.\n<\/agent-instructions>$/);
   });
 
+  test('supports explicit opt-in optional MCP forwarding on spawn_agent and spawn_subagent without default inheritance', async (w) => {
+    const plain = await w.agent('plain');
+    const lead = await w.agent('lead', { mcps: ['discord-reader', 'extra-mcp'] });
+
+    assert.doesNotMatch(await w.call(plain, 'list_agents'), /mcps:/);
+    assert.match(await w.call(lead, 'list_agents'), /You are: lead \[id: [^\]]+\] \(fake · \/ · mcps: discord-reader, extra-mcp\)/);
+
+    // Default: optional MCPs are NOT inherited.
+    await w.call(lead, 'spawn_agent', { name: 'peer-default', dir: '/', task: 'reply OK' }, 'p-def');
+    await w.call(lead, 'spawn_subagent', { agent: 'fake', name: 'sub-default', task: 'reply OK' }, 's-def');
+    assert.deepEqual(w.fleet.get('p-def')!.record.mcps, []);
+    assert.deepEqual(w.fleet.get('s-def')!.record.mcps, []);
+
+    // Explicit opt-in: case-insensitive canonical subset, deduped.
+    await w.call(lead, 'spawn_agent', { name: 'peer-reader', dir: '/', task: 'reply OK', mcps: ['Discord-Reader', 'discord-reader'] }, 'p-opt');
+    await w.call(lead, 'spawn_subagent', { agent: 'fake', name: 'sub-reader', task: 'reply OK', mcps: ['DISCORD-READER'] }, 's-opt');
+    assert.deepEqual(w.fleet.get('p-opt')!.record.mcps, ['discord-reader']);
+    assert.deepEqual(w.fleet.get('s-opt')!.record.mcps, ['discord-reader']);
+    assert.match(await w.call(w.fleet.get('s-opt')!, 'list_agents'), /mcps: discord-reader/);
+    await got(lead, 'subagent', 2);
+    await until(() => w.fleet.get('s-def')!.status === 'stopped' && w.fleet.get('s-opt')!.status === 'stopped', 'subagents finished');
+
+    // Cannot pass an optional MCP not enabled on the caller's own session.
+    await assert.rejects(w.call(plain, 'spawn_agent', { name: 'bad1', dir: '/', task: 'hi', mcps: ['discord-reader'] }), /no optional MCP servers enabled/);
+    await assert.rejects(w.call(plain, 'spawn_subagent', { agent: 'fake', task: 'hi', mcps: ['discord-reader'] }), /no optional MCP servers enabled/);
+    await assert.rejects(w.call(lead, 'spawn_agent', { name: 'bad2', dir: '/', task: 'hi', mcps: ['unknown-mcp'] }), /Enabled on your session: discord-reader, extra-mcp/);
+    await assert.rejects(w.call(lead, 'spawn_subagent', { agent: 'fake', task: 'hi', mcps: ['unknown-mcp'] }), /Enabled on your session: discord-reader, extra-mcp/);
+    await assert.rejects(w.call(lead, 'spawn_subagent', { agent: 'fake', task: 'hi', mcps: 'discord-reader' }), /must be an array of strings/);
+  });
+
   test('stops what it started and itself, nobody else', async (w) => {
     const [a, b] = [await w.agent('a'), await w.agent('b')];
     await w.call(a, 'spawn_agent', { name: 'child', dir: '/', task: 'sleep 60000' }, 'call');

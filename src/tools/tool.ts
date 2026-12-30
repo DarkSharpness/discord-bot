@@ -28,6 +28,7 @@ export interface NewAgent {
   dir: string;
   model?: string;
   effort?: string;
+  mcps?: string[];
   systemPrompt?: SystemPrompt;
 }
 
@@ -128,6 +129,28 @@ export function flag(args: Arguments, key: string): boolean {
   if (value === undefined) return false;
   if (typeof value !== 'boolean') throw new UserError(`${key} must be true or false.`);
   return value;
+}
+
+/** Validate an opt-in list of optional MCP servers: each must already be enabled on `by`. */
+export function selectMcps(by: Agent, args: Arguments): string[] {
+  const requested = stringList(args, 'mcps');
+  if (!requested?.length) return [];
+  const allowed = new Map(by.record.mcps.map((name) => [name.toLowerCase(), name]));
+  const chosen: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of requested) {
+    const canonical = allowed.get(raw.toLowerCase());
+    if (!canonical) {
+      const hint = by.record.mcps.length
+        ? `Enabled on your session: ${by.record.mcps.join(', ')}.`
+        : 'You have no optional MCP servers enabled on your session.';
+      throw new UserError(`You cannot pass optional MCP "${raw}": it is not enabled on your own session. ${hint}`);
+    }
+    if (seen.has(canonical)) continue;
+    seen.add(canonical);
+    chosen.push(canonical);
+  }
+  return chosen;
 }
 
 /** Prefix that keeps private subagent names disjoint from peer agent names (which forbid `:`). */

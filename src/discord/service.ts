@@ -16,7 +16,7 @@ import { lockHolder } from '../host/lock.ts';
 import type { Tmux } from '../host/tmux.ts';
 import { readUsage, type ReadUsageOptions, type UsageResult } from '../host/usage.ts';
 import { ToolCalls } from '../tools/calls.ts';
-import { TOOL_SETS } from '../tools/index.ts';
+import { MAIN_AGENT_ONLY, TOOL_SETS } from '../tools/index.ts';
 import { agentInstructions, forkNote, subagentInstructions } from '../tools/instructions.ts';
 import { notify, Supervisor, tellClosing } from '../tools/notices.ts';
 import { Access } from './access.ts';
@@ -175,17 +175,17 @@ export class Service {
     if (record.run) this.calls.follow(this.c.fleet.get(record.id)!, run.dir);
     this.writeDirectories();
     const own = (name: string, set = name): McpServer => ({ name, command: process.execPath, args: [TOOL_SERVER, run.dir, set], env: {}, autoApprove: true });
-    if (record.owner) {
-      const parentName = this.c.fleet.get(record.owner)?.record.name;
-      return { instructions: subagentInstructions(record.name, parentName, record.systemPrompt), mcp: [own('relay', 'relay-subagent')], directory };
-    }
     const optional = record.mcps.flatMap((name): McpServer[] => {
       const { builtin, command, args = [], env = {}, autoApprove = false } = this.o.config.mcps[name] ?? {};
-      if (builtin && builtin in TOOL_SETS) return [own(builtin)];
-      if (command) return [{ name, command, args, env, autoApprove }];
+      if (builtin && builtin in TOOL_SETS && (!record.owner || !MAIN_AGENT_ONLY.has(builtin))) return [own(builtin)];
+      if (command && name !== 'relay') return [{ name, command, args, env, autoApprove }];
       this.o.log(`${record.name}: MCP server "${name}" is not configured`);
       return [];
     });
+    if (record.owner) {
+      const parentName = this.c.fleet.get(record.owner)?.record.name;
+      return { instructions: subagentInstructions(record.name, parentName, record.systemPrompt), mcp: [own('relay', 'relay-subagent'), ...optional], directory };
+    }
     const { name, fork, systemPrompt, start, inputs } = record;
     return {
       instructions: agentInstructions(name, fork, systemPrompt),

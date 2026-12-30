@@ -1,6 +1,6 @@
 import { UserError } from '../core/errors.ts';
 import { buildSystemPrompt } from '../core/record.ts';
-import { optional, plainName, required, stringList, type Tool } from './tool.ts';
+import { optional, plainName, required, selectMcps, stringList, type Tool } from './tool.ts';
 
 export const spawnAgent: Tool = {
   name: 'spawn_agent',
@@ -28,6 +28,11 @@ export const spawnAgent: Tool = {
     agent: { type: 'string', description: 'Which CLI to run, as list_agents names them (optional; your own by default)' },
     model: { type: 'string', description: 'Model (optional)' },
     effort: { type: 'string', description: 'Reasoning effort, e.g. low, medium, high, xhigh, max (optional)' },
+    mcps: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Optional relay MCP servers to enable for it (default none; must be a subset of the optional MCPs enabled on your own session, as shown by list_agents)',
+    },
   },
   required: ['name', 'dir', 'task'],
   async run({ id, by, host }, args) {
@@ -35,13 +40,14 @@ export const spawnAgent: Tool = {
     const dir = required(args, 'dir');
     const backend = optional(args, 'agent') ?? by.record.backend;
     host.fleet.backend(backend);
+    const mcps = selectMcps(by, args);
     let systemPrompt;
     if (!host.fleet.get(id)) {
       const filePaths = stringList(args, 'system_prompt_files');
       const files = filePaths?.length ? await host.readPromptFiles(by, filePaths, await host.directory(by, dir)) : undefined;
       systemPrompt = buildSystemPrompt({ text: optional(args, 'system_prompt'), files, from: by.record.name, maxChars: host.limits().systemPromptChars });
     }
-    const agent = await host.createPeer(by, { id, name: plainName(required(args, 'name')), backend, dir, model: optional(args, 'model'), effort: optional(args, 'effort'), systemPrompt });
+    const agent = await host.createPeer(by, { id, name: plainName(required(args, 'name')), backend, dir, model: optional(args, 'model'), effort: optional(args, 'effort'), ...(mcps.length && { mcps }), systemPrompt });
     await agent.post({ id: `task-${id}`, origin: { type: 'agent', id: by.record.id, name: by.record.name }, text, files: [] });
     if (!agent.record.run) {
       await agent.start().catch((error: Error) => {
