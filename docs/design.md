@@ -118,7 +118,7 @@ has one task and that all else is up to the original. CLI, model, effort, system
 and cannot be chosen: a role belongs in the task. The directory can be chosen. [T] The cached conversation:
 
 - Claude reuses it, also with another directory or tool list: the system prompt is sent as recorded. [T]
-- Codex reuses it only sometimes, whatever the parameters are: the copy has a cache key of its own. [T: 5 of 10] Only
+- Codex reuses it only sometimes, whatever the parameters are: the copy has a cache key of its own. [T: 4 of 13] Only
   `ephemeral` forks reuse it every time, and those cannot be resumed.
 - Agy puts new instructions at the head. What that costs was not measured.
 
