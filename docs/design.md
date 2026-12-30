@@ -120,7 +120,8 @@ and cannot be chosen: a role belongs in the task. The directory can be chosen. [
 - Claude reuses it, also with another directory or tool list: the system prompt is sent as recorded. [T]
 - Codex reuses it only sometimes, whatever the parameters are: the copy has a cache key of its own. [T: 4 of 13] Only
   `ephemeral` forks reuse it every time, and those cannot be resumed.
-- Agy puts new instructions at the head. What that costs was not measured.
+- Agy does not reuse it, not even with the same parameters: the first request of a fork is read anew. [T: of 27 forks, 4
+  had a part of it, none all] Resuming a session in a new process reuses it, so it is the new conversation that costs it.
 
 The mode is chosen at `/new`. Model and effort can be changed with `/config` at any time; the running turn is not
 affected, and no process is restarted. Codex takes them with `turn/start`, Agy as options of the session. Claude's own
