@@ -435,6 +435,17 @@ describe('managing agents', { concurrency: 4 }, () => {
     assert.equal(existsSync(join(dir, 'data/fleet', agent.record.id)), false);
   });
 
+  test('an agent forks itself into a thread of its own, which says so', async (d) => {
+    const { agent } = await d.agent('one', { options: { prompt: 'reply FIRST' } });
+    await until(() => agent.record.session, 'the session');
+    await tool(d, agent, 'spawn_agent', { fork: true, name: 'two', dir: d.work, task: 'reply SECOND' }, 'f');
+    const two = d.service.threads.all[1]!;
+    const { start, fork, parent, model, effort } = two.agent.record;
+    assert.deepEqual([start, fork, parent, model, effort], [{ type: 'fork', session: agent.record.session }, { of: 'one', forTask: true }, agent.record.id, agent.record.model, agent.record.effort]);
+    assert.match((d.client.channels.cache.get(two.id) as FakeThread).text, /Started by \*\*one\*\*.*with a copy of its conversation/);
+    assert.match(d.processOf(two.agent).instructions ?? '', /started you in the middle of its turn for one task/);
+  });
+
   test('/fork and Fork from here continue a copy; /ask answers from one', async (d) => {
     const { room, agent } = await d.agent('one', { options: { prompt: 'reply FIRST' } });
     const first = await shows(room, /\nFIRST$/);

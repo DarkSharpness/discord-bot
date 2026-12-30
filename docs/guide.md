@@ -85,6 +85,10 @@
 - **指定模型的 subagent**：对它说"用 codex 开个 subagent 审一遍这个改动"，它会开一个**私有** subagent，可指定模型和 effort。答案只交给它，它可以接着追问或停掉。
   - 档位和它一样。每次回答最长 30 分钟，每个父 agent 同时最多 4 个（`subagentMinutes`、`maxSubagents`）。
   - fork 不继承私有 subagent。`/stop` 和 `/restart` 会一并停掉它们。
+- **让它 fork 自己**：对它说"用 relay 的 fork 分出两份自己，分别试这两个思路，各用独立的 worktree，最后比较"。每个 fork 都带着到那一刻为止的全部对话，包括正在进行的这一轮，但只做分给它的那件事。
+  - 默认是私有 subagent，答案只交给它；说"fork 成一个新 agent"就有自己的子区，你可以直接和它聊。
+  - CLI、模型、effort、`system_prompt` 和 MCP 都沿用原 agent 的，不能另外指定，角色写在任务里；目录可以另选。
+  - 做评审时最好不要用 fork：它会带着原来的思路。
 
 ### 待办
 

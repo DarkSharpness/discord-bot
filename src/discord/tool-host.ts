@@ -169,7 +169,7 @@ export class DiscordToolHost implements ToolHost {
     return this.o.folders.readPromptFiles(paths, base, present ? user : undefined, [by.record.cwd, base]);
   }
 
-  async createPeer(by: Agent, { id, name, backend, dir, model, effort, mcps, systemPrompt }: NewAgent): Promise<Agent> {
+  async createPeer(by: Agent, { id, name, backend, dir, model, effort, mcps, systemPrompt, start, fork }: NewAgent): Promise<Agent> {
     const { threads, access, config, client, settings } = this.o;
     const known = this.fleet.get(id);
     if (known) return known;
@@ -190,11 +190,13 @@ export class DiscordToolHost implements ToolHost {
       effort: effort ?? (backend === by.record.backend ? by.record.effort : config.agents[backend]?.effort),
       ...(enabledMcps.length && { mcps: enabledMcps }),
       ...(systemPrompt && { systemPrompt }),
+      ...(start && { start }),
+      ...(fork && { fork }),
       profile: by.record.profile,
       parent: by.record.id,
       manager: user,
       listen: settings.data.userPrefs[user]?.listen,
-      about: `Started by **${by.record.name}** (<#${mine.id}>)${present ? ` at the request of <@${user}>` : ''}.`,
+      about: `Started by **${by.record.name}** (<#${mine.id}>)${present ? ` at the request of <@${user}>` : ''}${fork ? ', with a copy of its conversation' : ''}.`,
     });
     return peer.agent;
   }

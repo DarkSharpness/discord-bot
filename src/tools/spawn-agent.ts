@@ -1,6 +1,6 @@
 import { UserError } from '../core/errors.ts';
 import { buildSystemPrompt } from '../core/record.ts';
-import { optional, plainName, required, selectMcps, stringList, type Tool } from './tool.ts';
+import { copied, FORK, forkOf, optional, plainName, required, selectMcps, stringList, type Tool } from './tool.ts';
 
 export const spawnAgent: Tool = {
   name: 'spawn_agent',
@@ -14,6 +14,7 @@ export const spawnAgent: Tool = {
     name: { type: 'string', description: 'Unique name: letters, digits, - and _ (max 32)' },
     dir: { type: 'string', description: 'Absolute working directory (created if under the workspace root)' },
     task: { type: 'string', description: 'Self-contained first message: what it should do' },
+    fork: FORK,
     system_prompt: {
       type: 'string',
       description: 'Persistent instructions appended to the default system prompt and kept across compactions (optional; use for role, rules, or output format — put the work itself in task)',
@@ -38,22 +39,24 @@ export const spawnAgent: Tool = {
   async run({ id, by, host }, args) {
     const text = required(args, 'task');
     const dir = required(args, 'dir');
+    const fork = host.fleet.get(id) ? undefined : forkOf(by, args, await host.directory(by, dir));
     const backend = optional(args, 'agent') ?? by.record.backend;
     host.fleet.backend(backend);
     const mcps = selectMcps(by, args);
     let systemPrompt;
-    if (!host.fleet.get(id)) {
+    if (!fork && !host.fleet.get(id)) {
       const filePaths = stringList(args, 'system_prompt_files');
       const files = filePaths?.length ? await host.readPromptFiles(by, filePaths, await host.directory(by, dir)) : undefined;
       systemPrompt = buildSystemPrompt({ text: optional(args, 'system_prompt'), files, from: by.record.name, maxChars: host.limits().systemPromptChars });
     }
-    const agent = await host.createPeer(by, { id, name: plainName(required(args, 'name')), backend, dir, model: optional(args, 'model'), effort: optional(args, 'effort'), ...(mcps.length && { mcps }), systemPrompt });
+    const agent = await host.createPeer(by, { id, name: plainName(required(args, 'name')), backend, dir, model: optional(args, 'model'), effort: optional(args, 'effort'), ...(mcps.length && { mcps }), systemPrompt, ...fork });
     await agent.post({ id: `task-${id}`, origin: { type: 'agent', id: by.record.id, name: by.record.name }, text, files: [] });
     if (!agent.record.run) {
       await agent.start().catch((error: Error) => {
         throw new UserError(`${agent.record.name} has a thread and your task, but its process did not start: ${error.message} A person can use /resume there. Do not spawn it again.`);
       });
     }
+    if (agent.record.start.type === 'fork') await copied(agent);
     return `Started ${agent.record.name} [id: ${agent.record.id}] in its own thread; your task is its first message. It answers with send_message. Use watch_agent to be told if it stops, waits for a person or goes idle.`;
   },
 };

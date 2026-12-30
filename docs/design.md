@@ -111,6 +111,17 @@ as a message that somebody could have typed: in its system prompt, which is what
 keeps the original's until then, once more at the end of the copy (`LaunchSpec.note`). A message would not
 survive, and a change at the head alone would come too late. `/fork native:true` tells it nothing.
 
+An agent can fork itself, too: `fork: true` in `spawn_agent` and `spawn_subagent`. The copy is made in the middle of the
+turn that calls the tool and contains that turn up to the call. [T] The call returns only once the copy is made, so what
+the original says afterwards is never in it. As the copy also contains the request to start forks, its note says that it
+has one task and that all else is up to the original. CLI, model, effort, system prompt and MCP servers are taken over
+and cannot be chosen: a role belongs in the task. The directory can be chosen. [T] The cached conversation:
+
+- Claude reuses it, also with another directory or tool list: the system prompt is sent as recorded. [T]
+- Codex reuses it only sometimes, whatever the parameters are: the copy has a cache key of its own. [T: 5 of 10] Only
+  `ephemeral` forks reuse it every time, and those cannot be resumed.
+- Agy puts new instructions at the head. What that costs was not measured.
+
 The mode is chosen at `/new`. Model and effort can be changed with `/config` at any time; the running turn is not
 affected, and no process is restarted. Codex takes them with `turn/start`, Agy as options of the session. Claude's own
 `/model` and `/effort` would also change the default of every new session on the machine, so the mod names them in each
@@ -454,9 +465,9 @@ happened. If the relay does not answer in time, the tool says that the outcome i
 |---|---|---|
 | `list_agents` | a snapshot: name, ID, CLI, state, queue length, directory | nothing |
 | `send_message` | stored in the target's queue; **not** that it was read | one notice if it becomes `Failed` or `Unknown` |
-| `spawn_agent` | the process started and the task is queued | one notice if the task fails or is unknown |
+| `spawn_agent` | the process started and the task is queued (a fork: its copy is made) | one notice if the task fails or is unknown |
 | `watch_agent` | the watch is stored; returns the current state | at most one notice; survives a relay restart |
-| `spawn_subagent` | created; returns its ID | exactly one answer per message sent to it |
+| `spawn_subagent` | created (a fork: its copy is made); returns its ID | exactly one answer per message sent to it |
 | `stop_agent` | the target's process is gone; for oneself, it stops after this turn | its queue is kept |
 | `todo_add`, `todo_update` | stored in the agent's own list; the thread shows one line | nothing; the relay never reminds |
 | `todo_list` | a snapshot: one line each, or one entry with its note | nothing |

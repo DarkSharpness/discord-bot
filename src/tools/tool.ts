@@ -1,11 +1,11 @@
 // What a relay tool is, and what it may use.
 import type { Agent } from '../core/agent.ts';
-import type { SessionId } from '../core/backend.ts';
+import type { SessionId, Start } from '../core/backend.ts';
 import { UserError } from '../core/errors.ts';
 import type { Fleet } from '../core/fleet.ts';
 import type { AgentId } from '../core/input.ts';
 import type { Input } from '../core/input.ts';
-import type { SystemPrompt, SystemPromptFile } from '../core/record.ts';
+import type { Fork, SystemPrompt, SystemPromptFile } from '../core/record.ts';
 
 export interface Limits {
   /** Agent messages an agent accepts within the window. A person writing to it starts a new one. */
@@ -30,6 +30,8 @@ export interface NewAgent {
   effort?: string;
   mcps?: string[];
   systemPrompt?: SystemPrompt;
+  start?: Start;
+  fork?: Fork;
 }
 
 /** What the tools need from the rest of the relay. */
@@ -151,6 +153,41 @@ export function selectMcps(by: Agent, args: Arguments): string[] {
     chosen.push(canonical);
   }
   return chosen;
+}
+
+/** The `fork` argument of the tools that start agents. */
+export const FORK = {
+  type: 'boolean',
+  description:
+    'Start it from a copy of your conversation up to this call, instead of an empty one (default false). Only when the user asks for a fork or agreed to one. ' +
+    'For an independent view, such as a review, start a fresh one. It keeps your CLI, model, effort, system prompt and MCP servers: ' +
+    'leave those out and put its role into task. Forks that change files at the same time each need a dir of their own, such as a git worktree.',
+};
+
+/** What a fork of `by` takes over; undefined if the call asks for none. */
+export function forkOf(by: Agent, args: Arguments, cwd: string): Required<Pick<NewAgent, 'backend' | 'start' | 'fork' | 'mcps'>> & Pick<NewAgent, 'model' | 'effort' | 'systemPrompt'> | undefined {
+  if (!flag(args, 'fork')) return undefined;
+  const { name, backend, model, effort, mcps, systemPrompt, session } = by.record;
+  const same: Record<string, unknown> = { agent: backend, model, effort };
+  const other = [
+    ...['agent', 'model', 'effort', 'system_prompt'].filter((key) => optional(args, key) !== undefined && optional(args, key) !== same[key]),
+    ...['system_prompt_files', 'mcps'].filter((key) => stringList(args, key)),
+  ];
+  if (other.length) throw new UserError(`A fork keeps your CLI, model, effort, system prompt and MCP servers. Leave out ${other.join(', ')}, or start a fresh agent instead.`);
+  if (!session) throw new UserError('You have no conversation to fork yet.');
+  return structuredClone({
+    backend, model, effort, mcps, systemPrompt,
+    start: { type: 'fork', session },
+    fork: { of: name, forTask: true, ...(cwd !== by.record.cwd && { cwd }) },
+  });
+}
+
+const COPY_MS = 60_000;
+
+/** Resolves once a fork has its copy: what its original says from then on is not in it. */
+export async function copied({ record }: Agent): Promise<void> {
+  const until = Date.now() + COPY_MS;
+  while (record.run && !record.session && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
 }
 
 /** Prefix that keeps private subagent names disjoint from peer agent names (which forbid `:`). */

@@ -94,6 +94,10 @@ export interface Fork {
   of: string;
   /** It goes on from the answer to a side question (/ask). */
   aside?: true;
+  /** The original made it in the middle of a turn, to do one task. */
+  forTask?: true;
+  /** Its own directory, if that is not the one the conversation is about. */
+  cwd?: string;
 }
 
 export interface AgentRecord {

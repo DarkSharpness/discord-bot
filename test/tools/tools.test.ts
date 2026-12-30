@@ -6,8 +6,10 @@ import { createInterface } from 'node:readline';
 import { after, describe, it } from 'node:test';
 import type { Agent } from '../../src/core/agent.ts';
 import type { Input } from '../../src/core/input.ts';
+import { newRecord } from '../../src/core/record.ts';
 import { append, read } from '../../src/host/journal.ts';
 import { callsFile, repliesFile } from '../../src/tools/calls.ts';
+import { briefing } from '../../src/tools/instructions.ts';
 import { acceptsAgainAt } from '../../src/tools/send-message.ts';
 import { person, temporary, until } from '../support/agent.ts';
 import { World } from '../support/fleet.ts';
@@ -245,6 +247,49 @@ describe('todo_add, todo_list, todo_update', { concurrency: 4 }, () => {
     }
     assert.equal(await w.call(a, 'todo_add', { text: 'x' }), 'Added #104.');
     assert.equal((await w.call(a, 'todo_list', { status: 'all' })).split('\n').length, 101);
+  });
+});
+
+describe('fork', { concurrency: 4 }, () => {
+  test('spawn_subagent and spawn_agent start from a copy of the caller, with its settings', async (w, dir) => {
+    const systemPrompt = { text: 'Be brief.' };
+    const a = await w.agent('a', { model: 'm', effort: 'high', mcps: ['discord-reader'], systemPrompt });
+    await until(() => a.record.session, 'the session');
+    const { session } = a.record;
+    await w.call(a, 'spawn_subagent', { fork: true, name: 'copy', dir, task: 'reply ONE' }, 'sub');
+    await w.call(a, 'spawn_subagent', { fork: true, name: 'copy', dir, task: 'reply ONE' }, 'sub');
+    await w.call(a, 'spawn_agent', { fork: true, agent: 'fake', model: 'm', name: 'peer', dir: '/', task: 'reply TWO' }, 'peer');
+    const [sub, peer] = [w.fleet.get('sub')!, w.fleet.get('peer')!];
+    for (const { record } of [sub, peer]) {
+      assert.deepEqual([record.backend, record.model, record.effort, record.mcps, record.systemPrompt, record.start], ['fake', 'm', 'high', ['discord-reader'], systemPrompt, { type: 'fork', session }]);
+      // The call returns once the copy is made.
+      assert.ok(record.session && record.session !== session);
+    }
+    assert.deepEqual([sub.record.cwd, sub.record.fork, peer.record.fork], [dir, { of: 'a', forTask: true, cwd: dir }, { of: 'a', forTask: true }]);
+    assert.deepEqual([w.fleet.subagentsOf(a.record.id).length, (await got(a, 'subagent'))[0]!.text], [1, 'ONE']);
+  });
+
+  test('is refused with other settings, or without a conversation', async (w) => {
+    const a = await w.agent('a', { model: 'm' });
+    await until(() => a.record.session, 'the session');
+    for (const other of [{ agent: 'other' }, { model: 'x' }, { effort: 'low' }, { system_prompt: 'x' }, { system_prompt_files: ['x'] }, { mcps: ['x'] }]) {
+      for (const [tool, more] of [['spawn_subagent', {}], ['spawn_agent', { name: 'p', dir: '/' }]] as const) {
+        await assert.rejects(w.call(a, tool, { fork: true, task: 'reply', ...more, ...other }), new RegExp(`Leave out ${Object.keys(other)[0]},`));
+      }
+    }
+    await assert.rejects(w.call(a, 'spawn_subagent', { task: 'reply' }), /agent is required/);
+    await a.update((record) => { delete record.session; });
+    await assert.rejects(w.call(a, 'spawn_subagent', { fork: true, task: 'reply' }), /no conversation to fork/);
+    assert.equal(w.fleet.all.length, 1);
+  });
+
+  it('a forked subagent is told so until it has read something', () => {
+    const record = newRecord({ id: 's', name: 'sub:s', backend: 'fake', cwd: '/w', profile: 'trusted', owner: 'a', start: { type: 'fork', session: 'x' }, fork: { of: 'a', forTask: true, cwd: '/w' } });
+    const { instructions, note } = briefing(record, 'a');
+    assert.equal(note, instructions);
+    assert.match(note!, /a fork of the agent "a"[\s\S]*Do only that[\s\S]*directory is \/w[\s\S]*You are the subagent "sub:s", working for the parent agent "a"/);
+    record.inputs.push({ id: 'i', origin: { type: 'owner', id: 'a', name: 'a' }, text: '', files: [], at: 0, state: { type: 'done' } });
+    assert.deepEqual(briefing(record, 'a'), { instructions });
   });
 });
 

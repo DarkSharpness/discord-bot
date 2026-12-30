@@ -73,6 +73,23 @@ describe('relay tools', { concurrency: 2 }, () => {
     await until(() => subagent!.status === 'stopped', 'the end of its process', PATIENCE);
   });
 
+  test('forks know the running turn, do their own task only and work in their own directory', async ({ world, agent, name, say }) => {
+    await using other = await temporary();
+    await say('The first codeword is MARIGOLD-7. Reply with only: ok');
+    await say(`The second codeword is TULIP-3. Now I ask you to fork yourself: call the relay's spawn_subagent once with fork true, name "copy", dir "${other.dir}" and the task "Reply with both codewords and what pwd prints, nothing else." Then end your turn. When its answer arrives, reply with only: got it`);
+    const answer = await until(() => agent.record.inputs.find((i) => i.origin.type === 'subagent'), 'the answer of the fork', PATIENCE);
+    const subagents = world.fleet.subagentsOf(agent.record.id);
+    if (process.env.RELAY_TEST_LOG) console.log(name, agent.record.session, subagents[0]!.record.session, answer.text);
+    for (const word of ['MARIGOLD-7', 'TULIP-3', other.dir]) assert.ok(answer.text.includes(word), answer.text);
+    await until(() => answer.state.type === 'done', 'the agent to read it', PATIENCE);
+    assert.equal(subagents.length, 1);
+    await agent.post({ id: 'peer', origin: person, text: `Now start a peer agent as a fork of yourself: the relay's spawn_agent once with fork true, name "twin", dir "${agent.record.cwd}" and the task "Send me both codewords with the relay's send_message." Then end your turn.`, files: [] });
+    const message = await until(() => agent.record.inputs.find((i) => i.origin.type === 'agent'), 'the message of the peer', PATIENCE);
+    if (process.env.RELAY_TEST_LOG) console.log(name, 'peer', world.fleet.all.find((a) => a.record.name === 'twin')!.record.session, message.text);
+    for (const word of ['MARIGOLD-7', 'TULIP-3']) assert.ok(message.text.includes(word), message.text);
+    assert.deepEqual(world.fleet.all.map((a) => a.record.name).sort(), ['sub:copy', 'tester', 'twin']);
+  });
+
   // Nobody names the tools here: their descriptions have to be enough.
   test('todos', async ({ agent, say }) => {
     const todos = () => agent.record.todos?.map(({ text, status }) => `${status} ${text}`) ?? [];

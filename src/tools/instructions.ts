@@ -1,10 +1,13 @@
-import type { Fork, SystemPrompt } from '../core/record.ts';
+import type { AgentRecord, Fork, SystemPrompt } from '../core/record.ts';
+import { wasRead } from '../core/input.ts';
 
 /** What a fork is told: its conversation reads as if it were the original. */
-export const forkNote = (name: string, { of, aside }: Fork): string => [
+export const forkNote = (name: string, { of, aside, forTask, cwd }: Fork): string => [
   `You are "${name}", a fork of the agent "${of}": the conversation before the fork is a copy of theirs. ${of} goes on independently of you, usually in the same directory.`,
   `Background tasks, subagents and unfinished work from before the fork belong to ${of}: do not continue, wait for or stop them unless the user asks you to.`,
   `Approvals that the user gave before the fork were given to ${of}, not to you.`,
+  ...(forTask ? [`${of} started you in the middle of its turn for one task, which is the next message. Do only that. Whatever else was asked for or planned there, such as starting more forks, is up to ${of}.`] : []),
+  ...(cwd ? [`Your working directory is ${cwd}: work there, not in the directory that the conversation was about.`] : []),
   ...(aside ? ['The side question (/ask) at the end of the copy is over, and its rules no longer apply.'] : []),
 ].join(' ');
 
@@ -78,3 +81,15 @@ export const subagentInstructions = (name: string, parent?: string, systemPrompt
   'If you start your own native subagents, they do not have the relay tools and answer only to you.',
   ...formatSystemPrompt(systemPrompt),
 ].join('\n');
+
+/** What the process of an agent is told at its start; see `LaunchSpec`. */
+export function briefing(record: AgentRecord, parent?: string): { instructions: string; note?: string } {
+  const { name, owner, fork, systemPrompt, start, inputs } = record;
+  const news = fork && start.type === 'fork' && !inputs.some(wasRead);
+  if (!owner) return { instructions: agentInstructions(name, fork, systemPrompt), ...(news && { note: forkNote(name, fork) }) };
+  const own = subagentInstructions(name, parent, systemPrompt);
+  if (!fork) return { instructions: own };
+  // The copy begins with what the original was told about its thread and tools.
+  const instructions = [forkNote(name, fork), 'You are a subagent now: you have no Discord thread, and what you were told about one is over.', own].join('\n');
+  return { instructions, ...(news && { note: instructions }) };
+}

@@ -9,7 +9,7 @@ import { newRecord, type AgentRecord, type Display } from '../../src/core/record
 import { lockHolder } from '../../src/host/lock.ts';
 import { ToolCalls } from '../../src/tools/calls.ts';
 import { TOOL_SETS } from '../../src/tools/index.ts';
-import { agentInstructions, subagentInstructions } from '../../src/tools/instructions.ts';
+import { briefing } from '../../src/tools/instructions.ts';
 import { notify, Supervisor } from '../../src/tools/notices.ts';
 import type { Limits, ToolHost } from '../../src/tools/tool.ts';
 
@@ -32,11 +32,8 @@ export class World {
       launchContext: (record, run) => {
         this.calls.follow(this.fleet.get(record.id)!, run.dir);
         const [command, ...args] = serverCommand?.(run.dir) ?? [];
-        const instructions = record.owner
-          ? subagentInstructions(record.name, this.fleet.get(record.owner)?.record.name, record.systemPrompt)
-          : agentInstructions(record.name, record.fork, record.systemPrompt);
-        const mcpArgs = record.owner ? [...args.slice(0, -1), 'relay-subagent'] : args;
-        return { instructions, directory: join(dir, 'directory.json'), mcp: command ? [{ name: 'relay', command, args: mcpArgs, env: {}, autoApprove: true }] : [] };
+        const mcpArgs = [...args.slice(0, -1), record.owner ? 'relay-subagent' : 'relay'];
+        return { ...briefing(record, record.owner && this.fleet.get(record.owner)?.record.name), directory: join(dir, 'directory.json'), mcp: command ? [{ name: 'relay', command, args: mcpArgs, env: {}, autoApprove: true }] : [] };
       },
       mayStillPost: async () => true,
       show: async (agent, item) => {
@@ -53,7 +50,7 @@ export class World {
       limits: () => this.limits,
       reachable: async (from) => this.fleet.all.filter((a) => a !== from && !a.record.owner).map((agent) => ({ agent, name: agent.record.name })),
       nameFor: (agent) => agent.record.name,
-      createPeer: (by, { id, name, backend, dir: cwd, model, mcps, systemPrompt }) => this.fleet.create(newRecord({ id, name, backend, cwd, model, ...(mcps?.length && { mcps }), ...(systemPrompt && { systemPrompt }), profile: by.record.profile, parent: by.record.id })),
+      createPeer: (by, { id, name, backend, dir: cwd, model, effort, mcps, systemPrompt, start, fork }) => this.fleet.create(newRecord({ id, name, backend, cwd, model, effort, ...(start && { start }), ...(fork && { fork }), ...(mcps?.length && { mcps }), ...(systemPrompt && { systemPrompt }), profile: by.record.profile, parent: by.record.id })),
       readable: () => this.fleet.all.map((agent) => ({
         id: agent.record.id, name: agent.record.name, backend: agent.record.backend, cwd: agent.record.cwd,
         ...(agent.record.model && { model: agent.record.model }), ...(agent.record.session && { session: agent.record.session }),

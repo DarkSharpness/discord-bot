@@ -8,7 +8,7 @@ import type { Agent } from '../core/agent.ts';
 import type { Backend, LaunchSpec, McpServer, RunRef } from '../core/backend.ts';
 import { UserError } from '../core/errors.ts';
 import { Fleet } from '../core/fleet.ts';
-import { wasRead, type Input } from '../core/input.ts';
+import type { Input } from '../core/input.ts';
 import type { AgentRecord, Display } from '../core/record.ts';
 import { pendingTodos } from '../core/todo.ts';
 import type { BuildInfo } from '../host/build.ts';
@@ -17,7 +17,7 @@ import type { Tmux } from '../host/tmux.ts';
 import { readUsage, type ReadUsageOptions, type UsageResult } from '../host/usage.ts';
 import { ToolCalls } from '../tools/calls.ts';
 import { MAIN_AGENT_ONLY, TOOL_SETS } from '../tools/index.ts';
-import { agentInstructions, forkNote, subagentInstructions } from '../tools/instructions.ts';
+import { briefing } from '../tools/instructions.ts';
 import { notify, Supervisor, tellClosing } from '../tools/notices.ts';
 import { Access } from './access.ts';
 import { Archive } from './archive.ts';
@@ -182,17 +182,8 @@ export class Service {
       this.o.log(`${record.name}: MCP server "${name}" is not configured`);
       return [];
     });
-    if (record.owner) {
-      const parentName = this.c.fleet.get(record.owner)?.record.name;
-      return { instructions: subagentInstructions(record.name, parentName, record.systemPrompt), mcp: [own('relay', 'relay-subagent'), ...optional], directory };
-    }
-    const { name, fork, systemPrompt, start, inputs } = record;
-    return {
-      instructions: agentInstructions(name, fork, systemPrompt),
-      ...(fork && start.type === 'fork' && !inputs.some(wasRead) && { note: forkNote(name, fork) }),
-      mcp: [own('relay'), ...optional],
-      directory,
-    };
+    const parent = record.owner && this.c.fleet.get(record.owner)?.record.name;
+    return { ...briefing(record, parent), mcp: [own('relay', record.owner ? 'relay-subagent' : 'relay'), ...optional], directory };
   }
 
   private async mayStillPost(agent: Agent, { origin, text }: Input): Promise<boolean> {
