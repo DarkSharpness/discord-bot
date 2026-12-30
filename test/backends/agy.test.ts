@@ -357,6 +357,22 @@ describe('Agy hooks', () => {
     assert.equal(takePaused(tmp.dir, 'main'), undefined);
     await hook(tmp.dir, { hookEventName: 'Stop', conversationId: 'child', fullyIdle: true });
     assert.deepEqual((await read(join(tmp.dir, 'events.jsonl'))).entries.map((e) => [e.record.id, e.record.state]), [['child', 'started'], ['child', 'ended']]);
+
+    // Waking an idle subagent via send_message reports a fresh started event (SessionStart only fires once).
+    const postSend = (Recipient: string, extra: object = {}) =>
+      hook(tmp.dir, { hookEventName: 'PostToolUse', conversationId: 'main', toolCall: { name: 'send_message', args: { Recipient } }, ...extra });
+    // Failed send_message or messaging a non-subagent peer does not emit started.
+    await postSend('child', { error: 'conversation terminated' });
+    await postSend('other-peer');
+    assert.equal((await read(join(tmp.dir, 'events.jsonl'))).entries.length, 2);
+    // Successful send_message to idle child emits started; repeating while already started does not duplicate.
+    await postSend('child', { error: '' });
+    await postSend('child');
+    await hook(tmp.dir, { hookEventName: 'Stop', conversationId: 'child', fullyIdle: true });
+    assert.deepEqual(
+      (await read(join(tmp.dir, 'events.jsonl'))).entries.map((e) => [e.record.id, e.record.state]),
+      [['child', 'started'], ['child', 'ended'], ['child', 'started'], ['child', 'ended']],
+    );
   });
 
   it('hands what is offered over once, and only to the session it is meant for', async () => {
@@ -451,8 +467,11 @@ describe('Agy hooks', () => {
     const hooks = JSON.parse(once);
     assert.deepEqual(Object.keys(hooks), ['mine', 'discord-relay-agents']);
     // Outside the relay it ends without starting node.
-    const { Stop, PreInvocation } = hooks['discord-relay-agents'];
-    for (const [{ command }] of [Stop, PreInvocation]) execFileSync('/bin/sh', ['-c', command], { env: { PATH: '/nowhere' }, input: '', stdio: ['pipe', 'pipe', 'pipe'] });
+    const { Stop, PreInvocation, PostToolUse } = hooks['discord-relay-agents'];
+    assert.equal(PostToolUse[0].matcher, 'send_message');
+    for (const [{ command }] of [Stop, PreInvocation, PostToolUse[0].hooks]) {
+      execFileSync('/bin/sh', ['-c', command], { env: { PATH: '/nowhere' }, input: '', stdio: ['pipe', 'pipe', 'pipe'] });
+    }
     // Nor does it start node for an agent to whom nothing is offered.
     execFileSync('/bin/sh', ['-c', PreInvocation[0].command], { env: { PATH: '/nowhere', RELAY_RUN_DIR: tmp.dir }, input: '', stdio: ['pipe', 'pipe', 'pipe'] });
   });

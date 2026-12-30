@@ -14,11 +14,21 @@ import { markPaused, take } from './offer.ts';
 const dir = process.env.RELAY_RUN_DIR!;
 const events = eventsFile(dir);
 
+async function subagentStates(): Promise<Map<string, { state: string; label: string }>> {
+  const states = new Map<string, { state: string; label: string }>();
+  for (const { record } of (await read(events)).entries) {
+    if (record.type === 'subagent' && typeof record.id === 'string') {
+      states.set(record.id, { state: String(record.state ?? ''), label: String(record.label ?? 'subagent') });
+    }
+  }
+  return states;
+}
+
 async function guard(event: Json): Promise<string | null> {
   try {
     const { directory } = JSON.parse(readFileSync(join(dir, 'host.json'), 'utf8')) as Json;
-    const own = (await read(events)).entries.flatMap(({ record }) => (record.type === 'subagent' ? [String(record.id)] : []));
-    return decideAgy(event, JSON.parse(readFileSync(directory, 'utf8')), new Set(own));
+    const own = new Set((await subagentStates()).keys());
+    return decideAgy(event, JSON.parse(readFileSync(directory, 'utf8')), own);
   } catch (error) {
     return `The relay could not check this message (${(error as Error).message}); it was not sent.`;
   }
@@ -29,6 +39,16 @@ const { hookEventName: name, conversationId: id, rootConversationId: root } = ev
 if (name === 'PreToolUse') {
   const reason = await guard(event);
   if (reason) process.stdout.write(JSON.stringify({ decision: 'deny', reason }));
+} else if (name === 'PostToolUse' && event.toolCall?.name === 'send_message' && !event.error) {
+  // SessionStart fires only once per subagent; waking an idle subagent via send_message needs a fresh started event.
+  const args = (event.toolCall.args ?? {}) as Json;
+  const recipient = String(args.Recipient ?? args.recipient ?? '').trim();
+  if (recipient && recipient !== id && recipient !== root) {
+    const prior = (await subagentStates()).get(recipient);
+    if (prior?.state === 'ended') {
+      append(events, { type: 'subagent', id: recipient, label: prior.label, state: 'started' });
+    }
+  }
 } else if (name === 'PreInvocation') {
   const messages = take(dir, id);
   // First: if Agy dies now, nobody knows whether it still got them.

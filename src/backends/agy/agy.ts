@@ -266,7 +266,13 @@ export function registerHooks(file: string): void {
   const run = runIf('[ -z "$RELAY_RUN_DIR" ]');
   // Before every call of the model, so node starts only if a message waits.
   const beforeModel = runIf(`[ ! -e "$RELAY_RUN_DIR/${OFFER}" ]`);
-  hooks[HOOKS_NAME] = { SessionStart: [run], Stop: [run], PreInvocation: [beforeModel], PreToolUse: [{ matcher: 'send_message', hooks: [run] }] };
+  hooks[HOOKS_NAME] = {
+    SessionStart: [run],
+    Stop: [run],
+    PreInvocation: [beforeModel],
+    PreToolUse: [{ matcher: 'send_message', hooks: [run] }],
+    PostToolUse: [{ matcher: 'send_message', hooks: [run] }],
+  };
   const after = `${JSON.stringify(hooks, null, 2)}\n`;
   if (after === before) return;
   mkdirSync(dirname(file), { recursive: true });
