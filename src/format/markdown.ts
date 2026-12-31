@@ -1,11 +1,59 @@
 // Markdown → Discord. Discord renders most Markdown, but not pipe tables or
 // file:// links, and caps messages at 2000 characters.
 
-const FENCE = /^\s*(`{3,}|~{3,})(.*)$/;
-
 interface Fence {
   marker: string;
+  /** Exact opening line to reopen this fence if split across messages. */
   open: string;
+  /** Closing line (includes blockquote prefix if inside a blockquote). */
+  close: string;
+  quotes: number;
+  /** Leading spaces/tabs of a plain indented fence eligible for Discord dedenting (0 otherwise). */
+  indent: number;
+}
+
+const QUOTE_PREFIX = /^((?:[ \t]*>[ \t]?)*)(.*)$/;
+const OPEN_FENCE = /^([ \t]*)((?:(?:[-*+]|\d+[.)])[ \t]+)*)(`{3,}|~{3,})(.*)$/;
+const CLOSE_FENCE = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
+
+function splitQuotes(line: string): { quotes: number; prefix: string; rest: string } {
+  const [, prefix = '', rest = line] = line.match(QUOTE_PREFIX)!;
+  return { quotes: (prefix.match(/>/g) ?? []).length, prefix, rest };
+}
+
+function openFence(line: string): Fence | null {
+  const { quotes, prefix, rest } = splitQuotes(line);
+  const m = rest.match(OPEN_FENCE);
+  if (!m) return null;
+  const [, spaces = '', bullets = '', marker = '', info = ''] = m;
+  // CommonMark: backtick fence info strings cannot contain backticks (so ```npm i``` is inline code).
+  if (marker[0] === '`' && info.includes('`')) return null;
+  const indent = !quotes && !bullets ? spaces.length : 0;
+  return { marker, open: `${prefix}${marker}${info}`, close: `${prefix}${marker}`, quotes, indent };
+}
+
+function isClosingFence(line: string, fence: Fence): boolean {
+  const { quotes, rest } = splitQuotes(line);
+  if (quotes !== fence.quotes) return false;
+  const m = rest.match(CLOSE_FENCE);
+  return !!m && m[1]![0] === fence.marker[0] && m[1]!.length >= fence.marker.length;
+}
+
+type FenceStep =
+  | { kind: 'open'; fence: Fence }
+  | { kind: 'close'; fence: Fence }
+  | { kind: 'inside'; fence: Fence }
+  | { kind: 'outside' };
+
+/** Advance fenced-code-block state by one line, shared by fencedLines, dedentFences and splitMessage. */
+function stepFence(current: Fence | null, line: string): { next: Fence | null; step: FenceStep } {
+  if (current) {
+    if (current.quotes > 0 && splitQuotes(line).quotes < current.quotes) return stepFence(null, line);
+    if (isClosingFence(line, current)) return { next: null, step: { kind: 'close', fence: current } };
+    return { next: current, step: { kind: 'inside', fence: current } };
+  }
+  const opened = openFence(line);
+  return opened ? { next: opened, step: { kind: 'open', fence: opened } } : { next: null, step: { kind: 'outside' } };
 }
 
 /**
@@ -15,29 +63,39 @@ interface Fence {
  * then pairs a trailing backtick of the closing fence with the next inline code
  * span, inverting backticks for the rest of the message.
  *
- * Move indented fences to column 0 and strip up to the opening fence's indent
- * from lines inside the block (preserving relative indentation). Safe to revert
- * if Discord ever fixes indented fenced code blocks.
+ * Move closed indented fences to column 0 and strip up to the opening fence's
+ * indent from lines inside the block (preserving relative indentation). Safe to
+ * revert if Discord ever fixes indented fenced code blocks.
  */
 export function dedentFences(text: string): string {
   const out: string[] = [];
-  let fence: { marker: string; indent: number } | null = null;
+  let fence: Fence | null = null;
+  let buffered: string[] | null = null;
   for (const line of text.split('\n')) {
-    const m = line.match(/^([ \t]*)(`{3,}|~{3,})(.*)$/);
-    if (m && !fence) {
-      fence = { marker: m[2]!, indent: m[1]!.length };
-      out.push(m[2]! + m[3]!);
-    } else if (m && fence && m[2]![0] === fence.marker[0] && m[2]!.length >= fence.marker.length && !m[3]!.trim()) {
-      fence = null;
-      out.push(m[2]!);
-    } else if (fence?.indent) {
-      let i = 0;
-      while (i < fence.indent && (line[i] === ' ' || line[i] === '\t')) i++;
-      out.push(line.slice(i));
+    const { next, step } = stepFence(fence, line);
+    fence = next;
+    if (step.kind === 'open' && step.fence.indent > 0) {
+      buffered = [line];
+    } else if (buffered && step.kind === 'inside') {
+      buffered.push(line);
+    } else if (buffered && step.kind === 'close') {
+      out.push(step.fence.open);
+      for (const body of buffered.slice(1)) {
+        let i = 0;
+        while (i < step.fence.indent && (body[i] === ' ' || body[i] === '\t')) i++;
+        out.push(body.slice(i));
+      }
+      out.push(step.fence.close);
+      buffered = null;
     } else {
+      if (buffered) {
+        out.push(...buffered);
+        buffered = null;
+      }
       out.push(line);
     }
   }
+  if (buffered) out.push(...buffered);
   return out.join('\n');
 }
 
@@ -45,16 +103,9 @@ export function dedentFences(text: string): string {
 export function* fencedLines(text: string): Generator<{ line: string; fenced: boolean }> {
   let fence: Fence | null = null;
   for (const line of text.split('\n')) {
-    const m = line.match(FENCE);
-    if (m && !fence) {
-      fence = { marker: m[1]!, open: line.trim() };
-      yield { line, fenced: true };
-    } else if (m && fence && m[1]![0] === fence.marker[0] && m[1]!.length >= fence.marker.length && !m[2]!.trim()) {
-      fence = null;
-      yield { line, fenced: true };
-    } else {
-      yield { line, fenced: fence !== null };
-    }
+    const { next, step } = stepFence(fence, line);
+    fence = next;
+    yield { line, fenced: step.kind !== 'outside' };
   }
 }
 
@@ -224,7 +275,7 @@ export function splitMessage(text: string, limit = 1900): string[] {
     const head = lines.slice(0, keep);
     const tail = lines.slice(keep);
     const tailFence = keep < lines.length ? fenceAt[keep]! : fence;
-    const chunk = head.join('\n') + (tailFence ? '\n' + tailFence.marker : '');
+    const chunk = head.join('\n') + (tailFence ? '\n' + tailFence.close : '');
     if (chunk.trim()) out.push(chunk.replace(/^\n+|\s+$/g, ''));
     lines = tailFence ? [tailFence.open, ...tail] : tail;
     fenceAt = tailFence ? [null, ...fenceAt.slice(keep)] : fenceAt.slice(keep);
@@ -232,8 +283,12 @@ export function splitMessage(text: string, limit = 1900): string[] {
   };
 
   for (const raw of text.split('\n')) {
-    for (const line of wrapLine(raw, limit - 40)) {
-      const reserve = (fence ? fence.marker.length + 1 : 0) + 1;
+    if (fence && fence.quotes > 0 && splitQuotes(raw).quotes < fence.quotes) fence = null;
+    const nextFence: Fence | null = stepFence(fence, raw).next;
+    const wrapped = wrapLine(raw, limit - 40);
+    for (let w = 0; w < wrapped.length; w++) {
+      const line = wrapped[w]!;
+      const reserve = (fence ? fence.close.length + 1 : 0) + 1;
       if (lines.length && size + line.length + reserve > limit) {
         // Back off to the last blank line outside a fence, if it keeps the chunk reasonably full.
         let keep = lines.length;
@@ -248,13 +303,11 @@ export function splitMessage(text: string, limit = 1900): string[] {
       fenceAt.push(fence);
       lines.push(line);
       size += line.length + 1;
-      const m = line.match(FENCE);
-      if (m && !fence) fence = { marker: m[1]!, open: line.trim() };
-      else if (m && fence && m[1]![0] === fence.marker[0] && m[1]!.length >= fence.marker.length && !m[2]!.trim()) fence = null;
+      if (w === 0) fence = nextFence;
     }
   }
   if (lines.length) {
-    const chunk = lines.join('\n') + (fence ? '\n' + fence.marker : '');
+    const chunk = lines.join('\n') + (fence ? '\n' + fence.close : '');
     if (chunk.trim()) out.push(chunk.replace(/^\n+|\s+$/g, ''));
   }
   return out;

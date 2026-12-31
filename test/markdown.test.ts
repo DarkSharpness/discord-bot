@@ -104,6 +104,38 @@ test('indented fenced code blocks are dedented to column 0 for Discord while kee
   assert.equal(rendered!.content, expected);
 });
 
+test('fences on bullet lines, blockquotes, one-line inline triple-backticks, and unclosed indented fences do not corrupt following text', async () => {
+  // 1. Opening fence on bullet line: closing fence must not be mistaken for an opener.
+  const bulletFence = '- run:\n- ```sh\n  ls\n  ```\n- a\n  - nested b\n    - nested c\n';
+  assert.equal(dedentFences(bulletFence), bulletFence);
+  const [bulletOut] = await renderReply(bulletFence, { cwd: '/', maxParts: 4, maxUploadBytes: 1000 });
+  assert.equal(bulletOut!.content, bulletFence.trimEnd());
+  assert.match(convertTables('- ```sh\n  ls\n  ```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n'), /a │ b/);
+
+  // 2. One-line triple-backtick inline code (backticks in info string) is not a fence opener.
+  const oneLine = '- a\n  ```npm i```\n  - b\n    - c';
+  assert.equal(dedentFences(oneLine), oneLine);
+  assert.match(convertTables('```npm i```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n'), /a │ b/);
+  assert.equal(
+    dedentFences('```x``` is code\n- item\n  ```sh\n  ls\n  ```\n  - nested'),
+    '```x``` is code\n- item\n```sh\nls\n```\n  - nested',
+  );
+
+  // 3. Blockquote code fence opens and closes cleanly, and leaving a blockquote closes an unclosed fence.
+  const quoted = '> ```sh\n> ls\n> ```\n- a\n  - b';
+  assert.equal(dedentFences(quoted), quoted);
+  assert.match(convertTables('> ```sh\n> ls\n> ```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n'), /a │ b/);
+  assert.match(convertTables('> ```sh\n> ls\n\n| a | b |\n|---|---|\n| 1 | 2 |\n'), /a │ b/);
+  const splitQuoted = splitMessage('> ```sh\n' + '> echo 1234567890\n'.repeat(10) + '> ```', 100);
+  assert.ok(splitQuoted.length >= 2);
+  assert.ok(splitQuoted[0]!.endsWith('> ```'));
+  assert.ok(splitQuoted[1]!.startsWith('> ```sh\n'));
+
+  // 4. Unclosed indented fence is left untouched rather than stripping indentation from the rest of the reply.
+  const unclosed = '- a\n  ```sh\n  ls\n- b\n  - c';
+  assert.equal(dedentFences(unclosed), unclosed);
+});
+
 test('file links become inline code relative to cwd', () => {
   assert.equal(convertFileLinks('see [main.ts](file:///repo/src/main.ts#L3-L9)', '/repo'), 'see `src/main.ts:3-9`');
   assert.equal(convertFileLinks('[the entry](file:///x/y.ts)'), 'the entry (`/x/y.ts`)');
