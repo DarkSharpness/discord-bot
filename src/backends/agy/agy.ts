@@ -97,14 +97,14 @@ export class AgyBackend implements Backend {
     return new AgySession(this.tmux, run);
   }
 
-  async ask({ session, cwd, model, effort, profile, instructions, note }: AskSpec, question: string): Promise<{ text: string; session: SessionId }> {
+  async ask({ session, cwd, model, effort, profile, instructions, note, signal }: AskSpec, question: string): Promise<{ text: string; session: SessionId }> {
     const chosen = splitAgyModel(model, effort);
     let text = '';
     const documents: string[] = [];
     const seenTools = new Set<string>();
     const denied: string[] = [];
     let stderr = '';
-    const child = spawn(this.binary, [...ACP, ...FLAGS[profile]], { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(this.binary, [...ACP, ...FLAGS[profile]], { cwd, stdio: ['pipe', 'pipe', 'pipe'], signal });
     child.stderr.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString()).slice(-1000); });
     const rpc = overStdio(child, {
       onNotification: (_, { update }) => {

@@ -53,8 +53,8 @@ export async function endCommands(socket: string, threadId: string, processIds: 
 }
 
 /** Run `use` with a server of its own that has ended afterwards: until then it holds the lock of the threads it opened. */
-export async function withServer<T>(binary: string, cwd: string, handlers: Handlers, use: (rpc: Rpc) => Promise<T>): Promise<T> {
-  const child = spawn(binary, ['app-server'], { cwd, stdio: ['pipe', 'pipe', 'ignore'] });
+export async function withServer<T>(binary: string, cwd: string, handlers: Handlers, use: (rpc: Rpc) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  const child = spawn(binary, ['app-server'], { cwd, stdio: ['pipe', 'pipe', 'ignore'], signal });
   try {
     return await use(await initialized(overStdio(child, handlers)));
   } finally {

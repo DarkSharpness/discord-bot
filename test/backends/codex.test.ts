@@ -178,6 +178,7 @@ describe('Codex: its own features', { concurrency: 4 }, () => {
     assert.equal(fork.texts().at(-1), '["developer: You are a fork."]');
     assert.match((await h.backend.ask({ ...copied, session, cwd: '/' }, 'injected')).text, /^\["developer: You are a copy\."\]$/);
     assert.notEqual(fork.agent.record.session, session);
+    await assert.rejects(h.backend.ask({ ...copied, session, cwd: '/', signal: AbortSignal.timeout(500) }, 'sleep 60000 D'), /ended before it had answered/);
     await fork.agent.stop();
     fork.agent.detach();
   });

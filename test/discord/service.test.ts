@@ -473,7 +473,32 @@ describe('managing agents', { concurrency: 4 }, () => {
     assert.equal(at.type === 'fork' && at.at, d.service.threads.all[0]!.record.points[0]!.point);
 
     const asked = await d.use(room, 'bob', 'ask', { question: 'why?' });
-    assert.match(asked.replies.at(-1)!, /side question to \*\*one\*\*[\s\S]*> why\?/);
+    assert.match(asked.replies.at(-1)!, /side question to \*\*one\*\*, answered[\s\S]*> why\?/);
+  });
+
+  test('/ask shows the question while it waits, and can be cancelled', async (d) => {
+    const { room } = await d.agent('one', { options: { prompt: 'reply FIRST' } });
+    await shows(room, /\nFIRST$/);
+    const { interaction } = await import('../support/discord.ts');
+    const { interaction: asked, replies, payloads } = interaction(room, 'bob', { command: 'ask', options: { question: 'forever' } });
+    const done = d.service.onInteraction(asked);
+    await until(() => replies.length, 'the question');
+    assert.match(replies[0]!, /side question to \*\*one\*\*, a copy is answering…\n> forever/);
+    const cancel = payloads.at(-1).components[0].toJSON().components[0].custom_id;
+    const press = async () => {
+      const pressed = interaction(room, 'bob', { button: cancel });
+      await d.service.onInteraction(pressed.interaction);
+      return pressed.replies;
+    };
+    assert.deepEqual(await press(), []);
+    await done;
+    assert.match(replies.at(-1)!, /cancelled\n> forever/);
+    assert.deepEqual([replies.length, payloads.at(-1).components], [2, []]);
+    assert.match((await press())[0]!, /not being answered any more/);
+
+    const failed = (await d.use(room, 'bob', 'ask', { question: 'fail' })).replies;
+    assert.match(failed.at(-2)!, /not answered\n> fail/);
+    assert.match(failed.at(-1)!, /⚠️/);
   });
 
   test('a fork is told so until it has read something, also after /close and /resume; a native one is not', async (d) => {

@@ -1,7 +1,7 @@
 // Commands that start agents or continue a copy of one.
 import {
   ActionRowBuilder, ModalBuilder, TextInputBuilder, TextInputStyle,
-  type ChatInputCommandInteraction, type GuildTextBasedChannel, type MessageContextMenuCommandInteraction, type ModalSubmitInteraction,
+  type ButtonInteraction, type ChatInputCommandInteraction, type GuildTextBasedChannel, type MessageContextMenuCommandInteraction, type ModalSubmitInteraction,
 } from 'discord.js';
 import { UserError } from '../../core/errors.ts';
 import { checkEffort, type Profile } from '../../core/backend.ts';
@@ -115,17 +115,33 @@ export async function continueCopy(c: Context, source: AgentThread, session: str
   return made;
 }
 
+/** The side questions that wait for their answer, by the interaction that asked. */
+const asking = new Map<string, AbortController>();
+
 export const ask: Command = async (c, i: ChatInputCommandInteraction) => {
   const { agent } = here(c, i);
   const { session, name, cwd, model, effort, profile, fork, systemPrompt } = agent.record;
   if (!session) throw new UserError(`${name} has no conversation yet.`);
   const reply = i.options.getBoolean('private') ? PRIVATE : {};
   await i.deferReply(reply);
-  const [question, started] = [text(i, 'question')!, Date.now()];
-  const answer = await agent.backend.ask({ session, cwd, model, effort, profile, instructions: agentInstructions(name, fork, systemPrompt), note: askNote(name) }, question);
+  const [question, started, stop] = [text(i, 'question')!, Date.now(), new AbortController()];
+  const { signal } = stop;
+  asking.set(i.id, stop);
+  const head = (state: string) => `-# 🔀 side question to **${name}**, ${state}\n${quote(question)}\n`;
+  let answer;
+  try {
+    await i.editReply({ content: head('a copy is answering…'), components: rows([button('ask-cancel', i.id, 'Cancel')]) });
+    answer = await agent.backend.ask({ session, cwd, model, effort, profile, instructions: agentInstructions(name, fork, systemPrompt), note: askNote(name), signal }, question);
+  } catch (error) {
+    await i.editReply({ content: head(signal.aborted ? 'cancelled' : 'not answered'), components: [] });
+    if (signal.aborted) return;
+    throw error;
+  } finally {
+    asking.delete(i.id);
+  }
   const parts = await renderReply(answer.text, {
     cwd, maxParts: c.config.maxReplyParts, maxUploadBytes: c.config.maxUploadBytes,
-    header: `-# 🔀 side question to **${name}**, answered by a copy · ${duration(Date.now() - started)}\n${quote(question)}\n`,
+    header: head(`answered by a copy · ${duration(Date.now() - started)}`),
     allowEmbed: async (path) => !(await c.folders.within(path, [c.config.dataDir])),
   });
   const last = parts.length - 1;
@@ -134,3 +150,11 @@ export const ask: Command = async (c, i: ChatInputCommandInteraction) => {
     await (n === 0 ? i.editReply(part) : i.followUp({ ...part, ...reply }));
   }
 };
+
+/** Under a question that waits: what the copy has already done stays done. */
+export async function cancelAsk(i: ButtonInteraction, id: string): Promise<void> {
+  const stop = asking.get(id);
+  if (!stop) throw new UserError('This question is not being answered any more.');
+  await i.deferUpdate();
+  stop.abort();
+}

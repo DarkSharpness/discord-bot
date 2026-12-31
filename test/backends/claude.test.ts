@@ -13,7 +13,7 @@ import type { Event, Request } from '../../src/core/backend.ts';
 import type { Input } from '../../src/core/input.ts';
 import { append, read } from '../../src/host/journal.ts';
 import { Tmux } from '../../src/host/tmux.ts';
-import { person, temporary, until } from '../support/agent.ts';
+import { copied, person, temporary, until } from '../support/agent.ts';
 
 const source = resolve(import.meta.dirname, '../../src/backends/claude');
 const tmux = new Tmux({ socket: `relay-none-${process.pid}` });
@@ -56,6 +56,21 @@ it('starts with instructions that are too long for a tmux command', async () => 
   } finally {
     await own.kill('long');
   }
+});
+
+it('/ask can be cancelled', async () => {
+  await using tmp = await temporary();
+  const command = join(tmp.dir, 'claude');
+  writeFileSync(command, `#!/bin/sh\necho $$ > '${tmp.dir}/pid'\nexec sleep 30\n`);
+  chmodSync(command, 0o700);
+  const pid = () => { try { return Number(readFileSync(join(tmp.dir, 'pid'), 'utf8')); } catch { return 0; } };
+  const stop = new AbortController();
+  const answer = new ClaudeBackend(tmux, { command, args: [] }).ask({ ...copied, session: 's', cwd: tmp.dir, signal: stop.signal }, 'why?');
+  const rejected = assert.rejects(answer, /aborted/);
+  await until(pid, 'the process');
+  stop.abort();
+  await rejected;
+  await until(() => { try { return !process.kill(pid(), 0); } catch { return true; } }, 'its end');
 });
 
 describe('lookup after the process ended', () => {

@@ -287,7 +287,9 @@ export class FakeBackend implements Backend {
     return new FakeSession(this.machine, process);
   }
 
-  async ask({ session }: AskSpec, question: string): Promise<{ text: string; session: SessionId }> {
+  async ask({ session, signal }: AskSpec, question: string): Promise<{ text: string; session: SessionId }> {
+    if (question === 'forever') await new Promise((_, reject) => signal!.addEventListener('abort', () => reject(new Error('aborted'))));
+    if (question === 'fail') throw new Error('no answer');
     return { text: `${question} (after ${this.machine.histories.get(session)?.texts.length ?? 0} inputs)`, session: randomUUID() };
   }
 

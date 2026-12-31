@@ -19,6 +19,7 @@ export type Action =
   | 'terminal' // the command that opens a stopped agent in a terminal
   | 'resume' | 'restart' // the second one is the name it had in older messages
   | 'fork' | 'help' | 'usage'
+  | 'ask-cancel' // under a side question that waits for its answer
   | 'fork-at' // the name for a fork from a reply
   | 'status'; // the pages of /status in a channel
 

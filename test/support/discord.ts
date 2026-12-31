@@ -212,7 +212,7 @@ export function interaction(where: FakeChannel | FakeThread, user: string, o: Ex
   };
   const get = (name: string) => o.options?.[name] ?? null;
   const self = {
-    user: { id: user }, guildId: where.guildId, channelId: where.id, channel: where,
+    id: snowflake(), user: { id: user }, guildId: where.guildId, channelId: where.id, channel: where,
     commandName: o.command, customId: o.button, message: o.on, values: o.pick, targetId: o.target?.id, targetMessage: o.target,
     deferred: false, replied: false,
     inGuild: () => true, isRepliable: () => true,

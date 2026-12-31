@@ -313,6 +313,8 @@ describe('Agy: its own features', { concurrency: 4 }, () => {
     // UserFacing artifacts count as an answer when no chat text was streamed.
     assert.equal((await h.backend.ask(spec, 'plan-only')).text, '# Artifact answer');
 
+    await assert.rejects(h.backend.ask({ ...spec, signal: AbortSignal.timeout(500) }, 'sleep 60000 A'), /aborted/);
+
     // Real Agy ends the turn without a word when a permission request is denied.
     await assert.rejects(h.backend.ask({ ...spec, profile: 'plan' }, 'deny-abort'), /denied: run_command; stopReason: end_turn/);
   });

@@ -90,16 +90,16 @@ export class CodexBackend implements Backend {
     return this.session(run);
   }
 
-  async ask({ session, cwd, model, effort, profile, note }: AskSpec, question: string): Promise<{ text: string; session: SessionId }> {
+  async ask({ session, cwd, model, effort, profile, note, signal }: AskSpec, question: string): Promise<{ text: string; session: SessionId }> {
     const clean = splitModel(model, effort);
     const answer: string[] = [];
-    let end: (turn: Json) => void = () => {};
-    const ended = new Promise<Json>((resolve) => (end = resolve));
+    const { promise: ended, resolve: end, reject: onLost } = Promise.withResolvers<Json>();
+    ended.catch(() => {}); // it may be lost before anyone waits for the end
     const onNotification = (method: string, { item, turn }: Json) => {
       if (method === 'item/completed' && item.type === 'agentMessage') answer.push(item.text);
       if (method === 'turn/completed') end(turn);
     };
-    return withServer(this.binary, cwd, { onNotification }, async (rpc) => {
+    return withServer(this.binary, cwd, { onNotification, onLost: () => onLost(new Error('Codex ended before it had answered.')) }, async (rpc) => {
       const { thread } = await rpc.request('thread/fork', {
         threadId: session, cwd, excludeTurns: true, sandbox: SANDBOX[profile], approvalPolicy: 'never',
         ...(clean.model && { model: clean.model }),
@@ -111,7 +111,7 @@ export class CodexBackend implements Backend {
       const { status, error } = await Promise.race([ended, late]);
       if (status !== 'completed' || !answer.length) throw new Error(error?.message ?? 'Codex gave no answer.');
       return { text: answer.join('\n\n'), session: thread.id };
-    });
+    }, signal);
   }
 
   async models(): Promise<Model[]> {

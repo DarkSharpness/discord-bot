@@ -93,6 +93,8 @@ export interface AskSpec extends SessionRef {
   instructions: string;
   /** Tells the copy what it is; see `LaunchSpec.note`. */
   note: string;
+  /** Nobody wants the answer any more: end the copy, with what it runs, and fail. */
+  signal?: AbortSignal;
 }
 
 /** 'steer': during the running turn, without interrupting anything. */

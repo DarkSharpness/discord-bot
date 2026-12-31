@@ -8,7 +8,7 @@ import { isHelpTopic } from '../help.ts';
 import { parseComponentId, PRIVATE } from '../ui.ts';
 import { avatar, close, config, interrupt, listen, rename, restart, resume, resumeButton, stop } from './agent.ts';
 import { here, type Command, type Context } from './context.ts';
-import { ask, continueCopy, create, fork, forkAt } from './create.ts';
+import { ask, cancelAsk, continueCopy, create, fork, forkAt } from './create.ts';
 import { context, file, help, helpFor, keys, listCard, prefs, screen, screenButton, status, terminalCommand, subagentCard, subagents } from './look.ts';
 import { peers } from './peers.ts';
 import { dropNoted, todo, todoButton } from './todo.ts';
@@ -56,6 +56,7 @@ export async function component(c: Context, i: ButtonInteraction | StringSelectM
       const how = done ? `${RESOLVED[verdict as Verdict]} (<@${i.user.id}>)` : 'already decided';
       return i.update({ content: `${i.message.content}\n-# ${how}`, components: [], allowedMentions: { parse: [] } });
     }
+    case 'ask-cancel': return cancelAsk(i, argument);
     case 'fork': {
       await i.deferReply(PRIVATE);
       const made = await continueCopy(c, thread, argument, i.user.id);
