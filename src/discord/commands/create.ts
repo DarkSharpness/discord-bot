@@ -139,15 +139,19 @@ export const ask: Command = async (c, i: ChatInputCommandInteraction) => {
   } finally {
     asking.delete(i.id);
   }
+  const answered = `answered by a copy · ${duration(Date.now() - started)}`;
   const parts = await renderReply(answer.text, {
     cwd, maxParts: c.config.maxReplyParts, maxUploadBytes: c.config.maxUploadBytes,
-    header: head(`answered by a copy · ${duration(Date.now() - started)}`),
+    header: head(answered),
     allowEmbed: async (path) => !(await c.folders.within(path, [c.config.dataDir])),
   });
   const last = parts.length - 1;
   for (const [n, { content, files }] of parts.entries()) {
     const part = { content: content || undefined, files, components: n === last ? rows([button('fork', answer.session, '🔀 Continue in a thread')]) : [] };
-    await (n === 0 ? i.editReply(part) : i.followUp({ ...part, ...reply }));
+    if (!last) return i.editReply(part);
+    // The agent may have written since the question: keep a long answer together, below that.
+    const { url } = await i.followUp({ ...part, ...reply });
+    if (n === 0) await i.editReply({ content: head(`${answered} → [below](${url})`), components: [] });
   }
 };
 

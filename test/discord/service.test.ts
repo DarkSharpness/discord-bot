@@ -496,6 +496,15 @@ describe('managing agents', { concurrency: 4 }, () => {
     assert.deepEqual([replies.length, payloads.at(-1).components], [2, []]);
     assert.match((await press())[0]!, /not being answered any more/);
 
+    // A long answer stays together: only a pointer to it is left where the question was.
+    const long = await d.use(room, 'bob', 'ask', { question: 'long '.repeat(500) });
+    const [, first, pointer, ...rest] = long.replies;
+    assert.match(first!, /, answered by a copy · 1s\n> long/);
+    assert.match(pointer!, /, answered by a copy · 1s → \[below\]\(https:[^)]+\)\n> long/);
+    assert.match(rest.at(-1)!, /\(after 1 inputs\)$/);
+    assert.equal(rest.length, 2);
+    assert.deepEqual(long.payloads.slice(-4).map((p) => p.components.length), [0, 0, 0, 1]);
+
     const failed = (await d.use(room, 'bob', 'ask', { question: 'fail' })).replies;
     assert.match(failed.at(-2)!, /not answered\n> fail/);
     assert.match(failed.at(-1)!, /⚠️/);
