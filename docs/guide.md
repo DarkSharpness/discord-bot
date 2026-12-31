@@ -13,6 +13,7 @@
 - 会新开一个子区，子区名就是 agent 名（默认 `claude`、`claude-2`…，也可以用 `name:` 指定，同一个服务器里不能重名）。
 - 目录必须在工作区下，不存在会自动创建。其他目录只有 owner 能用。
 - `agent:` 选 CLI。先选它，`model:` 和 `effort:` 的自动补全就会列出这个 CLI 对应的模型和推理强度。
+- 不填 `agent:`、`model:`、`effort:` 时，先用你自己的默认（`/prefs`），没设过就用 relay 的（`config.json` 的 `defaults`）。结果在开 agent 时就定下来，写在子区第一行；以后改默认，不影响已经开着的 agent。
 - `mode:` 是权限档位：
   - `trusted`（默认）：Claude 用 `auto` 模式，Codex 和 agy 不再逐条询问权限。
   - `plan`：Claude 和 agy 用自带的计划模式，Codex 用只读沙箱。外部工具和其他 agent 仍可能有写权限。
@@ -121,12 +122,12 @@
 | `/stop` | 停掉进程，对话保留 |
 | `/resume [agent]` | 接着原来的对话继续：停了的直接启动，关闭或自动归档的重新打开原来的子区。在频道里用 `agent:` 选 |
 | `/restart` | 立刻结束进程（包括当前这一轮），再接着原来的对话启动 |
-| `/config [model] [effort]` | 查看或更换模型和推理强度，下一轮生效，不用重启，也不影响正在跑的这一轮；填 `default` 恢复默认（没有配置默认值时，要到下次 `/restart` 才生效）。Claude 的终端里仍显示旧的模型名 |
+| `/config [model] [effort]` | 查看或更换模型和推理强度，下一轮生效，不用重启，也不影响正在跑的这一轮；只换模型时，推理强度跟着换成新模型的默认值；填 `default` 恢复默认（没有配置默认值时，要到下次 `/restart` 才生效）。Claude 的终端里仍显示旧的模型名 |
 | `/close` | 停掉它并归档子区，`/resume` 可以恢复。还在排队的消息会丢弃 |
 | `/rename name` | 改名，子区标题跟着改（Discord 限制每 10 分钟 2 次） |
 | `/avatar` | 换头像 |
 | `/listen on:True/False` | 监听：这个子区里的每条消息都交给它，不用 @。`//` 开头的不会发给它；不带 @ 的 `/xxx` 也不会 |
-| `/prefs [listen]` | 你新建 agent 时的默认设置 |
+| `/prefs` | 你自己的默认设置，只影响以后新开的 agent；不带参数是查看。`agent:codex model:X` 设 Codex 默认用的模型；`agent:codex model:X effort:high` 只设 X 的推理强度，不改默认模型；`agent:codex effort:high` 设当前默认模型的。`default_agent:codex` 换 `/new` 默认开的 CLI。填 `default` 恢复。另有 `listen` 和 `timezone` |
 | `/screen` · `/keys` | 看 Claude、Codex 的终端；往终端按键（仅 owner）。平时用不到 |
 | `/help` | 简版说明 |
 

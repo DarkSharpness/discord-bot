@@ -1,3 +1,4 @@
+import type { AgentDefaults } from '../config.ts';
 import { Document } from '../core/document.ts';
 
 /** A session on this machine outside the relay that agents of one server may message with their native tools. */
@@ -20,6 +21,15 @@ export interface RemotePeer {
   addedAt: number;
 }
 
+export interface Prefs {
+  listen?: boolean;
+  timezone?: string;
+  /** The CLI of /new without `agent`. */
+  agent?: string;
+  /** By CLI: its model, and efforts by model. */
+  agents?: Record<string, Pick<AgentDefaults, 'model' | 'efforts'>>;
+}
+
 /** What the relay remembers about servers and people, apart from their agents. */
 export interface Settings {
   /** By server. */
@@ -27,7 +37,7 @@ export interface Settings {
   /** By server. */
   serverPeers: Record<string, RemotePeer[]>;
   /** By person: defaults for the agents they create and personal display settings. */
-  userPrefs: Record<string, { listen?: boolean; timezone?: string }>;
+  userPrefs: Record<string, Prefs>;
 }
 
 export type ServerSettings = Pick<Document<Settings>, 'data' | 'save'>;

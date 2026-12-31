@@ -4,13 +4,13 @@ import {
   type ButtonInteraction, type ChatInputCommandInteraction, type GuildTextBasedChannel, type MessageContextMenuCommandInteraction, type ModalSubmitInteraction,
 } from 'discord.js';
 import { UserError } from '../../core/errors.ts';
-import { checkEffort, type Profile } from '../../core/backend.ts';
+import type { Profile } from '../../core/backend.ts';
 import { buildSystemPrompt } from '../../core/record.ts';
 import { agentInstructions, askNote } from '../../tools/instructions.ts';
 import { renderReply } from '../../format/render.ts';
+import { choose, defaultAgent } from '../defaults.ts';
 import { promptDenial } from '../routing.ts';
 import type { AgentThread } from '../thread.ts';
-import { modelFor } from '../tool-host.ts';
 import { button, componentId, discreet, duration, PRIVATE, quote, rows } from '../ui.ts';
 import { here, text, type Command, type Context } from './context.ts';
 
@@ -38,7 +38,7 @@ export const create: Command = async (c, i) => {
   if (!i.channel || !i.inGuild()) throw new UserError('Use /new in a server channel.');
   if (c.threads.in(i.channelId)) throw new UserError('This thread already has an agent. Run /new in a channel to start another.');
   const user = i.user.id;
-  const backend = text(i, 'agent') ?? c.config.defaultAgent;
+  const backend = text(i, 'agent') ?? defaultAgent(c, user);
   c.fleet.backend(backend);
   const profile = profileFor(c, backend, text(i, 'mode'));
   const mcps = chosenMcps(text(i, 'mcps'), Object.keys(c.config.mcps));
@@ -49,17 +49,14 @@ export const create: Command = async (c, i) => {
   if (denial) throw new UserError(denial);
   const name = c.threads.freeName(i.guildId, text(i, 'name'), backend);
   await i.deferReply();
-  const model = await modelFor(c.fleet, c.config, backend, text(i, 'model'));
-  const effort = text(i, 'effort');
-  if (effort) await checkEffort(c.fleet.backend(backend), model, effort);
+  const chosen = await choose(c, user, backend, { model: text(i, 'model'), effort: text(i, 'effort') });
   const cwd = await c.folders.forAgent(text(i, 'dir')!, user);
   const files = filePaths.length ? await c.folders.readPromptFiles(filePaths, cwd, user, [cwd]) : undefined;
   const systemPrompt = buildSystemPrompt({ text: rawSystemPrompt, files, maxChars: c.config.maxSystemPromptChars });
   const thread = await c.threads.open({
     channel: i.channel as GuildTextBasedChannel, name, backend, profile, mcps, user, manager: user,
     cwd,
-    model,
-    effort: effort ?? c.config.agents[backend]?.effort,
+    ...chosen,
     ...(systemPrompt && { systemPrompt }),
     listen: c.settings.data.userPrefs[user]?.listen,
   });

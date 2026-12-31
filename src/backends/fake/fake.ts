@@ -294,7 +294,7 @@ export class FakeBackend implements Backend {
   }
 
   async models(): Promise<{ value: string; label: string; efforts?: string[] }[]> {
-    return [{ value: 'fake', label: 'fake', efforts: ['low', 'medium', 'high'] }];
+    return [{ value: 'fake', label: 'fake', efforts: ['low', 'medium', 'high'] }, { value: 'small', label: 'Small — cheap', efforts: ['medium', 'low'] }, { value: 'plain', label: 'plain' }];
   }
 
   async untestedVersion(): Promise<string | undefined> {

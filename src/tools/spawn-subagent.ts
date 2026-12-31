@@ -31,8 +31,8 @@ export const spawnSubagent: Tool = {
         'Optional text file paths (absolute, or relative to dir) whose full contents are snapshotted into the system prompt with their path and kept across compactions. ' +
         'Only include durable role/rules/protocol files; keep code or data files in task for on-demand reading.',
     },
-    model: { type: 'string', description: 'Model (optional; defaults to that CLI\'s)' },
-    effort: { type: 'string', description: 'Reasoning effort, e.g. low, medium, high, xhigh, max (optional)' },
+    model: { type: 'string', description: 'Model (optional; by default yours on the same CLI, else what the user set for that CLI)' },
+    effort: { type: 'string', description: 'Reasoning effort, e.g. low, medium, high, xhigh, max (optional; by default yours on the same model, else what the user set for that model)' },
     dir: { type: 'string', description: 'Working directory (optional; yours by default)' },
     mcps: {
       type: 'array',
@@ -59,11 +59,12 @@ export const spawnSubagent: Tool = {
       const filePaths = stringList(args, 'system_prompt_files');
       const files = filePaths?.length ? await host.readPromptFiles(by, filePaths, cwd) : undefined;
       const systemPrompt = buildSystemPrompt({ text: optional(args, 'system_prompt'), files, from: by.record.name, maxChars: host.limits().systemPromptChars });
+      const chosen = fork ?? (await host.modelFor(by, backend, { model, effort: optional(args, 'effort') }));
       // Check limit, allocate name, and register in fleet synchronously (no await in between) so parallel spawns cannot collide.
       checkSubagentLimit(call);
       const name = reserveSubagentName(explicit, model ?? backend, host.fleet.subagentsOf(owner));
       subagent = await host.fleet.create(newRecord({
-        id, backend, cwd, owner, model, effort: optional(args, 'effort'), ...(mcps.length && { mcps }), ...(systemPrompt && { systemPrompt }),
+        id, backend, cwd, owner, ...chosen, ...(mcps.length && { mcps }), ...(systemPrompt && { systemPrompt }),
         name,
         profile: by.record.profile,
         ...fork,

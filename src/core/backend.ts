@@ -239,7 +239,10 @@ export function findModel(models: readonly Model[], wanted: string | undefined):
 
 /** Refuse an effort that the CLI does not know for this model. */
 export async function checkEffort(backend: Backend, model: string | undefined, effort: string): Promise<void> {
-  const models = await backend.models().catch(() => []);
+  refuseEffort(await backend.models().catch(() => []), model, effort);
+}
+
+export function refuseEffort(models: readonly Model[], model: string | undefined, effort: string): void {
   const match = findModel(models, model);
   const supported = match?.efforts?.length ? match.efforts : [...new Set(models.flatMap((m) => m.efforts ?? []))];
   if (supported.length && !supported.includes(effort)) {

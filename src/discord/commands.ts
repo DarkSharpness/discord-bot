@@ -75,6 +75,10 @@ export function commandDefinitions(kinds: string[]) {
     new SlashCommandBuilder()
       .setName('prefs')
       .setDescription('View or set your personal defaults (only you see it)')
+      .addStringOption((o) => o.setName('agent').setDescription('The CLI that model and effort are for').addChoices(...kinds.map((k) => ({ name: k, value: k }))))
+      .addStringOption((o) => o.setName('model').setDescription('Your model on that CLI; with effort: the model to set the effort of ("default" to reset)').setAutocomplete(true))
+      .addStringOption((o) => o.setName('effort').setDescription('Your effort for model, or else for your model on that CLI ("default" to reset)').setAutocomplete(true))
+      .addStringOption((o) => o.setName('default_agent').setDescription('The CLI of /new without agent').addChoices(...[...kinds, 'default'].map((k) => ({ name: k, value: k }))))
       .addBooleanOption((o) => o.setName('listen').setDescription('Default /listen state for new agents you create'))
       .addStringOption((o) => o.setName('timezone').setDescription('IANA timezone for /usage (e.g. Asia/Shanghai; "default" to clear)').setAutocomplete(true)),
     new SlashCommandBuilder()

@@ -2,6 +2,7 @@ import { ChannelType, type AutocompleteInteraction, type Guild } from 'discord.j
 import { resolve } from 'node:path';
 import { findModel } from '../../core/backend.ts';
 import { timeZoneChoices } from '../../format/timezone.ts';
+import { defaultAgent, defaultModel, given } from '../defaults.ts';
 import { expandHome } from '../folders.ts';
 import { resumable } from './agent.ts';
 import type { Context } from './context.ts';
@@ -18,16 +19,21 @@ export async function autocomplete(c: Context, i: AutocompleteInteraction): Prom
   await i.respond(choices.filter((choice) => choice.value.length <= 100).slice(0, 25).map((choice) => ({ name: choice.name.slice(0, 100) || '…', value: choice.value })));
 }
 
-/** /config can go back to what a new agent would get. */
-const reset = (i: AutocompleteInteraction): string[] => (i.commandName === 'config' ? ['default'] : []);
+/** /config and /prefs can go back to the default. */
+const reset = (i: AutocompleteInteraction): string[] => (i.commandName === 'config' || i.commandName === 'prefs' ? ['default'] : []);
 
 const plain = (values: string[]): Choice[] => values.map((value) => ({ name: value.length > 100 ? `…${value.slice(-99)}` : value, value }));
 
+/** The CLI that model and effort are chosen for, and the model that it has now. */
+function target(c: Context, i: AutocompleteInteraction): { backend: string; model?: string } {
+  const { backend, model } = (i.commandName === 'config' && c.threads.in(i.channelId)?.agent.record) || { backend: i.options.getString('agent') ?? defaultAgent(c, i.user.id) };
+  return { backend, model: model ?? defaultModel(c, i.user.id, backend) };
+}
+
 async function effortChoices(c: Context, i: AutocompleteInteraction, typed: string): Promise<Choice[]> {
-  const thread = c.threads.in(i.channelId);
-  const backend = i.options.getString('agent') ?? thread?.agent.record.backend ?? c.config.defaultAgent;
+  const { backend, model } = target(c, i);
   const models = await c.fleet.backend(backend).models().catch(() => []);
-  const wanted = i.options.getString('model') ?? thread?.agent.record.model ?? c.config.agents[backend]?.model;
+  const wanted = given(i.options.getString('model') ?? undefined) ?? model;
   const match = findModel(models, wanted);
   const list = match?.efforts?.length ? match.efforts : [...new Set(models.flatMap((m) => m.efforts ?? []))];
   const found = [...list, ...reset(i)].filter((e) => e.toLowerCase().includes(typed.toLowerCase())).map((e) => ({ name: e, value: e }));
@@ -69,7 +75,7 @@ const SOURCES: Record<string, (c: Context, i: AutocompleteInteraction, typed: st
   },
 
   model: async (c, i, typed) => {
-    const backend = i.options.getString('agent') ?? c.threads.in(i.channelId)?.agent.record.backend ?? c.config.defaultAgent;
+    const { backend } = target(c, i);
     const models = await c.fleet.backend(backend).models().catch(() => []);
     const found = [...models, ...reset(i).map((value) => ({ value, label: value }))].filter((m) => `${m.value} ${m.label}`.toLowerCase().includes(typed.toLowerCase())).map((m) => ({ name: m.label, value: m.value }));
     // The CLI may know more names than it lists.

@@ -50,6 +50,8 @@ export interface ToolHost {
   messages(by: Agent, sessionId: AgentId, limit: number, before?: string): Promise<ThreadMessage[]>;
   /** Where people find a message in the thread of `agent`. */
   link(agent: Agent, message: string): string | undefined;
+  /** Model and effort of an agent that `by` starts: its own on the same CLI and model, else the defaults of the person it works for. */
+  modelFor(by: Agent, backend: string, wanted: { model?: string; effort?: string }): Promise<{ model?: string; effort?: string }>;
   /** The directory `path` means for `by`, if it may start something there. */
   directory(by: Agent, path: string): Promise<string>;
   /** Read text files to snapshot into a new agent or subagent's system prompt. */

@@ -43,7 +43,8 @@ The defaults are in [`config.default.json`](config.default.json). `config.json` 
 | `requireMention` * | `true` | Agents get only messages that mention the bot or reply to it. |
 | `workspaceRoots` * | `["~"]` | Where people who are not owners may start agents and look at files. |
 | `defaultAgent` | `"claude"` | CLI of `/new` without `agent`. |
-| `agents` | claude, codex, agy | Per CLI: `command`, extra `args`, default `model`, default `mode` (`trusted` or `plan`) and `avatarURL`. |
+| `agents` | claude, codex, agy | Per CLI: `command`, extra `args`, default `mode` (`trusted` or `plan`) and `avatarURL`. |
+| `defaults` * | `{}` | Per CLI: `model` of new agents, `effort`, and `efforts` by model, which come before `effort`. People can set their own with `/prefs`. What is set nowhere is left to the CLI. Example: `{"claude": {"model": "opus", "effort": "high", "efforts": {"sonnet": "medium"}}}` |
 | `mcps` * | `discord-reader` | Optional MCP servers for `/new mcps`: `command`, `args`, `env`, `description`, `autoApprove`. |
 | `showTools` * | `"compact"` | Tool calls: `"compact"` folds them into one line with their steps behind a button, `"full"` shows a line per call, `"off"` hides them. |
 | `agentIdentities` | `true` | Post through a webhook under each agent's name. |

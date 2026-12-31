@@ -123,6 +123,12 @@ and cannot be chosen: a role belongs in the task. The directory can be chosen. [
 - Agy does not reuse it, not even with the same parameters: the first request of a fork is read anew. [T: of 27 forks, 4
   had a part of it, none all] Resuming a session in a new process reuses it, so it is the new conversation that costs it.
 
+Model and effort of a new agent are settled when it is created (`discord/defaults.ts`): what was typed, else the default of
+the person (`/prefs`), else that of the relay (`defaults` in `config.json`). They are kept on its record, so everybody sees
+what it runs with and a later default changes no agent. A default effort belongs to a model; where the model does not have
+that level, it is the next lower one. An agent that another one starts takes over the model of its parent on the same CLI,
+and its effort on the same model; for the rest it gets the defaults of the person behind the parent.
+
 The mode is chosen at `/new`. Model and effort can be changed with `/config` at any time; the running turn is not
 affected, and no process is restarted. Codex takes them with `turn/start`, Agy as options of the session. Claude's own
 `/model` and `/effort` would also change the default of every new session on the machine, so the mod names them in each

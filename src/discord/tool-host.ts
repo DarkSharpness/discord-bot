@@ -10,9 +10,9 @@ import { workOf } from '../tools/describe.ts';
 import { asked, type Limits, type NewAgent, type ReadableSession, type ThreadMessage, type ToolHost } from '../tools/tool.ts';
 import type { Access } from './access.ts';
 import type { Archive } from './archive.ts';
+import { choose, type Chosen } from './defaults.ts';
 import { unfold } from './folded.ts';
 import type { Folders } from './folders.ts';
-import type { Model } from '../core/backend.ts';
 import type { ServerSettings } from './settings.ts';
 import type { AgentThread } from './thread.ts';
 import type { Threads } from './threads.ts';
@@ -169,6 +169,12 @@ export class DiscordToolHost implements ToolHost {
     return this.o.folders.readPromptFiles(paths, base, present ? user : undefined, [by.record.cwd, base]);
   }
 
+  async modelFor(by: Agent, backend: string, { model, effort }: Chosen): Promise<Chosen> {
+    const own = backend === by.record.backend ? by.record : undefined;
+    const same = !model || model === own?.model;
+    return choose(this.o, this.personBehind(by).user, backend, { model: model ?? own?.model, effort: effort ?? (same ? own?.effort : undefined) });
+  }
+
   async createPeer(by: Agent, { id, name, backend, dir, model, effort, mcps, systemPrompt, start, fork }: NewAgent): Promise<Agent> {
     const { threads, access, config, client, settings } = this.o;
     const known = this.fleet.get(id);
@@ -186,8 +192,7 @@ export class DiscordToolHost implements ToolHost {
       id, name, backend, cwd, user,
       channel: await threads.parentOf(mine),
       privately: thread?.type === ChannelType.PrivateThread,
-      model: await modelFor(this.fleet, config, backend, model ?? (backend === by.record.backend ? by.record.model : undefined)),
-      effort: effort ?? (backend === by.record.backend ? by.record.effort : config.agents[backend]?.effort),
+      ...(fork ? { model, effort } : await this.modelFor(by, backend, { model, effort })),
       ...(enabledMcps.length && { mcps: enabledMcps }),
       ...(systemPrompt && { systemPrompt }),
       ...(start && { start }),
@@ -200,15 +205,4 @@ export class DiscordToolHost implements ToolHost {
     });
     return peer.agent;
   }
-}
-
-/**
- * The model as the CLI expects it. Discord may submit the label of a suggestion
- * ("name — description") instead of its value.
- */
-export async function modelFor(fleet: Fleet, config: Config, backend: string, typed: string | undefined): Promise<string | undefined> {
-  const wanted = typed?.trim();
-  if (!wanted) return config.agents[backend]?.model;
-  const known = await fleet.backend(backend).models().catch((): Model[] => []);
-  return known.find((m) => m.value === wanted || m.label === wanted)?.value ?? wanted.replace(/\s+[—–-]\s.*$/, '').trim();
 }

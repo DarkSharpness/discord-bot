@@ -9,14 +9,19 @@ export interface AgentLaunchConfig {
   command: string;
   /** Extra arguments appended to every launch. */
   args: string[];
-  /** Default model, if any. */
-  model?: string;
-  /** Default reasoning effort, if any. */
-  effort?: string;
   /** Permission profile of new agents. */
   mode?: Profile;
   /** Webhook avatar URL for agents of this kind (https://). */
   avatarURL?: string;
+}
+
+/** What agents of one CLI are started with, unless a person or their /prefs say otherwise. */
+export interface AgentDefaults {
+  model?: string;
+  /** Effort of the models that `efforts` does not name. */
+  effort?: string;
+  /** By model. */
+  efforts?: Record<string, string>;
 }
 
 export interface OptionalMcpConfig {
@@ -51,6 +56,8 @@ export interface Config {
   workspaceRoots: string[];
   defaultAgent: string;
   agents: Record<string, AgentLaunchConfig>;
+  /** Model and effort of new agents, by CLI. */
+  defaults: Record<string, AgentDefaults>;
   /** Optional MCP servers selectable per session via /new mcps (inherited on /fork). */
   mcps: Record<string, OptionalMcpConfig>;
   /** Tool calls: 'compact' (one folded line per run, steps behind a button), 'full' (a line per call), 'off'. */
@@ -109,6 +116,7 @@ export const HOT_SETTINGS = [
   'owners',
   'requireMention',
   'workspaceRoots',
+  'defaults',
   'showTools',
   'maxAgentTurns',
   'agentMessageWindowMinutes',
@@ -152,6 +160,7 @@ export async function loadConfig(dataDir = defaultDataDir()): Promise<Config> {
     agents[name] = { ...agents[name], ...agent } as AgentLaunchConfig;
     const { mode } = agents[name];
     if (mode && !PROFILES.includes(mode)) throw new Error(`${file}: the mode of "${name}" is "${mode}"; use ${PROFILES.join(' or ')}`);
+    if ('model' in agents[name] || 'effort' in agents[name]) throw new Error(`${file}: "model" and "effort" of "${name}" belong into "defaults", not "agents"`);
   }
   const mcps: Record<string, OptionalMcpConfig> = { ...defaults.mcps };
   for (const [name, entry] of Object.entries(raw.mcps ?? {})) {

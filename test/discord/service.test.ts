@@ -11,6 +11,7 @@ import { TOOL_SETS } from '../../src/tools/index.ts';
 import { temporary, until } from '../support/agent.ts';
 import { FakeChannel, FakeGuild, FakeMessage, type FakeThread } from '../support/discord.ts';
 import { Desk, shows } from '../support/service.ts';
+import type { Fleet } from '../../src/core/fleet.ts';
 import type { Agent } from '../../src/core/agent.ts';
 import type { LaunchSpec } from '../../src/core/backend.ts';
 
@@ -573,6 +574,57 @@ describe('managing agents', { concurrency: 4 }, () => {
     assert.match((await d.use(room, 'ann', 'resume')).replies.at(-1)!, /running already\. \/restart/);
     d.say(room, 'ann', '<@bot> /effort high');
     await shows(room, /Use Discord \/config/);
+  });
+
+  test('a new agent has a model and an effort: what was typed, else the default of the person, else that of the relay', async (d) => {
+    const got = async (name: string, options = {}, user = 'ann') => {
+      const { agent: { record } } = await d.agent(name, { options, user });
+      return [record.model, record.effort];
+    };
+    const prefs = async (options: Record<string, string>, user = 'ann') => (await d.use(d.general, user, 'prefs', options)).replies.at(-1)!;
+    assert.match(await prefs({ agent: 'fake', effort: 'low' }), /no default model yet/);
+    assert.match(await prefs({}), /\*\*fake\*\*: the CLI's own default/);
+    d.config.defaults = { fake: { model: 'fake', effort: 'high', efforts: { small: 'low' } } };
+
+    const { room, agent } = await d.agent('one');
+    assert.match(room.text, /🚀 \*\*one\*\* \(fake · fake · high · trusted\)/);
+    assert.deepEqual(await got('typed', { model: 'fake', effort: 'low' }), ['fake', 'low']);
+    assert.deepEqual(await got('other', { model: 'Small — cheap' }), ['small', 'low']);
+    assert.deepEqual(await got('none', { model: 'plain' }), ['plain', undefined]);
+    assert.deepEqual(await got('unlisted', { model: 'new' }), ['new', 'high']);
+    assert.deepEqual(await got('within', { model: 'fake-medium' }), ['fake', 'medium']);
+    d.config.defaults.fake!.efforts = {};
+    assert.deepEqual(await got('lower', { model: 'small' }), ['small', 'medium']);
+
+    // One call sets one thing: with an effort, the model only says whose effort it is.
+    assert.match(await prefs({ agent: 'fake', model: 'small', effort: 'low' }), /Saved: your effort for \*\*small\*\* on \*\*fake\*\* → \*\*low\*\*[\s\S]*\*\*fake\*\*: \*\*fake\*\* · effort \*\*high\*\* · your other efforts: small low/);
+    assert.match(await prefs({ agent: 'fake', model: 'Small — cheap' }), /your model on \*\*fake\*\* → \*\*small\*\*[\s\S]*\*\*small\*\* \(yours\) · effort \*\*low\*\* \(yours\)/);
+    assert.deepEqual([await got('mine'), await got('theirs', {}, 'bob')], [['small', 'low'], ['fake', 'high']]);
+    assert.match(await prefs({ agent: 'fake', effort: 'medium' }), /your effort for \*\*small\*\*/);
+    assert.match(await prefs({ agent: 'fake', effort: 'high' }), /not supported by small/);
+    assert.match(await prefs({ model: 'small' }), /Add `agent:`/);
+    assert.match(await prefs({ agent: 'fake' }), /default_agent:fake/);
+    assert.deepEqual(await d.complete(d.general, 'ann', 'prefs', 'effort', { agent: 'fake', effort: '' }), ['medium', 'low', 'default']);
+    assert.deepEqual([agent.record.model, agent.record.effort], ['fake', 'high']);
+
+    // Another model comes with its effort; what an agent starts takes over its own, or gets the defaults of its person.
+    assert.match((await d.use(room, 'ann', 'config', { model: 'small' })).replies.at(-1)!, /model → \*\*small\*\* · effort → \*\*medium\*\*, from the next turn on/);
+    await d.use(room, 'ann', 'config', { effort: 'low' });
+    await d.use(room, 'ann', 'config', { model: 'small' });
+    assert.equal(agent.record.effort, 'low');
+    for (const [id, more] of [['same', {}], ['big', { model: 'fake' }]] as const) {
+      await tool(d, agent, 'spawn_agent', { name: id, dir: d.work, task: 'hi', ...more }, id);
+      await tool(d, agent, 'spawn_subagent', { agent: 'fake', name: id, task: 'hi', ...more }, `sub-${id}`);
+    }
+    const { host } = d.service as unknown as { host: { fleet: Fleet } };
+    const settings = (id: string) => { const { model, effort } = host.fleet.get(id)!.record; return [model, effort]; };
+    assert.deepEqual(['same', 'sub-same', 'big', 'sub-big'].map(settings), [['small', 'low'], ['small', 'low'], ['fake', 'high'], ['fake', 'high']]);
+
+    await prefs({ agent: 'fake', effort: 'default' });
+    assert.match(await prefs({ agent: 'fake', model: 'default' }), /\*\*fake\*\*: \*\*fake\*\* · effort \*\*high\*\*\n/);
+    assert.match(await prefs({ default_agent: 'fake' }), /`\/new` starts \*\*fake\*\* \(yours\)/);
+    await prefs({ default_agent: 'default' });
+    assert.equal(d.settings.data.userPrefs.ann!.agent, undefined);
   });
 
   test('/resume brings a closed agent back into its thread, also after a relay restart', async (d, dir) => {
@@ -1401,7 +1453,7 @@ describe('/usage and /prefs timezone', { concurrency: 4 }, () => {
     assert.match((await d.use(d.general, 'ann', 'prefs', { timezone: 'Mars/Base' })).replies[0]!, /Unknown timezone/);
 
     const saved = await d.use(d.general, 'ann', 'prefs', { timezone: 'Asia/Shanghai' });
-    assert.match(saved.replies[0]!, /Saved\.[\s\S]*`Asia\/Shanghai` \(UTC\+8\)/);
+    assert.match(saved.replies[0]!, /Saved: timezone[\s\S]*`Asia\/Shanghai` \(UTC\+8\)/);
     assert.equal(d.settings.data.userPrefs.ann?.timezone, 'Asia/Shanghai');
 
     const cleared = await d.use(d.general, 'ann', 'prefs', { timezone: 'default' });

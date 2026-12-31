@@ -24,10 +24,11 @@ test('config.default.json covers every setting and holds nothing private', async
 
 test('an installation overrides the defaults key by key', async (t) => {
   const defaults = await loadDefaults();
-  const config = await load(t, { allowedUsers: [1], maxAgentTurns: 7, agents: { claude: { model: 'opus' } }, terminal: { width: 80 }, mcps: { 'discord-reader': null } });
+  const config = await load(t, { allowedUsers: [1], maxAgentTurns: 7, agents: { claude: { args: ['--x'] } }, defaults: { claude: { model: 'opus', efforts: { opus: 'high' } } }, terminal: { width: 80 }, mcps: { 'discord-reader': null } });
   assert.equal(config.maxAgentTurns, 7);
   assert.equal(config.agentMessageWindowMinutes, defaults.agentMessageWindowMinutes);
-  assert.deepEqual(config.agents.claude, { ...defaults.agents.claude, model: 'opus' });
+  assert.deepEqual(config.agents.claude, { ...defaults.agents.claude, args: ['--x'] });
+  assert.deepEqual(config.defaults, { claude: { model: 'opus', efforts: { opus: 'high' } } });
   assert.deepEqual(config.agents.codex, defaults.agents.codex);
   assert.deepEqual(config.terminal, { width: 80, height: defaults.terminal.height });
   assert.deepEqual(config.mcps, {});
@@ -36,6 +37,7 @@ test('an installation overrides the defaults key by key', async (t) => {
 
 test('a mode that is no permission profile is refused, not replaced', async (t) => {
   await assert.rejects(load(t, { allowedUsers: [1], agents: { claude: { mode: 'auto' } } }), /mode of "claude" is "auto"/);
+  await assert.rejects(load(t, { allowedUsers: [1], agents: { claude: { model: 'opus' } } }), /of "claude" belong into "defaults"/);
 });
 
 test('autoCloseStoppedMinutes enforces valid values and unattended <= human', async (t) => {

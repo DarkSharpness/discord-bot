@@ -3,8 +3,8 @@ import type { ButtonInteraction } from 'discord.js';
 import { UserError } from '../../core/errors.ts';
 import { pendingTodos } from '../../core/todo.ts';
 import type { ArchivedSession } from '../archive.ts';
+import { choose, given } from '../defaults.ts';
 import { resumeButton as resumeRow, type AgentThread } from '../thread.ts';
-import { modelFor } from '../tool-host.ts';
 import { cutLines, PRIVATE } from '../ui.ts';
 import { here, text, type Command, type Context } from './context.ts';
 import { begin } from './create.ts';
@@ -104,13 +104,14 @@ export const config: Command = async (c, i) => {
   c.access.mustManage(thread, i.user.id, 'configure');
   await thread.noteHuman();
   await i.deferReply(PRIVATE);
-  const own = c.config.agents[backend];
-  const isDefault = (typed: string) => typed.toLowerCase() === 'default';
+  const chosen = await choose(c, i.user.id, backend, { model: model ? given(model) : agent.record.model, effort: given(effort) });
+  // Another model comes with its own effort, if one is known.
+  const alsoEffort = !!effort || (!!chosen.effort && chosen.model !== agent.record.model && chosen.effort !== agent.record.effort);
   const when = await agent.configure({
-    ...(model && { model: isDefault(model) ? own?.model ?? null : await modelFor(c.fleet, c.config, backend, model) }),
-    ...(effort && { effort: isDefault(effort) ? own?.effort ?? null : effort.toLowerCase() }),
+    ...(model && { model: chosen.model ?? null }),
+    ...(alsoEffort && { effort: chosen.effort ?? null }),
   });
-  const facts = [model && `model → **${agent.record.model ?? 'default'}**`, effort && `effort → **${agent.record.effort ?? 'default'}**`].filter(Boolean).join(' · ');
+  const facts = [model && `model → **${agent.record.model ?? 'default'}**`, alsoEffort && `effort → **${agent.record.effort ?? 'default'}**`].filter(Boolean).join(' · ');
   const from = when === 'next-turn' ? 'from the next turn on' : agent.record.run ? 'after the next /restart' : 'once it is resumed';
   await thread.notice(`-# ⚙️ **${name}** ${facts}, ${from} (<@${i.user.id}>)`);
   const now = when === 'next-turn' && agent.record.run?.turn ? ' The running turn goes on as it is; /interrupt ends it.' : '';

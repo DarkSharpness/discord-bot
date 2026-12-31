@@ -10,9 +10,11 @@ import type { Status } from '../../core/record.ts';
 import { formatTokens, renderContext } from '../../format/context.ts';
 import { screenExcerpt } from '../../format/screen.ts';
 import { canonicalTimeZone, CLEAR_TIMEZONE, defaultTimeZone, utcOffsetLabel } from '../../format/timezone.ts';
+import { choose, defaultAgent, given } from '../defaults.ts';
 import { expandHome } from '../folders.ts';
 import { viewPath } from '../files.ts';
 import { helpCard, type HelpTopic } from '../help.ts';
+import type { Prefs } from '../settings.ts';
 import type { AgentThread } from '../thread.ts';
 import { button, duration, PRIVATE, rows } from '../ui.ts';
 import { here, text, type Command, type Context } from './context.ts';
@@ -210,14 +212,55 @@ export async function helpFor(c: Context, i: { channelId: string | null; user: {
 
 export const help: Command = async (c, i) => i.reply({ ...(await helpFor(c, i, 'start')), ...PRIVATE });
 
-export const prefs: Command = async ({ settings }, i) => {
-  const mine = (settings.data.userPrefs[i.user.id] ??= {});
+/** Your model, and your effort of a model, on one CLI. One call sets one of the two. */
+async function setDefault(c: Context, user: string, mine: Prefs, backend: string, model: string | undefined, effort: string | undefined): Promise<string> {
+  const own = ((mine.agents ??= {})[backend] ??= {});
+  const chosen = await choose(c, user, backend, { model: given(model), effort: given(effort) });
+  if (!effort) {
+    if (given(model)) own.model = chosen.model;
+    else delete own.model;
+    return `your model on **${backend}** → **${own.model ?? 'default'}**`;
+  }
+  if (!chosen.model) throw new UserError(`${backend} has no default model yet. Add \`model:\` to say which one this effort is for.`);
+  const efforts = (own.efforts ??= {});
+  if (given(effort)) efforts[chosen.model] = chosen.effort!;
+  else delete efforts[chosen.model];
+  return `your effort for **${chosen.model}** on **${backend}** → **${efforts[chosen.model] ?? 'default'}**`;
+}
+
+/** What a new agent on this CLI gets for this person. */
+async function defaultLine(c: Context, user: string, backend: string): Promise<string> {
+  const own = c.settings.data.userPrefs[user]?.agents?.[backend];
+  const { model, effort } = await choose(c, user, backend, {});
+  const yours = (is: unknown) => (is ? ' (yours)' : '');
+  const others = Object.entries(own?.efforts ?? {}).filter(([name]) => name !== model).map(([name, level]) => `${name} ${level}`);
+  return [
+    `• **${backend}**: ${model ? `**${model}**${yours(own?.model)}` : "the CLI's own default"}`,
+    ...(effort ? [`effort **${effort}**${yours(own?.efforts?.[model!])}`] : []),
+    ...(others.length ? [`your other efforts: ${others.join(', ')}`] : []),
+  ].join(' · ');
+}
+
+export const prefs: Command = async (c, i) => {
+  const { settings, config } = c;
+  const user = i.user.id;
   const listen = i.options.getBoolean('listen');
   const tzInput = text(i, 'timezone');
-  let changed = false;
+  const [backend, model, effort, agent] = ['agent', 'model', 'effort', 'default_agent'].map((name) => text(i, name));
+  if (!backend && (model || effort)) throw new UserError('Add `agent:`, the CLI that this is for.');
+  if (backend && !model && !effort) throw new UserError(`Add \`model:\` or \`effort:\` to set yours for ${backend}. For /new to start ${backend}, use \`default_agent:${backend}\`.`);
+  await i.deferReply(PRIVATE);
+  const mine = structuredClone(settings.data.userPrefs[user] ?? {});
+  const changes: string[] = [];
+  if (backend) changes.push(await setDefault(c, user, mine, backend, model, effort));
+  if (agent) {
+    if (given(agent)) mine.agent = agent;
+    else delete mine.agent;
+    changes.push(`/new starts **${mine.agent ?? config.defaultAgent}**`);
+  }
   if (listen !== null) {
     mine.listen = listen;
-    changed = true;
+    changes.push(`/listen **${listen ? 'on' : 'off'}**`);
   }
   if (tzInput !== undefined) {
     if (CLEAR_TIMEZONE.has(tzInput.toLowerCase())) {
@@ -227,16 +270,18 @@ export const prefs: Command = async ({ settings }, i) => {
       if (!canonical) throw new UserError(`Unknown timezone "${tzInput}". Pick an IANA timezone such as Asia/Shanghai or America/Los_Angeles.`);
       mine.timezone = canonical;
     }
-    changed = true;
+    changes.push(`timezone **${mine.timezone ?? 'default'}**`);
   }
-  if (changed) await settings.save();
+  if (changes.length) {
+    settings.data.userPrefs[user] = mine;
+    await settings.save();
+  }
   const tz = mine.timezone ?? defaultTimeZone();
-  const tzNote = mine.timezone ? `\`${tz}\` (${utcOffsetLabel(tz)})` : `\`${tz}\` (${utcOffsetLabel(tz)}, server default)`;
-  return i.reply({
-    content: [
-      `${changed ? 'Saved. Your defaults' : 'Your defaults'} for new agents: \`/listen\` is **${mine.listen ? 'on' : 'off'}**. A fork takes over the setting of its original.`,
-      `Timezone for \`/usage\`: ${tzNote}.`,
-    ].join('\n'),
-    ...PRIVATE,
-  });
+  return i.editReply([
+    ...(changes.length ? [`Saved: ${changes.join(' · ')}.`, ''] : []),
+    `**Your defaults for new agents** (agents that exist keep theirs; a fork takes over those of its original)`,
+    `• \`/new\` starts **${defaultAgent(c, user)}**${mine.agent ? ' (yours)' : ''} · \`/listen\` is **${mine.listen ? 'on' : 'off'}**`,
+    ...(await Promise.all(Object.keys(config.agents).map((name) => defaultLine(c, user, name)))),
+    `Timezone for \`/usage\`: \`${tz}\` (${utcOffsetLabel(tz)}${mine.timezone ? '' : ', server default'}).`,
+  ].join('\n').slice(0, 2000));
 };

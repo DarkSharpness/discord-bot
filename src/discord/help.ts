@@ -57,7 +57,7 @@ const PAGES: Record<HelpTopic, (root: string) => string> = {
 • \`/interrupt\`：打断当前这一轮和它正在等的命令，然后继续处理排队的消息。
 • \`/stop\` 停进程保对话，\`/close\` 停止并归档，\`/resume\` 把停了或归档的恢复回来（在频道里用 \`agent:\` 选），\`/restart\` 立刻打断并重启。
 • \`/config model:… effort:…\`：换模型和推理强度，下一轮生效，不用重启；填 \`default\` 恢复默认，不带参数是查看。以上和 \`/rename\`、\`/avatar\`、\`/listen\` 限会话管理者或 owner。
-• \`/prefs\`：个人默认设置（新建 agent 的 \`/listen\` 与 \`/usage\` 时区）。
+• \`/prefs\`：你新建 agent 时的默认设置，不带参数是查看。\`agent:codex model:X\` 设默认模型，再加 \`effort:high\` 则只设 X 的推理强度；\`default_agent:…\` 换默认 CLI。
 • \`/screen\` 看 Claude、Codex 的终端，\`/keys\` 按键（仅 owner）。平时用不到，只有登录、额度这类 CLI 自己的菜单才需要。
 • **在本机终端里用**：
   - Claude、Codex：\`tmux attach -t <会话名>\`（会话名见 owner 的 /status），和 Discord 同时可用。

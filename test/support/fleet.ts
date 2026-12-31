@@ -58,6 +58,7 @@ export class World {
       })),
       messages: async () => [],
       link: (agent, message) => `https://chat/${agent.record.name}/${message}`,
+      modelFor: async (_, __, wanted) => wanted,
       directory: async (_, path) => path,
       readPromptFiles: async (_, paths, base) => Promise.all(paths.map(async (p) => {
         const path = await realpath(isAbsolute(p) ? p : join(base, p));

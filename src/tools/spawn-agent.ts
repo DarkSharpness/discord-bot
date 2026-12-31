@@ -27,8 +27,8 @@ export const spawnAgent: Tool = {
         'Only include durable role/rules/protocol files; keep code or data files in task for on-demand reading.',
     },
     agent: { type: 'string', description: 'Which CLI to run, as list_agents names them (optional; your own by default)' },
-    model: { type: 'string', description: 'Model (optional)' },
-    effort: { type: 'string', description: 'Reasoning effort, e.g. low, medium, high, xhigh, max (optional)' },
+    model: { type: 'string', description: 'Model (optional; by default yours on the same CLI, else what the user set for that CLI)' },
+    effort: { type: 'string', description: 'Reasoning effort, e.g. low, medium, high, xhigh, max (optional; by default yours on the same model, else what the user set for that model)' },
     mcps: {
       type: 'array',
       items: { type: 'string' },

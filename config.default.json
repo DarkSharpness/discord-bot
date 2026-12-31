@@ -25,6 +25,7 @@
       "avatarURL": "https://unpkg.com/@lobehub/icons-static-png@latest/dark/antigravity-color.png"
     }
   },
+  "defaults": {},
   "mcps": {
     "discord-reader": {
       "builtin": "discord-reader",
