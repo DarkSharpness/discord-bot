@@ -79,11 +79,12 @@
 - **开平级 agent**：对它说"开一个叫 reviewer 的 agent，目录 …，让它 …"。新 agent 有自己的子区，你可以直接和它聊。
   - 要由人明确要求或允许，之后的轮次里也有效；别的 agent 的消息不算。这是写给 agent 的规则，relay 检查的是目录、频道权限和数量上限（`maxAgentsPerServer`）。
   - 不是由人发起的轮次里，它只能在工作区或自己的目录里开。
+  - 可选 MCP（如 `discord-reader`）默认不继承；如果父 agent 自己启用了，开平级 agent 时可显式传 `mcps` 下放子集。
 - **跟进**：它可以用 `watch_agent` 盯住自己开的 agent。对方停了（包括子区随后自动归档）、等人回答超过 1 分钟、空闲满 5 分钟，或满 60 分钟还没停（时间可调），哪个先发生就通知它一次。通知只在它自己空闲时送达。对方先来信，这次就结束。
 - **停止**：它可以停掉自己开的 agent，或在活干完后停掉自己。有人参与过的子区保留，没人参与过的会自动归档（`autoCloseStoppedMinutes`）。两种都能用 `/resume` 恢复。
 - **subagent**：启动与结束各留一行，带步骤按钮。`/subagents` 看近期的，也能停掉私有的。
 - **指定模型的 subagent**：对它说"用 codex 开个 subagent 审一遍这个改动"，它会开一个**私有** subagent，可指定模型和 effort。答案只交给它，它可以接着追问或停掉。
-  - 档位和它一样。每次回答最长 30 分钟，每个父 agent 同时最多 4 个（`subagentMinutes`、`maxSubagents`）。
+  - 档位和它一样，默认不继承父 agent 的可选 MCP（若父 agent 自己启用了，可显式传 `mcps` 下放子集）。每次运行最长 600 分钟（配 `0` 则不限时），每个父 agent 同时最多 4 个（`subagentMinutes`、`maxSubagents`）。
   - fork 不继承私有 subagent。`/stop` 和 `/restart` 会一并停掉它们。
 - **让它 fork 自己**：对它说"用 relay 的 fork 分出两份自己，分别试这两个思路，各用独立的 worktree，最后比较"。每个 fork 都带着到那一刻为止的全部对话，包括正在进行的这一轮，但只做分给它的那件事。
   - 默认是私有 subagent，答案只交给它；说"fork 成一个新 agent"就有自己的子区，你可以直接和它聊。

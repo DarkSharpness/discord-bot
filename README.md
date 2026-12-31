@@ -48,8 +48,8 @@ The defaults are in [`config.default.json`](config.default.json). `config.json` 
 | `showTools` * | `"compact"` | Tool calls: `"compact"` folds them into one line with their steps behind a button, `"full"` shows a line per call, `"off"` hides them. |
 | `agentIdentities` | `true` | Post through a webhook under each agent's name. |
 | `maxAgentsPerServer` * | `12` | Running agents per server above which `spawn_agent` is refused. |
-| `maxSubagents` * | `4` | Private subagents working at the same time, over all servers. `0` turns them off. |
-| `subagentMinutes` * | `30` | Time limit of one run of such a subagent. |
+| `maxSubagents` * | `4` | Private subagents working at the same time, per parent agent. `0` turns them off. |
+| `subagentMinutes` * | `600` | Time limit of one run of such a subagent, in minutes (`0` = no limit). |
 | `maxAgentTurns` * | `100` | Messages from agents that one agent accepts per window. Above it, the sender is refused. |
 | `agentMessageWindowMinutes` * | `10` | That window, sliding. |
 | `maxReplyParts` * | `4` | Longer replies become a preview and a file. |
