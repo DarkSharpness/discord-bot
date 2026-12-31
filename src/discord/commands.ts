@@ -96,7 +96,8 @@ export function commandDefinitions(kinds: string[]) {
     new SlashCommandBuilder()
       .setName('fork')
       .setDescription("Start a new agent in its own thread from a copy of this agent's conversation")
-      .addStringOption((o) => o.setName('name').setDescription('Name for the fork (default: <name>-fork)'))
+      // Required, as Discord drops text typed right after a command that has only optional parameters.
+      .addStringOption((o) => o.setName('name').setDescription('Name for the fork, unique in this server').setRequired(true))
       .addStringOption((o) => o.setName('prompt').setDescription('First message for the fork'))
       .addStringOption((o) => o.setName('channel').setDescription('Target channel for the fork thread (default: this channel)').setAutocomplete(true))
       .addBooleanOption((o) => o.setName('native').setDescription('Do not tell the fork that it is one (default: false)')),

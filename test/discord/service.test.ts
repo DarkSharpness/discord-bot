@@ -450,17 +450,26 @@ describe('managing agents', { concurrency: 4 }, () => {
     const { room, agent } = await d.agent('one', { options: { prompt: 'reply FIRST' } });
     const first = await shows(room, /\nFIRST$/);
     await until(() => d.service.threads.all[0]!.record.points.length, 'the end of the turn');
-    assert.match((await d.use(room, 'bob', 'fork', { prompt: 'reply FORKED' })).replies.at(-1)!, /Forked/);
+    assert.match((await d.use(room, 'bob', 'fork', { name: 'mine', prompt: 'reply FORKED' })).replies.at(-1)!, /Forked/);
     const fork = d.service.threads.all[1]!;
-    assert.deepEqual([fork.agent.record.name, fork.record.manager, fork.agent.record.start], ['one-fork', 'bob', { type: 'fork', session: agent.record.session }]);
+    assert.deepEqual([fork.agent.record.name, fork.record.manager, fork.agent.record.start], ['mine', 'bob', { type: 'fork', session: agent.record.session }]);
     await shows(d.client.channels.cache.get(fork.id) as FakeThread, /FORKED$/);
 
     const { interaction } = await import('../support/discord.ts');
     const { FORK_HERE } = await import('../../src/discord/commands.ts');
     const here = interaction(room, 'ann', { command: FORK_HERE, target: first });
     await d.service.onInteraction(here.interaction);
-    assert.match(here.replies.at(-1)!, /Forked \*\*one\*\* at/);
-    const at = d.service.threads.all[2]!.agent.record.start;
+    const { custom_id: button, components: [{ components: [field] }] } = here.payloads[0];
+    assert.deepEqual([field.value, d.service.threads.all.length], ['one-fork', 2]);
+    const named = async (written: string) => {
+      const form = interaction(room, 'ann', { button, written });
+      await d.service.onInteraction(form.interaction);
+      return form.replies.at(-1)!;
+    };
+    assert.match(await named('mine'), /already exists/);
+    assert.match(await named('earlier'), /Forked \*\*one\*\* at/);
+    const { name, start: at } = d.service.threads.all[2]!.agent.record;
+    assert.equal(name, 'earlier');
     assert.equal(at.type === 'fork' && at.at, d.service.threads.all[0]!.record.points[0]!.point);
 
     const asked = await d.use(room, 'bob', 'ask', { question: 'why?' });
@@ -516,7 +525,7 @@ describe('managing agents', { concurrency: 4 }, () => {
     assert.match((await d.use(room, 'ann', 'config', { effort: 'medium', model: 'fake' })).replies.at(-1)!, /from the next turn on\. The running turn goes on as it is/);
     assert.deepEqual([d.processOf(agent).effort, d.processOf(agent).model, agent.record.run!.id], ['medium', 'fake', run]);
     await shows(room, /⚙️ \*\*one\*\* model → \*\*fake\*\* · effort → \*\*medium\*\*, from the next turn on \(<@ann>\)/);
-    await d.use(room, 'bob', 'fork');
+    await d.use(room, 'bob', 'fork', { name: 'one-fork' });
     assert.equal(d.service.threads.all[1]!.agent.record.effort, 'medium');
 
     assert.match((await d.use(room, 'ann', 'config', { effort: 'default' })).replies.at(-1)!, /effort → \*\*default\*\*, after the next \/restart/);

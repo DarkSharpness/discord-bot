@@ -1,5 +1,8 @@
 // Commands that start agents or continue a copy of one.
-import type { ChatInputCommandInteraction, GuildTextBasedChannel, MessageContextMenuCommandInteraction } from 'discord.js';
+import {
+  ActionRowBuilder, ModalBuilder, TextInputBuilder, TextInputStyle,
+  type ChatInputCommandInteraction, type GuildTextBasedChannel, type MessageContextMenuCommandInteraction, type ModalSubmitInteraction,
+} from 'discord.js';
 import { UserError } from '../../core/errors.ts';
 import { checkEffort, type Profile } from '../../core/backend.ts';
 import { buildSystemPrompt } from '../../core/record.ts';
@@ -8,7 +11,7 @@ import { renderReply } from '../../format/render.ts';
 import { promptDenial } from '../routing.ts';
 import type { AgentThread } from '../thread.ts';
 import { modelFor } from '../tool-host.ts';
-import { button, discreet, duration, PRIVATE, quote, rows } from '../ui.ts';
+import { button, componentId, discreet, duration, PRIVATE, quote, rows } from '../ui.ts';
 import { here, text, type Command, type Context } from './context.ts';
 
 /** Queue the first message, if any, and start. A failure is shown in the thread, where /resume tries again. */
@@ -78,15 +81,31 @@ export const fork: Command = async (c, i) => {
   return i.editReply(`🔀 Forked **${name}** → <#${made.id}>`);
 };
 
-/** Message menu: fork at the end of the turn a reply belongs to. */
+/** The end of the turn that a reply belongs to. */
+function pointOf(source: AgentThread, message: string) {
+  const at = source.record.points.find((p) => p.messages.includes(message));
+  if (!at) throw new UserError("Select one of the agent's replies in a finished turn. Not every CLI can fork at an earlier point.");
+  return at;
+}
+
+/** Message menu: ask for a name, as such a command has no parameters. */
 export async function forkHere(c: Context, i: MessageContextMenuCommandInteraction): Promise<unknown> {
   const source = here(c, i);
-  const at = source.record.points.find((p) => p.messages.includes(i.targetId));
-  if (!at) throw new UserError("Select one of the agent's replies in a finished turn. Not every CLI can fork at an earlier point.");
+  pointOf(source, i.targetId);
+  const name = new TextInputBuilder().setCustomId('name').setLabel('Name for the fork').setStyle(TextInputStyle.Short).setMaxLength(32).setRequired(true)
+    .setValue(c.threads.freeName(source.record.guild, undefined, `${source.agent.record.name}-fork`));
+  return i.showModal(new ModalBuilder().setCustomId(componentId('fork-at', i.targetId)).setTitle('Fork from here')
+    .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(name)));
+}
+
+/** The name was given: fork at the end of the turn of that reply. */
+export async function forkAt(c: Context, i: ModalSubmitInteraction, message: string): Promise<unknown> {
+  const source = here(c, i);
+  const at = pointOf(source, message);
   await i.deferReply(PRIVATE);
-  const made = await c.threads.fork(source, { type: 'fork', session: at.session, at: at.point }, { user: i.user.id });
+  const made = await c.threads.fork(source, { type: 'fork', session: at.session, at: at.point }, { user: i.user.id, name: i.fields.getTextInputValue('name').trim() });
   await begin(made, undefined, i.user.id);
-  return i.editReply(`🔀 Forked **${source.agent.record.name}** at [this reply](${i.targetMessage.url}) → <#${made.id}>`);
+  return i.editReply(`🔀 Forked **${source.agent.record.name}** at [this reply](https://discord.com/channels/${source.record.guild}/${source.id}/${message}) → <#${made.id}>`);
 }
 
 /** Under an /ask answer: go on with the copy that gave it. */
